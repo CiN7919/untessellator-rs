@@ -536,7 +536,7 @@ function scVisible() {
 // the axes apart (their own block), the rest the stages' fits
 const axesBuilt = (scaffold.construction ?? []).filter((b) => b.step === 'axes');
 const construction = (scaffold.construction ?? []).filter((b) => b.step !== 'axes');
-const CG_STEPS = ['planes', 'outlines', 'profiles', 'rails', 'seeding', 'widening', 'competition', 'joints shortened', 'pieces refitted', 'simplest kinds', 'joining'];
+const CG_STEPS = ['planes', 'outlines', 'scaffold planes', 'profiles', 'rails', 'seeding', 'widening', 'competition', 'joints shortened', 'pieces refitted', 'simplest kinds', 'joining'];
 const CG_OUTCOMES = { taken: '#3cb44b', held: '#f2a900', missed: '#e0453a' };
 const cgRoot = new THREE.Group();
 cgRoot.visible = false;

@@ -9,7 +9,7 @@ use super::fit::fit_region_as;
 use super::geom::*;
 use super::join::find;
 use super::mesh::{Mesh, exact_key};
-use super::scaffold::{Figure, Outcome, Step, Trace, drawn, holds_facet, surface_plausible};
+use super::scaffold::{Built, Figure, Outcome, Step, Trace, drawn, holds_facet, surface_plausible};
 use super::surface::{Kind, Surface};
 use super::watch::{Error, Watch};
 use std::collections::{HashMap, HashSet};
@@ -164,7 +164,6 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
     let mut marked: Vec<usize> = Vec::new();
     let mut is_marked = vec![false; mesh.count];
     let mut faces = 0;
-    let mut curves = Vec::new();
     let mut lines = Vec::new();
     // each facet's plane, by number, and the planes
     let mut owner: Vec<Option<usize>> = vec![None; mesh.count];
@@ -194,7 +193,6 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
                 }
                 _ => outlines(mesh, region, id, normal, tol, trace, watch),
             };
-            curves.extend(found);
             lines.extend(straight);
             for u in watch.watched(on_curves) {
                 if !closed[u] {
@@ -208,7 +206,11 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
                     marked.push(u);
                 }
             }
+            found
         };
+    // the axes, each read with its profiles as soon as a plane gives it: their facets no later search takes
+    let mut turning = Turning::new(mesh);
+    let in_plane_now = |closed: &[bool], off: &[bool]| -> Vec<bool> { watch.watched(closed.iter().zip(off)).map(|(&c, &o)| c && !o).collect() };
     for (plane, region, _) in watch.watched(&big) {
         if watch.watched(region).any(|&u| off[u]) {
             trace.record(|| {
@@ -222,15 +224,19 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
             });
             continue;
         }
-        take(*plane, region, &mut closed, &mut off, &mut marked, None);
+        for c in take(*plane, region, &mut closed, &mut off, &mut marked, None) {
+            turning.add(c, mesh, None, watch);
+        }
     }
+    watch.check()?;
+    turning.flush(mesh, &in_plane_now(&closed, &off), tol, cos_tol, trace, watch);
     // the small planes, from the marked facets (a small face's own outline marking more)
     watch.check()?;
     let mut i = 0;
     while i < marked.len() && !watch.ticks(1) {
         let t = marked[i];
         i += 1;
-        if closed[t] {
+        if closed[t] || turning.covered[t] {
             continue;
         }
         let (plane, region, n) = plane_from(t, mesh, &closed, strict, cos_tol, watch);
@@ -241,17 +247,25 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
         // often the first chord of a curved face leaving a face sharply
         let read = outlines(mesh, &region, 0, facing(&plane, &region, mesh), tol, &Trace::off(), watch);
         if read.0.iter().any(|c| c.sweep >= SMALL_PLANE_TURN.to_radians()) {
-            take(plane, &region, &mut closed, &mut off, &mut marked, Some(read));
+            let found = take(plane, &region, &mut closed, &mut off, &mut marked, Some(read));
+            let in_plane = in_plane_now(&closed, &off);
+            let mut stale = false;
+            for c in found {
+                stale |= turning.add(c, mesh, Some(&in_plane), watch);
+            }
+            if stale {
+                turning.flush(mesh, &in_plane, tol, cos_tol, trace, watch);
+            }
         }
     }
     watch.check()?;
-    let axes = axes(mesh, &curves, trace, watch);
-    let in_plane: Vec<bool> = watch.watched(closed.iter().zip(&off)).map(|(&c, &o)| c && !o).collect();
+    let in_plane = in_plane_now(&closed, &off);
+    turning.flush(mesh, &in_plane, tol, cos_tol, trace, watch);
+    // the scaffold planes: loops of the mesh's edges off the planes and off the profiles' surfaces, each one's axes and
+    // their profiles read before the next loop is looked for
+    scaffold_loops(mesh, &in_plane, strict, tol, cos_tol, &mut turning, trace, watch);
     watch.check()?;
-    let mut found = Vec::new();
-    for (i, a) in watch.watched(axes.iter().enumerate()) {
-        found.extend(profiles(mesh, i, a, &in_plane, tol, cos_tol, trace, watch));
-    }
+    let (axes, found) = turning.finish(trace, watch);
     watch.check()?;
     // the narrow planes between two others that are a fillet or a chamfer meshed in one chord
     let fillets = strips(mesh, &lines, &owner, tol, cos_tol, trace, watch);
@@ -264,6 +278,202 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
     }
     watch.check()?;
     Ok(Sketch { axes, profiles: found, fillets, planes })
+}
+
+/// A closed loop of the mesh's edges is a scaffold plane's when it runs through at least this many edges on one plane:
+/// three edges close a triangle on any plane.
+const SCAFFOLD_CLOSED: usize = 10;
+
+/// The plane through `points` (least squares): a point on it and its unit normal. None while they lie on a line
+/// (spread across it no more than `strict`).
+fn plane_through(points: &[V3], strict: f64, watch: &Watch) -> Option<(V3, V3)> {
+    let w = vec![1.0; points.len()];
+    let n = points.len() as f64;
+    let mean = wmean(watch, points, &w, n);
+    let (values, vectors) = eigen3(wcov(watch, points, &w, n, mean));
+    (values[1].max(0.0).sqrt() > strict).then_some((mean, normalize(vectors[0])))
+}
+
+/// THE SCAFFOLD PLANES. A part with few planes or none (a surface of revolution meshed in rings) leaves the outlines
+/// nothing to read; the mesh's own edges still run in loops on planes: a ring round an axis, a chain along a face's
+/// edge. From each edge no plane holds (neither of its facets in one: `in_plane`) and no loop has taken yet, a chain
+/// is followed both ways, at each vertex along the edge that turns least of those whose far end stays on the plane
+/// its vertices so far lie on (`strict`, fitted again as the chain doubles), until it closes or no edge goes on. A
+/// closed loop of SCAFFOLD_CLOSED edges or more (a ring round an axis) is a scaffold plane's: its edges are taken, and
+/// it is read as an outline is (lines, arcs and circles, at `tol`). An open chain is none: across a surface of
+/// revolution (a meridian of a torus, a sphere, a fillet) it lies on a plane too, and its arcs would turn round lines
+/// no surface turns round.
+///
+/// No edge of a profile's surface is followed (`found`, a facet of the edge in one): the rings across a surface already
+/// read are more of what its profile says. So each loop's circles and arcs go to the axes (`turning`) and their
+/// profiles are read at once, before the next loop is looked for: one ring of a part turned round one axis reads all
+/// of it.
+#[allow(clippy::too_many_arguments)] // the planes' facets, the tolerances, the axes it adds to, the trace
+fn scaffold_loops(mesh: &Mesh, in_plane: &[bool], strict: f64, tol: f64, cos_tol: f64, turning: &mut Turning, trace: &Trace, watch: &Watch) {
+    let quant = weld_quant(mesh);
+    // the welded vertices, the edges between them (each with its facets), and each vertex's edges
+    let mut id_of: HashMap<[i64; 3], usize> = HashMap::new();
+    let mut at: Vec<V3> = Vec::new();
+    let mut edge_of: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut ends: Vec<(usize, usize)> = Vec::new();
+    let mut facets: Vec<Vec<usize>> = Vec::new();
+    let mut blocked: Vec<bool> = Vec::new();
+    for t in watch.indices(mesh.count) {
+        if mesh.degenerate[t] {
+            continue;
+        }
+        let mut v = [0usize; 3];
+        for (k, slot) in v.iter_mut().enumerate() {
+            let p = mesh.corner(t, k);
+            *slot = *id_of.entry(weld_key(p, quant)).or_insert_with(|| {
+                at.push(p);
+                at.len() - 1
+            });
+        }
+        for k in 0..3 {
+            let (a, b) = (v[k], v[(k + 1) % 3]);
+            if a == b {
+                continue;
+            }
+            let key = (a.min(b), a.max(b));
+            let e = *edge_of.entry(key).or_insert_with(|| {
+                ends.push(key);
+                facets.push(Vec::new());
+                blocked.push(false);
+                ends.len() - 1
+            });
+            facets[e].push(t);
+            blocked[e] |= in_plane.get(t).copied().unwrap_or(false);
+        }
+    }
+    drop(id_of);
+    drop(edge_of);
+    let mut leaving: Vec<Vec<usize>> = vec![Vec::new(); at.len()];
+    for (e, &(a, b)) in watch.watched(ends.iter().enumerate()) {
+        leaving[a].push(e);
+        leaving[b].push(e);
+    }
+    // stopped: the tables may be short
+    if watch.stopped() {
+        return;
+    }
+    let other = |e: usize, v: usize| if ends[e].0 == v { ends[e].1 } else { ends[e].0 };
+    let off = |e: usize, covered: &[bool]| blocked[e] || facets[e].iter().any(|&t| covered.get(t).copied().unwrap_or(false));
+    let mut taken = vec![false; ends.len()];
+    let mut scaffolds = 0usize;
+    for seed in watch.indices(ends.len()) {
+        if taken[seed] || off(seed, &turning.covered) {
+            continue;
+        }
+        // the chain: its vertices in order, its edges between them, and the plane they lie on once they leave a line
+        let mut path = vec![ends[seed].0, ends[seed].1];
+        let mut chain = vec![seed];
+        let mut on: HashSet<usize> = path.iter().copied().collect();
+        let mut plane: Option<(V3, V3)> = None;
+        let mut fitted_at = 0usize;
+        let mut closed = false;
+        for side in 0..2 {
+            loop {
+                if watch.ticks(1) {
+                    break;
+                }
+                let (Some(&v), Some(&u), Some(&last)) = (path.last(), path.get(path.len().wrapping_sub(2)), chain.last()) else { break };
+                let d_in = normalize(sub(at[v], at[u]));
+                let first = path[0];
+                let next = leaving[v]
+                    .iter()
+                    .copied()
+                    .filter(|&e| e != last && !taken[e] && !off(e, &turning.covered))
+                    .filter(|&e| {
+                        let w = other(e, v);
+                        (!on.contains(&w) || (w == first && side == 0 && chain.len() >= 2))
+                            && plane.is_none_or(|(p, n)| dot(sub(at[w], p), n).abs() <= strict)
+                    })
+                    .map(|e| (e, dot(d_in, normalize(sub(at[other(e, v)], at[v])))))
+                    .filter(|&(_, c)| c > 0.0)
+                    .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+                let Some((e, _)) = next else { break };
+                let w = other(e, v);
+                chain.push(e);
+                if w == first {
+                    closed = true;
+                    break;
+                }
+                path.push(w);
+                on.insert(w);
+                // the plane fitted again each time the chain doubles
+                if path.len() >= 3 && path.len() >= 2 * fitted_at {
+                    let points: Vec<V3> = watch.watched(&path).map(|&i| at[i]).collect();
+                    if let Some(p) = plane_through(&points, strict, watch) {
+                        plane = Some(p);
+                        fitted_at = path.len();
+                    }
+                }
+            }
+            if closed {
+                break;
+            }
+            // the other way: from the seed's first vertex
+            if side == 0 {
+                path.reverse();
+                chain.reverse();
+            }
+        }
+        if !closed || chain.len() < SCAFFOLD_CLOSED || watch.stopped() {
+            continue;
+        }
+        // all of it on one plane, fitted on all its vertices
+        let points: Vec<V3> = watch.watched(&path).map(|&i| at[i]).collect();
+        let Some((p, n)) = plane_through(&points, strict, watch) else { continue };
+        if watch.watched(&points).any(|&q| dot(sub(q, p), n).abs() > strict) {
+            continue;
+        }
+        for &e in watch.watched(&chain) {
+            taken[e] = true;
+        }
+        let id = scaffolds;
+        scaffolds += 1;
+        // each edge's facet, for the axes and the drawing (the first of its facets)
+        let along: Vec<usize> = watch.watched(&chain).filter_map(|&e| facets[e].first().copied()).collect();
+        trace.record(|| {
+            let what = format!("scaffold plane {id}: {} edges of the mesh on one plane{}", chain.len(), if closed { ", closed" } else { ", open" });
+            drawn(Step::ScaffoldPlanes, Figure::Polyline { points: points.clone(), closed }, &along, what, Outcome::Taken)
+        });
+        // a closed loop's edges start at its first vertex; an open chain's too (one fewer than its vertices)
+        let mut read = Vec::new();
+        for (figure, edges_of) in watch.watched(pieces(&points, closed, n, tol, (None, None), watch)) {
+            let along: Vec<usize> = watch.watched(&edges_of).filter_map(|&k| along.get(k).copied()).collect();
+            trace.record(|| {
+                let what = match &figure {
+                    Figure::Arc { radius, sweep, .. } => {
+                        format!(
+                            "scaffold plane {id}: an arc of radius {radius:.4} through {:.1} degrees, {} edges",
+                            sweep.to_degrees(),
+                            edges_of.len()
+                        )
+                    }
+                    Figure::Circle { radius, .. } => format!("scaffold plane {id}: a circle of radius {radius:.4}, {} edges", edges_of.len()),
+                    _ => format!("scaffold plane {id}: {} edges", edges_of.len()),
+                };
+                drawn(Step::ScaffoldPlanes, figure.clone(), &along, what, Outcome::Taken)
+            });
+            if let Figure::Arc { center, normal, radius, .. } | Figure::Circle { center, normal, radius } = figure {
+                let sweep = if let Figure::Arc { sweep, .. } = figure { sweep.abs() } else { std::f64::consts::TAU };
+                read.push(Curve { center, normal, radius, whole: matches!(figure, Figure::Circle { .. }), sweep, facets: along });
+            }
+        }
+        // its axes and their profiles, whose facets no later loop crosses
+        let mut stale = false;
+        for c in read {
+            stale |= turning.add(c, mesh, Some(in_plane), watch);
+        }
+        if stale {
+            turning.flush(mesh, in_plane, tol, cos_tol, trace, watch);
+        }
+        if watch.stopped() {
+            return;
+        }
+    }
 }
 
 /// The circle through `points` (height, radius) as (centre height, centre radius, radius): least squares, algebraic,
@@ -945,59 +1155,135 @@ fn plane_from(t: usize, mesh: &Mesh, closed: &[bool], tol: f64, cos_tol: f64, wa
     (own, region, n)
 }
 
-/// The axes `curves` turn round: each curve's line (through its centre along its normal) joins the first axis it lies
-/// on (parallel, and within AXIS_SLACK tolerances of it across the part), else starts one. An axis is kept with two
-/// curves round it at least (a hole's two rims, a boss's corners at both ends), one whole circle (a blind hole's rim) or
-/// one arc of AXIS_ARC_TURN or more (a rounded corner): a shorter arc alone is too little, as any smooth curve reads as
-/// arcs piece by piece. Each kept axis recorded with
-/// the facets along its curves.
-fn axes(mesh: &Mesh, curves: &[Curve], trace: &Trace, watch: &Watch) -> Vec<Axis> {
-    let (slack, angle) = axis_slack(mesh);
-    let mut out: Vec<Axis> = Vec::new();
-    let mut facets: Vec<Vec<usize>> = Vec::new();
-    let mut whole: Vec<bool> = Vec::new();
-    for c in watch.watched(curves) {
+/// The axes the curves turn round, found as the curves are: each curve's line (through its centre along its normal)
+/// joins the first axis it lies on (parallel, and within AXIS_SLACK tolerances of it across the part), else starts
+/// one. An axis is kept with two curves round it at least (a hole's two rims, a boss's corners at both ends), one whole
+/// circle (a blind hole's rim) or one arc of AXIS_ARC_TURN or more (a rounded corner): a shorter arc alone is too
+/// little, as any smooth curve reads as arcs piece by piece. A kept axis's profiles are read (`flush`) as soon as it is
+/// kept, and again when a curve takes it further (along it, or wider) or starts beside facets no profile or plane holds
+/// yet; `covered`: the facets its profiles hold, which the searches after leave alone.
+struct Turning {
+    axes: Vec<Axis>,
+    whole: Vec<bool>,
+    stale: Vec<bool>,
+    /// Each axis's profiles as last read, and what reading them recorded.
+    read: Vec<(Vec<Profile>, Vec<Built>)>,
+    covered: Vec<bool>,
+    slack: f64,
+    angle: f64,
+}
+
+impl Turning {
+    fn new(mesh: &Mesh) -> Self {
+        let (slack, angle) = axis_slack(mesh);
+        Turning { axes: Vec::new(), whole: Vec::new(), stale: Vec::new(), read: Vec::new(), covered: vec![false; mesh.count], slack, angle }
+    }
+
+    fn kept(&self, i: usize) -> bool {
+        self.axes.get(i).is_some_and(|a| a.curves >= 2) || self.whole.get(i).copied().unwrap_or(false)
+    }
+
+    /// Curve `c` added to its axis. True when a kept axis is to be read again. `in_plane`: the planes' facets so far,
+    /// to tell which facets beside the curve a profile could start from (None: before any axis is read).
+    fn add(&mut self, c: Curve, mesh: &Mesh, in_plane: Option<&[bool]>, watch: &Watch) -> bool {
         // one sense for each direction: its largest component positive
         let big = (0..3).max_by(|&a, &b| c.normal[a].abs().total_cmp(&c.normal[b].abs())).unwrap_or(2);
         let dir = if c.normal[big] < 0.0 { neg(c.normal) } else { c.normal };
-        let on = watch.watched(&out).position(|a| a.holds_line(c.center, dir, slack, angle));
-        match on {
+        let wide = c.whole || c.sweep >= AXIS_ARC_TURN.to_radians();
+        let on = watch.watched(&self.axes).position(|a| a.holds_line(c.center, dir, self.slack, self.angle));
+        let i = match on {
             Some(i) => {
-                let a = &mut out[i];
+                let covered = &self.covered;
+                let Some(a) = self.axes.get_mut(i) else { return false };
                 let h = dot(sub(c.center, a.point), a.direction);
+                let further = h < a.from || h > a.to || c.radius > a.radius;
                 a.from = a.from.min(h);
                 a.to = a.to.max(h);
                 a.radius = a.radius.max(c.radius);
                 a.curves += 1;
-                whole[i] |= c.whole || c.sweep >= AXIS_ARC_TURN.to_radians();
-                facets[i].extend(&c.facets);
+                // beside a facet no plane and no profile holds: a profile may start there
+                let free = |u: usize| !covered.get(u).copied().unwrap_or(true);
+                let fresh = in_plane.is_none_or(|planar| {
+                    watch
+                        .watched(&c.facets)
+                        .any(|&f| mesh.adjacency[f].iter().any(|e| !planar.get(e.neighbor).copied().unwrap_or(true) && free(e.neighbor)))
+                });
+                a.facets.extend(&c.facets);
+                self.whole[i] |= wide;
+                self.stale[i] |= further || fresh;
+                i
             }
             None => {
-                out.push(Axis { point: c.center, direction: dir, from: 0.0, to: 0.0, radius: c.radius, curves: 1, facets: Vec::new() });
-                facets.push(c.facets.clone());
-                whole.push(c.whole || c.sweep >= AXIS_ARC_TURN.to_radians());
+                self.axes.push(Axis { point: c.center, direction: dir, from: 0.0, to: 0.0, radius: c.radius, curves: 1, facets: c.facets });
+                self.whole.push(wide);
+                self.stale.push(true);
+                self.read.push((Vec::new(), Vec::new()));
+                self.axes.len() - 1
+            }
+        };
+        self.kept(i) && self.stale[i]
+    }
+
+    /// The kept axes changed since they were last read read again (their profiles, `in_plane` the planes' facets so
+    /// far), and the facets their profiles hold covered.
+    fn flush(&mut self, mesh: &Mesh, in_plane: &[bool], tol: f64, cos_tol: f64, trace: &Trace, watch: &Watch) {
+        let mut changed = false;
+        // each recorded under the number it will have: the kept axes before it
+        let mut id = 0;
+        for i in watch.indices(self.axes.len()) {
+            if !self.kept(i) {
+                continue;
+            }
+            if self.stale[i] {
+                let aside = trace.aside();
+                let found = profiles(mesh, id, &self.axes[i], in_plane, tol, cos_tol, &aside, watch);
+                self.read[i] = (found, aside.into_built());
+                self.stale[i] = false;
+                changed = true;
+            }
+            id += 1;
+        }
+        if !changed || watch.stopped() {
+            return;
+        }
+        for c in watch.watched(self.covered.iter_mut()) {
+            *c = false;
+        }
+        for (found, _) in watch.watched(&self.read) {
+            for p in watch.watched(found) {
+                for &t in watch.watched(&p.tris) {
+                    if let Some(c) = self.covered.get_mut(t) {
+                        *c = true;
+                    }
+                }
             }
         }
     }
-    let keep: Vec<bool> = watch.watched(out.iter().zip(&whole)).map(|(a, &w)| a.curves >= 2 || w).collect();
-    // each axis two ticks (retain runs the loops)
-    watch.ticks(2 * out.len());
-    let mut k = keep.iter();
-    out.retain(|_| k.next().copied().unwrap_or(false));
-    let mut k = keep.iter();
-    facets.retain(|_| k.next().copied().unwrap_or(false));
-    for (a, f) in watch.watched(out.iter_mut().zip(&facets)) {
-        a.facets = f.clone();
+
+    /// The kept axes, numbered in order, each recorded with the facets along its curves, and their profiles.
+    fn finish(self, trace: &Trace, watch: &Watch) -> (Vec<Axis>, Vec<Profile>) {
+        let kept: Vec<bool> = watch.map_indices(self.axes.len(), |i| self.kept(i));
+        let mut axes = Vec::new();
+        let mut found = Vec::new();
+        let mut records = Vec::new();
+        for ((a, keep), (read, built)) in watch.watched(self.axes.into_iter().zip(kept).zip(self.read)) {
+            if !keep {
+                continue;
+            }
+            let id = axes.len();
+            trace.record(|| {
+                let what = format!("axis {id}: round {} curve{}, radius up to {:.4}", a.curves, if a.curves == 1 { "" } else { "s" }, a.radius);
+                let pad = a.radius;
+                let figure = Figure::Axis { point: a.point, direction: a.direction, from: a.from - pad, to: a.to + pad };
+                drawn(Step::Axes, figure, &a.facets, what, Outcome::Taken)
+            });
+            records.extend(built);
+            found.extend(read.into_iter().map(|p| Profile { axis: id, ..p }));
+            axes.push(a);
+        }
+        trace.extend(records);
+        (axes, found)
     }
-    for (i, (a, f)) in watch.watched(out.iter().zip(&facets).enumerate()) {
-        trace.record(|| {
-            let what = format!("axis {i}: round {} curve{}, radius up to {:.4}", a.curves, if a.curves == 1 { "" } else { "s" }, a.radius);
-            let pad = a.radius;
-            let figure = Figure::Axis { point: a.point, direction: a.direction, from: a.from - pad, to: a.to + pad };
-            drawn(Step::Axes, figure, f, what, Outcome::Taken)
-        });
-    }
-    out
 }
 
 /// How many of `s`'s parameters a known axis describes: a cylinder's, cone's or torus's own axis on one (its

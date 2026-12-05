@@ -368,6 +368,12 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
             2
         }
     };
+    // each group's touching groups, with the steepest edge between them (steepest, both ways)
+    let mut touching: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+    for (&(a, b), &angle) in watch.watched(steepest.iter()) {
+        touching[a].push((b, angle));
+        touching[b].push((a, angle));
+    }
     // the touching pieces (two groups or more) of the free groups a candidate holds
     let pieces = |c: usize, free: &[bool]| -> Vec<Vec<usize>> {
         let s = candidates[c];
@@ -376,24 +382,27 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
         if members.len() < 2 {
             return Vec::new();
         }
-        let cls: std::collections::HashMap<usize, u8> = watch.watched(&members).map(|&g| (g, class(&groups[g], &s))).collect();
-        let mut rep: Vec<usize> = watch.indices(n).collect();
-        // stopped: cls and rep may be short
+        let cls: Vec<u8> = watch.map(&members, |&g| class(&groups[g], &s));
+        // the members joined, by their places in `members`: each with the members it touches (its touching groups,
+        // not every other member: a candidate may hold a thousand groups, and this runs for every candidate each round)
+        let place: std::collections::HashMap<usize, usize> = watch.watched(members.iter().enumerate()).map(|(i, &g)| (g, i)).collect();
+        let mut rep: Vec<usize> = watch.indices(members.len()).collect();
+        // stopped: cls, place and rep may be short
         if watch.stopped() {
             return Vec::new();
         }
         for (i, &a) in watch.watched(members.iter().enumerate()) {
-            for &b in watch.watched(&members[i + 1..]) {
-                let joins = steepest.get(&(a, b)).is_some_and(|&angle| angle < crease) && cls[&a] == cls[&b];
-                if joins {
-                    let (ra, rb) = (find(&mut rep, a, watch), find(&mut rep, b, watch));
-                    rep[ra.max(rb)] = ra.min(rb);
+            for &(b, angle) in watch.watched(&touching[a]) {
+                let Some(&j) = place.get(&b) else { continue };
+                if j > i && angle < crease && cls[i] == cls[j] {
+                    let (ri, rj) = (find(&mut rep, i, watch), find(&mut rep, j, watch));
+                    rep[ri.max(rj)] = ri.min(rj);
                 }
             }
         }
         let mut by_root: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
-        for &g in watch.watched(&members) {
-            by_root.entry(find(&mut rep, g, watch)).or_default().push(g);
+        for (i, &g) in watch.watched(members.iter().enumerate()) {
+            by_root.entry(find(&mut rep, i, watch)).or_default().push(g);
         }
         watch.watched(by_root.into_values()).filter(|p| p.len() >= 2).collect()
     };

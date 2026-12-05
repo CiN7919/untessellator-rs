@@ -177,6 +177,9 @@ pub enum Step {
     Planes,
     /// A plane's outline: its loops, and each loop's lines, arcs and circles (sketch.rs).
     Outlines,
+    /// A loop or chain of the mesh's own edges on one plane, off the planes: its lines, arcs and circles (sketch.rs,
+    /// scaffold_loops).
+    ScaffoldPlanes,
     /// An axis the outlines' circles and arcs turn round (sketch.rs).
     Axes,
     /// The profile of the surfaces round an axis: its rings, read as lines and arcs (sketch.rs).
@@ -201,9 +204,10 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 12] = [
+    pub const ALL: [Step; 13] = [
         Step::Planes,
         Step::Outlines,
+        Step::ScaffoldPlanes,
         Step::Axes,
         Step::Profiles,
         Step::Rails,
@@ -220,6 +224,7 @@ impl Step {
         match self {
             Step::Planes => "planes",
             Step::Outlines => "outlines",
+            Step::ScaffoldPlanes => "scaffold planes",
             Step::Axes => "axes",
             Step::Profiles => "profiles",
             Step::Rails => "rails",
@@ -344,6 +349,19 @@ impl Trace {
         if self.is_on() {
             let b = make();
             self.built.lock().unwrap_or_else(PoisonError::into_inner).push(b);
+        }
+    }
+
+    /// A trace of its own for a stage that may be done again, on when this is (its records kept with `extend` once
+    /// final).
+    pub(crate) fn aside(&self) -> Trace {
+        if self.is_on() { Trace::on() } else { Trace::off() }
+    }
+
+    /// Records what another trace recorded, when on.
+    pub(crate) fn extend(&self, built: Vec<Built>) {
+        if self.is_on() {
+            self.built.lock().unwrap_or_else(PoisonError::into_inner).extend(built);
         }
     }
 
