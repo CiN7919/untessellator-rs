@@ -434,8 +434,8 @@ const ISLAND_FACETS: usize = 24;
 /// (CURVED_SEED facets or fewer, single facets mostly), each making a joint with it. For each curved vote, the small
 /// votes beside it, and beside those through small votes, are gathered, and each curved kind is fitted to their facets
 /// and the vote's within JOINT_RINGS rings of them: of those holding every one, the one with the most evidence takes them, and the joints are
-/// gone. While none holds them, the small vote farthest from the closest fit is dropped (one at least kept). Returns
-/// the votes, the most evidence first.
+/// gone. While none holds them, the small votes off the closest fit (a corner past the tolerance) are dropped, all in
+/// one round, or, when none is off it, the one farthest from it. Returns the votes, the most evidence first.
 fn pieces_refitted(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], tol: f64, cos_tol: f64, trace: &Trace, watch: &Watch) -> Vec<Vote> {
     let mut owner = owners(&votes, mesh, watch);
     for s in watch.indices(votes.len()) {
@@ -515,11 +515,26 @@ fn pieces_refitted(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], tol: f64, c
                 votes[s] = Vote { surface: f, evidence: e, support: all, tol, kept: false };
                 break;
             }
-            // the farthest, each measured once; of equals the last (as max_by keeps)
-            let far = |n: usize| votes[n].support.iter().map(|&t| corner_dist(t, mesh, &closest)).fold(0.0, f64::max);
+            // each measured once: every one off the closest fit (past the tolerance) goes in one round, so a face
+            // left to thousands of small votes takes a few rounds, not one a vote; when none is off it (only facing
+            // across it), the farthest, of equals the last (as max_by keeps)
+            let far: Vec<f64> = watch.map(&small, |&n| watch.watched(&votes[n].support).map(|&t| corner_dist(t, mesh, &closest)).fold(0.0, f64::max));
+            if watch.stopped() {
+                break;
+            }
+            if far.iter().any(|&d| d > tol) {
+                if watch.ticks(small.len()) {
+                    break;
+                }
+                let mut k = 0;
+                small.retain(|_| {
+                    k += 1;
+                    far[k - 1] <= tol
+                });
+                continue;
+            }
             let mut farthest: Option<(usize, f64)> = None;
-            for k in watch.indices(small.len()) {
-                let d = far(small[k]);
+            for (k, &d) in far.iter().enumerate() {
                 if farthest.is_none_or(|(_, b)| d.total_cmp(&b).is_ge()) {
                     farthest = Some((k, d));
                 }
