@@ -80,7 +80,7 @@ tests() {
   grep -q "^test result: ok" "$log" || fail "tests: $name gave no results"
   rm -f "$log"
 }
-tests "unit (every crate), fitters, freeform forms, joining, validator, solids, memory" 120 --workspace --lib --test fits --test freeform --test join --test validate --test brep --test memory
+tests "unit (every crate), fitters, freeform forms, joining, validator, solids, memory, zstd STEP" 120 --workspace --lib --test fits --test freeform --test join --test validate --test brep --test memory --test gallery
 tests "truth (labelled parts)" 180 --test truth
 tests "regression against ci/baseline.tsv, and time against ci/timing.tsv" 600 --test regression
 

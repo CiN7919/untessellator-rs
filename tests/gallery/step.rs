@@ -1,10 +1,46 @@
 //! Just enough of an ISO 10303-21 (STEP) reader for the gallery's original parts: every ADVANCED_FACE with its
 //! analytic surface (plane, cylinder, cone, sphere, torus). No trims: the faces' boundaries come from the mesh
 //! (see main.rs).
+//!
+//! A part's folder holds its mesh as `input.stl` or `input.ctm` (OpenCTM: `stl::load` reads both) and its STEP as
+//! `original.step` or `original.step.zst` (zstd, as the private collection keeps it: `zstd -19 --long=27`).
 
 use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use untessellator::geom::*;
 use untessellator::surface::Surface;
+
+/// The meshes a part's folder may hold, in the order they are looked for.
+const MESHES: [&str; 2] = ["input.stl", "input.ctm"];
+
+/// The largest zstd window a STEP may be compressed with (`--long=27`: 128 MB).
+const WINDOW_LOG_MAX: u32 = 27;
+
+/// A part folder's mesh, `input.stl` or `input.ctm`; None when it has neither.
+pub fn mesh_path(dir: &Path) -> Option<PathBuf> {
+    MESHES.iter().map(|m| dir.join(m)).find(|p| p.is_file())
+}
+
+/// A part folder's original STEP as text: `original.step`, else `original.step.zst` decompressed.
+pub fn read_original(dir: &Path) -> Result<String, String> {
+    let plain = dir.join("original.step");
+    if plain.is_file() {
+        return std::fs::read_to_string(&plain).map_err(|e| format!("{}: {e}", plain.display()));
+    }
+    let packed = dir.join("original.step.zst");
+    let file = std::fs::File::open(&packed).map_err(|e| format!("{}: {e} (and no original.step)", packed.display()))?;
+    decompress(file).map_err(|e| format!("{}: {e}", packed.display()))
+}
+
+/// zstd-compressed text, decompressed with a window of up to 2^WINDOW_LOG_MAX bytes.
+fn decompress(from: impl Read) -> std::io::Result<String> {
+    let mut d = zstd::stream::read::Decoder::new(from)?;
+    d.window_log_max(WINDOW_LOG_MAX)?;
+    let mut text = String::new();
+    d.read_to_string(&mut text)?;
+    Ok(text)
+}
 
 #[derive(Clone, Debug)]
 enum Arg {
@@ -302,5 +338,24 @@ pub fn scaled(s: Surface, k: f64) -> Surface {
         Surface::Cone { axis, apex, half_angle } => Surface::Cone { axis, apex: scale(apex, k), half_angle },
         Surface::Sphere { center, radius } => Surface::Sphere { center: scale(center, k), radius: radius * k },
         Surface::Torus { axis, center, major, minor } => Surface::Torus { axis, center: scale(center, k), major: major * k, minor: minor * k },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A STEP compressed as the private collection's are (level 19, a long-distance window of 2^27) reads back as
+    /// the same text; a cut one is an error.
+    #[test]
+    fn a_zstd_step_reads_back() {
+        let text = "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n".repeat(50);
+        let mut e = zstd::stream::write::Encoder::new(Vec::new(), 19).unwrap();
+        e.long_distance_matching(true).unwrap();
+        e.window_log(WINDOW_LOG_MAX).unwrap();
+        std::io::Write::write_all(&mut e, text.as_bytes()).unwrap();
+        let packed = e.finish().unwrap();
+        assert_eq!(decompress(&packed[..]).unwrap(), text);
+        assert!(decompress(&packed[..packed.len() / 2]).is_err());
     }
 }

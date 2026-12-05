@@ -351,10 +351,10 @@ fn write_page(
 }
 
 fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<f64>) -> Result<Row, String> {
-    let mut mesh = Mesh::new(stl::load(&dir.join("input.stl"))?)?;
+    let mut mesh = Mesh::new(stl::load(&step::mesh_path(dir).ok_or("no input.stl or input.ctm")?)?)?;
     let name = dir.file_name().unwrap().to_string_lossy();
     hints::apply(hints, &name, &mut mesh);
-    let text = std::fs::read_to_string(dir.join("original.step")).map_err(|e| e.to_string())?;
+    let text = step::read_original(dir)?;
     let truth = label(&mesh, &step::parse(&text)?)?;
     let (painted, scaffold, memory) = hints::paint_full(&mut mesh, recorded)?;
     // the validator's bugs fail the part (validate.rs)
@@ -537,9 +537,9 @@ fn gallery_against_the_baseline() {
     let mut parts: Vec<(u64, String)> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: {e} (run ci/deep-check.sh)", dir.display()))
         .filter_map(|d| d.ok())
-        .filter(|d| d.path().join("input.stl").exists())
-        .map(|d| {
-            let size = std::fs::metadata(d.path().join("input.stl")).map_or(0, |m| m.len());
+        .filter_map(|d| step::mesh_path(&d.path()).map(|m| (d, m)))
+        .map(|(d, m)| {
+            let size = std::fs::metadata(m).map_or(0, |m| m.len());
             (size, d.file_name().to_string_lossy().into_owned())
         })
         .filter(|(_, n)| only.as_ref().is_none_or(|o| o.split(',').any(|o| n.contains(o))))

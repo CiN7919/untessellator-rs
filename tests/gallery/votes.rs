@@ -194,10 +194,10 @@ fn score_votes(mesh: &Mesh, truth: &Truth, votes: &[Vote]) -> Row {
 
 /// The part's votes and their scores, at the default tolerance (or the part's tol= hint): each vote widens its own.
 fn vote_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<(Row, f64), String> {
-    let mut mesh = Mesh::new(stl::load(&dir.join("input.stl"))?)?;
+    let mut mesh = Mesh::new(stl::load(&step::mesh_path(dir).ok_or("no input.stl or input.ctm")?)?)?;
     let name = dir.file_name().unwrap().to_string_lossy();
     hints::apply(hints, &name, &mut mesh);
-    let text = std::fs::read_to_string(dir.join("original.step")).map_err(|e| e.to_string())?;
+    let text = step::read_original(dir)?;
     let truth = label(&mesh, &step::parse(&text)?)?;
     let (votes, seconds) = timing::on_one_thread(|| surfaces(&mesh, &Watch::none()));
     let votes = votes.map_err(|e| e.to_string())?;
@@ -300,7 +300,7 @@ fn gallery_parts(only: Option<&str>, hints: &BTreeMap<String, hints::Hint>) -> V
     let mut parts: Vec<String> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: {e} (run ci/gallery-extract.sh)", dir.display()))
         .filter_map(|d| d.ok())
-        .filter(|d| d.path().join("input.stl").exists())
+        .filter(|d| step::mesh_path(&d.path()).is_some())
         .map(|d| d.file_name().to_string_lossy().into_owned())
         .filter(|n| only.is_none_or(|o| o.split(',').any(|o| n.contains(o))))
         .filter(|n| !hints::skipped(hints, n))
@@ -440,9 +440,9 @@ fn votes_tolerance_sweep() {
     type Sweep = (f64, f64, f64, Vec<(f64, f64, f64)>);
     let results = each_part(&parts, |name| -> Option<Sweep> {
         let part = dir.join(name);
-        let mut mesh = stl::load(&part.join("input.stl")).and_then(Mesh::new).ok()?;
+        let mut mesh = stl::load(&step::mesh_path(&part)?).and_then(Mesh::new).ok()?;
         hints::apply(&hints, name, &mut mesh);
-        let text = std::fs::read_to_string(part.join("original.step")).ok()?;
+        let text = step::read_original(&part).ok()?;
         let truth = step::parse(&text).and_then(|s| label(&mesh, &s)).ok()?;
         if truth.kind.is_empty() {
             return None;
