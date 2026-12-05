@@ -112,6 +112,7 @@ fn axis_slack(mesh: &Mesh) -> (f64, f64) {
 
 /// A circle or an arc an outline was read as: its centre, its plane's normal, its radius, whether it closes (a
 /// circle), and the facets along it.
+#[derive(Clone)]
 struct Curve {
     center: V3,
     normal: V3,
@@ -224,6 +225,19 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
             });
             continue;
         }
+        // a band of a curved face is no face, and its outline is not drawn: its circles and arcs still go to the
+        // axes, as the curved face's own edges
+        if band(plane, region, mesh, tol, cos_tol, watch) {
+            trace.record(|| {
+                let what = format!("a plane of {} facets, removed: a band of a curved face", region.len());
+                drawn(Step::Planes, Figure::Surface(*plane), region, what, Outcome::Missed)
+            });
+            let read = outlines(mesh, region, 0, facing(plane, region, mesh), tol, &Trace::off(), watch);
+            for c in read.0 {
+                turning.add(c, mesh, None, watch);
+            }
+            continue;
+        }
         for c in take(*plane, region, &mut closed, &mut off, &mut marked, None) {
             turning.add(c, mesh, None, watch);
         }
@@ -240,7 +254,7 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
             continue;
         }
         let (plane, region, n) = plane_from(t, mesh, &closed, strict, cos_tol, watch);
-        if !(SMALL_PLANE_POINTS..=BIG_PLANE_POINTS).contains(&n) {
+        if !(SMALL_PLANE_POINTS..=BIG_PLANE_POINTS).contains(&n) || band(&plane, &region, mesh, tol, cos_tol, watch) {
             continue;
         }
         // a small face's outline has an arc or a circle (a boss's flat, a slot's floor): one of lines only is as
@@ -299,8 +313,9 @@ fn plane_through(points: &[V3], strict: f64, watch: &Watch) -> Option<(V3, V3)> 
 /// edge. From each edge no plane holds (neither of its facets in one: `in_plane`) and no loop has taken yet, a chain
 /// is followed both ways, at each vertex along the edge that turns least of those whose far end stays on the plane
 /// its vertices so far lie on (`strict`, fitted again as the chain doubles), until it closes or no edge goes on. A
-/// closed loop of SCAFFOLD_CLOSED edges or more (a ring round an axis) is a scaffold plane's: its edges are taken, and
-/// it is read as an outline is (lines, arcs and circles, at `tol`). An open chain is none: across a surface of
+/// closed loop of SCAFFOLD_CLOSED edges or more (a ring round an axis) is read as an outline is (lines, arcs and
+/// circles, at `tol`), its edges taken, and is a scaffold plane's when its own circles and arcs give an axis with a
+/// profile round it (else it is dropped: a loop round no surface of revolution says nothing). An open chain is none: across a surface of
 /// revolution (a meridian of a torus, a sphere, a fillet) it lies on a plane too, and its arcs would turn round lines
 /// no surface turns round.
 ///
@@ -428,39 +443,44 @@ fn scaffold_loops(mesh: &Mesh, in_plane: &[bool], strict: f64, tol: f64, cos_tol
         if watch.watched(&points).any(|&q| dot(sub(q, p), n).abs() > strict) {
             continue;
         }
+        // tried: no other seed along it follows it again
         for &e in watch.watched(&chain) {
             taken[e] = true;
         }
+        // each edge's facet, for the axes and the drawing (the first of its facets); a closed loop's edges start at
+        // its first vertex
+        let along: Vec<usize> = watch.watched(&chain).filter_map(|&e| facets[e].first().copied()).collect();
+        let read_as: Vec<(Figure, Vec<usize>)> = watch.map(&pieces(&points, closed, n, tol, (None, None), watch), |(figure, edges_of)| {
+            (figure.clone(), watch.watched(edges_of).filter_map(|&k| along.get(k).copied()).collect())
+        });
+        let mut read = Vec::new();
+        for (figure, on) in watch.watched(&read_as) {
+            if let Figure::Arc { center, normal, radius, .. } | Figure::Circle { center, normal, radius } = *figure {
+                let sweep = if let Figure::Arc { sweep, .. } = figure { sweep.abs() } else { std::f64::consts::TAU };
+                read.push(Curve { center, normal, radius, whole: matches!(figure, Figure::Circle { .. }), sweep, facets: on.clone() });
+            }
+        }
+        // a scaffold plane only when its own curves give an axis with a profile round it: else it is dropped
+        if !turning.projects(&read, mesh, in_plane, tol, cos_tol, watch) || watch.stopped() {
+            continue;
+        }
         let id = scaffolds;
         scaffolds += 1;
-        // each edge's facet, for the axes and the drawing (the first of its facets)
-        let along: Vec<usize> = watch.watched(&chain).filter_map(|&e| facets[e].first().copied()).collect();
         trace.record(|| {
-            let what = format!("scaffold plane {id}: {} edges of the mesh on one plane{}", chain.len(), if closed { ", closed" } else { ", open" });
+            let what = format!("scaffold plane {id}: {} edges of the mesh on one plane, closed", chain.len());
             drawn(Step::ScaffoldPlanes, Figure::Polyline { points: points.clone(), closed }, &along, what, Outcome::Taken)
         });
-        // a closed loop's edges start at its first vertex; an open chain's too (one fewer than its vertices)
-        let mut read = Vec::new();
-        for (figure, edges_of) in watch.watched(pieces(&points, closed, n, tol, (None, None), watch)) {
-            let along: Vec<usize> = watch.watched(&edges_of).filter_map(|&k| along.get(k).copied()).collect();
+        for (figure, on) in watch.watched(&read_as) {
             trace.record(|| {
-                let what = match &figure {
+                let what = match figure {
                     Figure::Arc { radius, sweep, .. } => {
-                        format!(
-                            "scaffold plane {id}: an arc of radius {radius:.4} through {:.1} degrees, {} edges",
-                            sweep.to_degrees(),
-                            edges_of.len()
-                        )
+                        format!("scaffold plane {id}: an arc of radius {radius:.4} through {:.1} degrees, {} edges", sweep.to_degrees(), on.len())
                     }
-                    Figure::Circle { radius, .. } => format!("scaffold plane {id}: a circle of radius {radius:.4}, {} edges", edges_of.len()),
-                    _ => format!("scaffold plane {id}: {} edges", edges_of.len()),
+                    Figure::Circle { radius, .. } => format!("scaffold plane {id}: a circle of radius {radius:.4}, {} edges", on.len()),
+                    _ => format!("scaffold plane {id}: {} edges", on.len()),
                 };
-                drawn(Step::ScaffoldPlanes, figure.clone(), &along, what, Outcome::Taken)
+                drawn(Step::ScaffoldPlanes, figure.clone(), on, what, Outcome::Taken)
             });
-            if let Figure::Arc { center, normal, radius, .. } | Figure::Circle { center, normal, radius } = figure {
-                let sweep = if let Figure::Arc { sweep, .. } = figure { sweep.abs() } else { std::f64::consts::TAU };
-                read.push(Curve { center, normal, radius, whole: matches!(figure, Figure::Circle { .. }), sweep, facets: along });
-            }
         }
         // its axes and their profiles, whose facets no later loop crosses
         let mut stale = false;
@@ -1155,6 +1175,94 @@ fn plane_from(t: usize, mesh: &Mesh, closed: &[bool], tol: f64, cos_tol: f64, wa
     (own, region, n)
 }
 
+/// A plane no wider across than this many of the chords the curved surface beyond it is meshed in is a band of it.
+const BAND_CHORDS: f64 = 4.0;
+
+/// Whether plane `plane`'s `region` is a band of a curved face (a chord of a fillet, a patch of a sphere meshed flat):
+/// its outline turns smoothly (SHARP_ANGLE or less) into the facets beyond all round, and either it is no wider across
+/// than BAND_CHORDS chords of the surface beyond (a chord as wide as the turn at its edge over that surface's
+/// curvature), or one curved surface holds it and those facets beyond it (within `tol`, facing as they do). A face
+/// meeting tangent fillets all round is no band: it is many of their chords wide, and a curved surface through it and
+/// their first chords bends too little over it to turn into them.
+fn band(plane: &Surface, region: &[usize], mesh: &Mesh, tol: f64, cos_tol: f64, watch: &Watch) -> bool {
+    let mut inside: Vec<usize> = watch.watched(region).copied().collect();
+    inside.sort_unstable();
+    let mut beyond: Vec<usize> = Vec::new();
+    let mut turn: f64 = 0.0;
+    for &t in watch.watched(&inside) {
+        for e in &mesh.adjacency[t] {
+            if inside.binary_search(&e.neighbor).is_ok() {
+                continue;
+            }
+            if e.angle > SHARP_ANGLE {
+                return false;
+            }
+            turn = turn.max(e.angle);
+            beyond.push(e.neighbor);
+        }
+    }
+    if beyond.is_empty() || watch.stopped() {
+        return false;
+    }
+    // its width across (the least spread of its corners in the plane) against the chord of the surface beyond: the
+    // turn at its edge over that surface's curvature (the median of the facets beyond, the larger principal one)
+    let curvature = &mesh.curvature;
+    let mut bends: Vec<f64> = watch
+        .watched(&beyond)
+        .filter(|&&u| curvature.valid.get(u).copied().unwrap_or(false))
+        .filter_map(|&u| Some(curvature.k1.get(u)?.abs().max(curvature.k2.get(u)?.abs())))
+        .collect();
+    bends.sort_by(|a, b| a.total_cmp(b));
+    if let Some(&bend) = bends.get(bends.len() / 2)
+        && bend > 0.0
+        && let Surface::Plane { origin, normal } = *plane
+    {
+        let chord = turn.to_radians() / bend;
+        let width = width_across(&inside, mesh, origin, normal, watch);
+        if width <= BAND_CHORDS * chord {
+            return true;
+        }
+    }
+    inside.extend(beyond);
+    inside.sort_unstable();
+    inside.dedup();
+    [Kind::Cylinder, Kind::Sphere, Kind::Torus, Kind::Cone].into_iter().any(|kind| {
+        fit_region_as(kind, &inside, mesh, watch)
+            .is_some_and(|f| surface_plausible(&f.surface, mesh) && watch.watched(&inside).all(|&u| holds_facet(u, mesh, &f.surface, tol, cos_tol)))
+    })
+}
+
+/// How wide `region` is across, on the plane through `origin` with `normal`: the spread of its corners along the
+/// plane's direction they spread least in (the second principal axis of their spread in it).
+fn width_across(region: &[usize], mesh: &Mesh, origin: V3, normal: V3, watch: &Watch) -> f64 {
+    let u = perp(normal);
+    let v = cross(normal, u);
+    let corners: Vec<(f64, f64)> = watch
+        .watched(region)
+        .flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k)))
+        .map(|p| {
+            let d = sub(p, origin);
+            (dot(d, u), dot(d, v))
+        })
+        .collect();
+    let n = corners.len().max(1) as f64;
+    let (mx, my) = corners.iter().fold((0.0, 0.0), |m, &(x, y)| (m.0 + x / n, m.1 + y / n));
+    let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
+    for &(x, y) in watch.watched(&corners) {
+        sxx += (x - mx) * (x - mx);
+        syy += (y - my) * (y - my);
+        sxy += (x - mx) * (y - my);
+    }
+    // the direction of most spread, and across it
+    let angle = 0.5 * (2.0 * sxy).atan2(sxx - syy);
+    let (cx, cy) = (-angle.sin(), angle.cos());
+    let (lo, hi) = watch.watched(&corners).fold((f64::MAX, f64::MIN), |(lo, hi), &(x, y)| {
+        let d = x * cx + y * cy;
+        (lo.min(d), hi.max(d))
+    });
+    if hi >= lo { hi - lo } else { 0.0 }
+}
+
 /// The axes the curves turn round, found as the curves are: each curve's line (through its centre along its normal)
 /// joins the first axis it lies on (parallel, and within AXIS_SLACK tolerances of it across the part), else starts
 /// one. An axis is kept with two curves round it at least (a hole's two rims, a boss's corners at both ends), one whole
@@ -1258,6 +1366,26 @@ impl Turning {
                 }
             }
         }
+    }
+
+    /// Whether `curves` alone give an axis (kept as `add` keeps one) with a profile round it holding facets: the
+    /// profiles read without recording, `in_plane` the planes' facets.
+    fn projects(&self, curves: &[Curve], mesh: &Mesh, in_plane: &[bool], tol: f64, cos_tol: f64, watch: &Watch) -> bool {
+        let mut trial = Turning {
+            axes: Vec::new(),
+            whole: Vec::new(),
+            stale: Vec::new(),
+            read: Vec::new(),
+            covered: Vec::new(),
+            slack: self.slack,
+            angle: self.angle,
+        };
+        for c in watch.watched(curves) {
+            trial.add(c.clone(), mesh, None, watch);
+        }
+        watch.indices(trial.axes.len()).any(|i| {
+            trial.kept(i) && profiles(mesh, 0, &trial.axes[i], in_plane, tol, cos_tol, &Trace::off(), watch).iter().any(|p| !p.tris.is_empty())
+        })
     }
 
     /// The kept axes, numbered in order, each recorded with the facets along its curves, and their profiles.
