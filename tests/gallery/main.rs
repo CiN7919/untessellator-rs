@@ -46,6 +46,9 @@ const ON_FACE: f64 = 1e-5;
 /// its neighbours' surfaces holding all three corners within this (x the diagonal): it would otherwise cut that face
 /// into pieces scored as faces of their own. (The mesher meshes each face on its own: no triangle spans two.)
 const ON_FACE_GROWN: f64 = 1e-4;
+/// Of a STEP whose faces are all analytic, the share of its mesh's sampled triangles that must lie on its surfaces
+/// (all three corners within ON_FACE), else the mesh is of another part. A matched mesh: 95% or more.
+const MATCHED: f64 = 0.9;
 /// Slack for float noise in shares.
 const SHARE_SLACK: f64 = 1e-3;
 
@@ -197,20 +200,27 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
     // the STEP's length unit against the STL's (the files say metres, the meshes are in millimetres): the factor
     // that puts the most of a sample of triangles on some face's surface
     let tol = ON_FACE * mesh.diagonal;
+    let step_by = (mesh.count / 300).max(1);
+    let sampled = mesh.count.div_ceil(step_by);
     let hits = |k: f64| {
         let surfaces: Vec<Surface> = step.faces.iter().flatten().map(|s| step::scaled(*s, k)).collect();
-        (0..mesh.count)
-            .step_by((mesh.count / 300).max(1))
-            .filter(|&t| surfaces.iter().any(|s| (0..3).all(|c| s.distance(mesh.corner(t, c)).abs() <= tol)))
-            .count()
+        (0..mesh.count).step_by(step_by).filter(|&t| surfaces.iter().any(|s| (0..3).all(|c| s.distance(mesh.corner(t, c)).abs() <= tol))).count()
     };
-    let k = [1000.0, 1.0, 25.4, 10.0, 100.0, 0.1, 0.01, 0.001, 1.0 / 25.4, 1000.0 / 25.4]
+    let (on, k) = [1000.0, 1.0, 25.4, 10.0, 100.0, 0.1, 0.01, 0.001, 1.0 / 25.4, 1000.0 / 25.4]
         .into_iter()
         .map(|k| (hits(k), k))
-        .fold((0, f64::NAN), |best, c| if c.0 > best.0 { c } else { best })
-        .1;
+        .fold((0, f64::NAN), |best, c| if c.0 > best.0 { c } else { best });
     if k.is_nan() {
-        return Err("no unit puts the mesh on the STEP's surfaces".into());
+        return Err("no unit puts the mesh on the STEP's surfaces: the mesh is not of this STEP".into());
+    }
+    // a STEP of analytic faces alone holds every triangle of its own mesh: one holding few holds a mesh of another
+    // part (a dataset's mismatched pair), with nothing to score against
+    if step.faces.iter().all(Option::is_some) && (on as f64) < MATCHED * sampled as f64 {
+        return Err(format!(
+            "{:.1}% of the sampled triangles on the STEP's surfaces (a matched mesh: {:.0}% or more): the mesh is not of this STEP",
+            100.0 * on as f64 / sampled as f64,
+            100.0 * MATCHED
+        ));
     }
     let faces: Vec<Option<Surface>> = step.faces.iter().map(|f| f.map(|s| step::scaled(s, k))).collect();
     let mut step_types = BTreeMap::new();
