@@ -25,6 +25,9 @@ fail() { printf '\n\033[31mDEEP CI FAILED: %s\033[0m\n' "$*" >&2; exit 1; }
 
 ci/gallery-extract.sh || fail "the gallery parts (see above)"
 
+# a collection's meshes: each set's STL and OpenCTM files (stl::load reads both)
+meshes() { compgen -G "$1/unannotated/*/*.stl"; compgen -G "$1/unannotated/*/*.ctm"; true; }
+
 step "stls_collection submodule"
 if [[ ! -d stls_collection/unannotated ]]; then
   git submodule update --init stls_collection || fail "could not fetch the stls_collection submodule"
@@ -45,16 +48,16 @@ if [[ -d stls_collection_private/unannotated ]]; then
   [[ -z "$(git -C stls_collection_private status --porcelain -- unannotated)" ]] \
     || fail "stls_collection_private/unannotated/ has local changes"
   sha256sum --quiet -c ci/extended-private.sha256 \
-    || fail "stls_collection_private/unannotated/ differs from ci/extended-private.sha256 (if intended: sha256sum stls_collection_private/unannotated/*/*.stl > ci/extended-private.sha256)"
-  untracked=$(comm -13 <(awk '{print $2}' ci/extended-private.sha256 | sort) <(ls stls_collection_private/unannotated/*/*.stl | sort))
+    || fail "stls_collection_private/unannotated/ differs from ci/extended-private.sha256 (if intended: sha256sum stls_collection_private/unannotated/*/*.stl stls_collection_private/unannotated/*/*.ctm > ci/extended-private.sha256, leaving out a pattern with no match)"
+  untracked=$(comm -13 <(awk '{print $2}' ci/extended-private.sha256 | sort) <(meshes stls_collection_private | tr ' ' '\n' | sort))
   [[ -z "$untracked" ]] || fail "private files missing from ci/extended-private.sha256: $untracked"
 else
   echo "not available (no access, or no network): its parts are skipped"
 fi
 
 step "extended set unchanged (ci/extended.sha256)"
-sha256sum --quiet -c ci/extended.sha256 || fail "stls_collection/unannotated/ differs from ci/extended.sha256 (if intended: sha256sum stls_collection/unannotated/*/*.stl > ci/extended.sha256)"
-untracked=$(comm -13 <(awk '{print $2}' ci/extended.sha256 | sort) <(ls stls_collection/unannotated/*/*.stl | sort))
+sha256sum --quiet -c ci/extended.sha256 || fail "stls_collection/unannotated/ differs from ci/extended.sha256 (if intended: sha256sum stls_collection/unannotated/*/*.stl stls_collection/unannotated/*/*.ctm > ci/extended.sha256, leaving out a pattern with no match)"
+untracked=$(comm -13 <(awk '{print $2}' ci/extended.sha256 | sort) <(meshes stls_collection | tr ' ' '\n' | sort))
 [[ -z "$untracked" ]] || fail "extended files missing from ci/extended.sha256: $untracked"
 
 step "build"

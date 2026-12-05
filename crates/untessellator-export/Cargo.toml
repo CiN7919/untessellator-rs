@@ -10,6 +10,7 @@ keywords = ["stl", "step", "gltf", "cad", "mesh"]
 categories = ["graphics", "encoding", "parser-implementations"]
 
 [dependencies]
+openctm = "0.1.0"
 untessellator-core = { path = "../untessellator-core", version = "0.5.0" }
 
 [lints]

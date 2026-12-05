@@ -1,6 +1,6 @@
 # untessellator-rs
 
-Untessellator's geometry in Rust, as a command-line tool and a library. It loads an STL and paints it into face
+Untessellator's geometry in Rust, as a command-line tool and a library. It loads an STL (or an OpenCTM file) and paints it into face
 groups by the surfaces its facets vote for, each group on an analytic surface: plane, cylinder, cone, sphere or
 torus. A group that no surface holds has no surface. It can also write the painted part as a STEP solid.
 
@@ -15,7 +15,7 @@ A Cargo workspace of four crates:
 | Crate | What it holds |
 |---|---|
 | `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the sketch, the votes, fitting, joining, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its features: `parallel` (default: rayon's threads) and `trace` (the construction geometry and the competition recorded for a viewer; off unless asked for). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
-| `untessellator-export` (`crates/untessellator-export`) | The file formats: STL in (`stl`); out the JSON report, GLB and HTML viewer (`report`, with the construction geometry drawn by `scaffold_viewer`) and the solid as STEP AP214 (`step`). Builds for WebAssembly. |
+| `untessellator-export` (`crates/untessellator-export`) | The file formats: STL and OpenCTM in (`stl`, `ctm`: MG1, the lossless method, through the `openctm` crate); out the JSON report, GLB and HTML viewer (`report`, with the construction geometry drawn by `scaffold_viewer`) and the solid as STEP AP214 (`step`). Builds for WebAssembly. |
 | `untessellator-solidcraft` (`crates/untessellator-solidcraft`) | `solidcraft-cli`: builds a STEP solid in SolidCraft and reads back its measure. |
 | `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate` (its default feature `trace` turns on the core's, for the viewer), and a library re-exporting the other three (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
 
@@ -38,6 +38,9 @@ triangles (`reconstruct_watched` with a watch).
 cargo build --release
 ./target/release/untessellator testdata/SampleBracket.stl -o out
 ```
+
+The input may also be an OpenCTM file (`.ctm`, the MG1 method: the same facets, compressed about tenfold;
+`ctmconv part.stl part.ctm --method MG1 --level 9` makes one). It is told by its header.
 
 This writes three files to `out/`:
 

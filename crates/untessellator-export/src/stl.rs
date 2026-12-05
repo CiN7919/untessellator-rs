@@ -1,11 +1,14 @@
-//! STL loading: binary or ASCII, to flat non-indexed positions (9 numbers per triangle).
+//! STL loading: binary or ASCII, to flat non-indexed positions (9 numbers per triangle). [`load`] also reads an
+//! OpenCTM file (the `ctm` module), told by its header: a mesh compressed losslessly.
 
 use std::fs;
 use std::path::Path;
 
+/// A mesh file's triangles: an STL, or an OpenCTM file (told by its header, whatever its extension).
 pub fn load(path: &Path) -> Result<Vec<f64>, String> {
     let data = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    parse(&data).map_err(|e| format!("{}: {e}", path.display()))
+    let parsed = if super::ctm::is_ctm(&data) { super::ctm::parse(&data) } else { parse(&data) };
+    parsed.map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub fn parse(data: &[u8]) -> Result<Vec<f64>, String> {

@@ -48,9 +48,9 @@ add() { # <file> <name> <hint name>
   printf '%s|%s|%s\n' "$1" "$2" "$(hint "$3")" >> "$list"
 }
 for f in testdata/*.stl; do s=$(basename "$f" .stl); add "$f" "t-$s" "$s"; done
-for f in stls_collection/unannotated/*/*.stl; do
+for f in stls_collection/unannotated/*/*.stl stls_collection/unannotated/*/*.ctm; do
   [[ -f "$f" ]] || continue
-  set_=$(basename "$(dirname "$f")"); s=$(basename "$f" .stl); add "$f" "x-$s" "$set_/$s"
+  set_=$(basename "$(dirname "$f")"); s=$(basename "$f"); s=${s%.*}; add "$f" "x-$s" "$set_/$s"
 done
 for d in target/gallery/*/; do
   [[ -f "$d/input.stl" ]] || continue

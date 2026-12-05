@@ -1,4 +1,4 @@
-//! untessellator: paint an STL into face groups by the surfaces its facets vote for, each on an analytic surface.
+//! untessellator: paint an STL (or OpenCTM) mesh into face groups by the surfaces its facets vote for, each on an analytic surface.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -18,7 +18,7 @@ const CANCELLED: u8 = 130;
 const OVER_QUOTA: u8 = 3;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--no-html] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--no-html] [-q]
 
 Paints the mesh into face groups by the surfaces its facets vote for (planes, cylinders, cones, spheres, tori;
 the rest no surface), each vote widening its own tolerance up to 2.5x --tol where its face goes on just past it,

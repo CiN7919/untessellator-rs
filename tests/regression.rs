@@ -303,7 +303,7 @@ fn no_regression_against_the_baseline() {
     );
 }
 
-/// The extended set: parts with no labels, measured like SampleBracket, from stls_collection/unannotated/ (a
+/// The extended set: parts with no labels (STL or OpenCTM files), measured like SampleBracket, from stls_collection/unannotated/ (a
 /// submodule) and, where it is checked out, stls_collection_private/unannotated/ (an optional private one, its parts
 /// named private/<set>/<stem>; without it they are neither checked nor dropped from the baseline). Slow, so ignored
 /// by a plain `cargo test`; ci/deep-check.sh runs it. Baseline: ci/extended-baseline.tsv, same rules as
@@ -329,12 +329,15 @@ fn extended_against_the_baseline() {
             };
             for f in files.flatten() {
                 let p = f.path();
-                if p.extension().is_some_and(|e| e == "stl") {
+                // an STL or an OpenCTM file (stl::load reads both), named by its stem
+                if p.extension().is_some_and(|e| e == "stl" || e == "ctm") {
                     let rel = p.strip_prefix(top).unwrap().with_extension("");
                     let name = format!("{prefix}{}", rel.to_string_lossy());
                     let size = f.metadata().map_or(0, |m| m.len());
                     parts.push((size, name.clone()));
-                    files_of.insert(name, p);
+                    if let Some(other) = files_of.insert(name.clone(), p) {
+                        panic!("{name}: two files, {} and an STL or OpenCTM beside it: keep one", other.display());
+                    }
                 }
             }
         }

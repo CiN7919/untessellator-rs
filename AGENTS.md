@@ -28,8 +28,9 @@ A workspace (see README, Crates); keep each to its part:
   It never panics on purpose: see "No panics in the core" below.
   It is mirrored as a module of another crate (SolidCraft's `mesh-fit`, its `src/` copied as is), so its modules
   reach each other with `super::`, never `crate::`.
-- `crates/untessellator-export`: the file formats, on top of the core: STL in, report JSON, GLB, viewer HTML and
-  STEP out. It reads and writes no file but through `stl::load`; it runs no process.
+- `crates/untessellator-export`: the file formats, on top of the core: STL and OpenCTM in (`stl::load` reads both,
+  a CTM by its header), report JSON, GLB, viewer HTML and STEP out. It reads and writes no file but through
+  `stl::load`; it runs no process.
 - `crates/untessellator-solidcraft`: running `solidcraft-cli` and reading what it prints. It depends on neither.
 - The painter is the votes, the only one: `vote.rs` in the core reads surfaces straight from the facets (a patch
   round each facet no vote holds yet, each kind fitted and grown, each vote widening its own tolerance up to 2.5x where
@@ -238,9 +239,10 @@ about 7 minutes, so it is not part of `ci/check.sh`.
 - Don't modify files in `testdata/`, `stls_collection/` or `stls_collection_private/`.
 - The extended set lives in its own repository, `untessellator-rs_stls_collection`, a git submodule at
   `stls_collection/` (`git submodule update --init stls_collection`; `ci/deep-check.sh` fetches it). To add to it:
-  commit the `.stl` files to that repository's `unannotated/<set>/` with their license and source in its
-  `unannotated/README.md`, move the submodule here to that commit, regenerate
-  `sha256sum stls_collection/unannotated/*/*.stl > ci/extended.sha256` and the baselines
+  commit the meshes to that repository's `unannotated/<set>/` with their license and source in its
+  `unannotated/README.md`, as `.stl` or as OpenCTM `.ctm` (`ctmconv in.stl out.ctm --method MG1 --level 9`: lossless,
+  about a tenth of the size; never both for one part), move the submodule here to that commit, regenerate
+  `sha256sum` of its `unannotated/*/*.stl` and `*.ctm` into `ci/extended.sha256` and the baselines
   (`ci/deep-check.sh --update`), and commit all of it together. Only add meshes whose license allows it.
 - A mesh with no license to publish it goes to the private repository, `stls_collection_private`, an optional
   submodule at `stls_collection_private/` (`update = none`, so a clone without access skips it; fetch it with
