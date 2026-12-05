@@ -1,6 +1,7 @@
-//! Deep CI: the votes' painting against the Untessellator Gallery's parts library (the `gallery` submodule), each part scored
-//! face by face against its original CAD. Run it with `ci/deep-check.sh`, which extracts the parts first; ignored by
-//! a plain `cargo test`.
+//! Deep CI: the votes' painting against the Untessellator Gallery's parts library (the `gallery` submodule), and the
+//! private collection's annotated parts (stls_collection_private/annotated/, where it is checked out), each part
+//! scored face by face against its original CAD. Run it with `ci/check.sh`, which extracts the gallery's parts first
+//! and takes them by size group (tests/common/groups.rs); ignored by a plain `cargo test`.
 //!
 //! The truth comes from each part's original STEP: a triangle belongs to the face whose analytic surface holds all
 //! three of its corners within ON_FACE (Onshape's mesher puts every vertex on its face's surface), or, for a mesh a
@@ -10,13 +11,15 @@
 //! faces found whole. `counts` is 1 when the groups are exactly the original's faces by number and type, the
 //! gallery's own second criterion.
 //!
-//! A part whose original STEP is itself a triangle mesh (step::Step::is_mesh) has no design faces: it is not
+//! A part whose original STEP is itself a triangle mesh, or has no faces (step::Step::is_mesh), has no design faces: it is not
 //! annotated. It gets no true faces (`labelled` 0, `faces` 0; clean, typed, whole and counts 0), is left out of the
 //! face scores in the summary, and is reviewed on its deviation alone; the rest is compared as for any part.
 //!
-//! Results are compared with ci/gallery-baseline.tsv: anything worse fails. After an intended change:
-//! `ci/deep-check.sh --update`, then commit the baseline diff with it.
+//! Results are compared with each set's baseline (ci/gallery-baseline.tsv, ci/private-baseline.tsv): anything worse
+//! fails. After an intended change: `ci/check.sh --group all --update`, then commit the baseline diff with it.
 
+#[path = "../common/groups.rs"]
+mod groups;
 #[path = "../common/hints.rs"]
 mod hints;
 #[path = "../common/shared.rs"]
@@ -103,9 +106,50 @@ fn cache() -> PathBuf {
     std::env::var_os("GALLERY_CACHE").map(PathBuf::from).unwrap_or_else(|| root().join("target/gallery"))
 }
 
-fn baseline_path() -> PathBuf {
-    hints::ci_file("gallery-baseline.tsv")
+/// A set of parts scored against their original STEP, each in a folder of its own (`<dir>/<id>/`, step::mesh_path
+/// and step::read_original), against a baseline and times of its own.
+struct Set {
+    /// Named in messages and as the total's time.
+    name: &'static str,
+    /// The folder of the parts' folders, from the repository's root (the gallery's: cache()).
+    dir: &'static str,
+    /// ci/<baseline>, ci/<timing>.
+    baseline: &'static str,
+    timing: &'static str,
+    /// The baseline's comment lines, saying what it is.
+    about: &'static str,
 }
+
+impl Set {
+    fn dir(&self) -> PathBuf {
+        if self.dir.is_empty() { cache() } else { root().join(self.dir) }
+    }
+    fn baseline(&self) -> PathBuf {
+        hints::ci_file(self.baseline)
+    }
+}
+
+/// The gallery's parts, extracted from the `gallery` submodule by ci/gallery-extract.sh.
+const GALLERY: Set = Set {
+    name: "gallery",
+    dir: "",
+    baseline: "gallery-baseline.tsv",
+    timing: "gallery-timing.tsv",
+    about: "the gallery submodule's parts against their original STEP",
+};
+
+/// The private collection's annotated parts (stls_collection_private/annotated/, an optional submodule).
+const PRIVATE: Set = Set {
+    name: "private set",
+    dir: "stls_collection_private/annotated",
+    baseline: "private-baseline.tsv",
+    timing: "private-timing.tsv",
+    about: "stls_collection_private/annotated/'s parts against their original STEP",
+};
+
+/// Triangles painted at once, at most (GALLERY_TRIANGLES; a larger part paints alone): a large part holds hundreds
+/// of bytes a triangle, so a few at once fill the memory.
+const TRIANGLES_AT_ONCE: u64 = 4_000_000;
 
 /// Two STEP surfaces are the same surface (to `tol`).
 fn same_surface(a: &Surface, b: &Surface, tol: f64) -> bool {
@@ -293,7 +337,7 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
     for g in &painted.groups {
         *ours.entry(g.kind).or_insert(0usize) += 1;
     }
-    // not annotated (the STEP is a mesh): nothing to score against
+    // not annotated (the STEP is a mesh, or has no faces): nothing to score against
     let annotated = labelled > 0.0;
     let counts = annotated && painted.unpainted == 0 && ours == truth.step_types;
     let share = |a: f64| if annotated { a / labelled } else { 0.0 };
@@ -384,12 +428,9 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<
     Ok(row)
 }
 
-fn read_baseline() -> BTreeMap<String, Row> {
-    // regenerating: the old baseline is not compared with (it may have other columns)
-    if std::env::var_os("UPDATE_BASELINE").is_some() {
-        return BTreeMap::new();
-    }
-    let Ok(text) = std::fs::read_to_string(baseline_path()) else {
+/// A set's baseline; empty when it does not exist yet.
+fn read_baseline(path: &Path) -> BTreeMap<String, Row> {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return BTreeMap::new();
     };
     shared::parse_baseline(&text, &COLUMNS, "gallery baseline")
@@ -502,7 +543,7 @@ fn review(results: &BTreeMap<String, Result<Row, String>>) -> Vec<String> {
             }
             if !annotated {
                 let line = format!(
-                    "{name:<16} not annotated (its STEP is a mesh)  groups {:>3}  doubtful {:.3}%  wrong {:.3}%  no surface {:.3}%",
+                    "{name:<16} not annotated (its STEP has no design faces)  groups {:>3}  doubtful {:.3}%  wrong {:.3}%  no surface {:.3}%",
                     r["groups"],
                     100.0 * r["maybe"],
                     100.0 * r["off"],
@@ -529,28 +570,58 @@ fn review(results: &BTreeMap<String, Result<Row, String>>) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "deep CI: run ci/deep-check.sh"]
+#[ignore = "slow: run ci/check.sh"]
 fn gallery_against_the_baseline() {
-    let dir = cache();
+    run_set(&GALLERY);
+}
+
+/// The private set where it is checked out; without it, nothing (its rows stay in its baseline).
+#[test]
+#[ignore = "slow: run ci/check.sh"]
+fn private_against_the_baseline() {
+    if !PRIVATE.dir().is_dir() {
+        println!("note: {} is not checked out: the private set is skipped", PRIVATE.dir);
+        return;
+    }
+    run_set(&PRIVATE);
+}
+
+/// Paints and scores the parts of `set` this run takes (GALLERY_ONLY, the size groups and the analytic filter:
+/// tests/common/groups.rs), and compares them with its baseline; with UPDATE_BASELINE, rewrites their rows (a
+/// GALLERY_ONLY run never writes).
+fn run_set(set: &Set) {
+    let dir = set.dir();
     let only = std::env::var("GALLERY_ONLY").ok();
     let hints = hints::read(&root().join("ci/hints.tsv"));
-    let mut parts: Vec<(u64, String)> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("{}: {e} (run ci/deep-check.sh)", dir.display()))
+    // every part of the set (but those a hint skips), with its triangles
+    let all: Vec<(u64, String)> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e} (run ci/check.sh)", dir.display()))
         .filter_map(|d| d.ok())
         .filter_map(|d| step::mesh_path(&d.path()).map(|m| (d, m)))
-        .map(|(d, m)| {
-            let size = std::fs::metadata(m).map_or(0, |m| m.len());
-            (size, d.file_name().to_string_lossy().into_owned())
-        })
-        .filter(|(_, n)| only.as_ref().is_none_or(|o| o.split(',').any(|o| n.contains(o))))
+        .map(|(d, m)| (groups::triangles(&m).unwrap_or(0), d.file_name().to_string_lossy().into_owned()))
         .filter(|(_, n)| !hints::skipped(&hints, n))
         .collect();
-    assert!(!parts.is_empty(), "no parts in {}", dir.display());
-    let timing_path = hints::ci_file("gallery-timing.tsv");
+    assert!(!all.is_empty(), "no parts in {}", dir.display());
+    let mut parts: Vec<(u64, String)> = all
+        .iter()
+        .filter(|(_, n)| only.as_ref().is_none_or(|o| o.split(',').any(|o| n.contains(o))))
+        .filter(|(t, _)| groups::takes(*t))
+        .filter(|(_, n)| !groups::analytic_only() || analytic(&dir.join(n)))
+        .cloned()
+        .collect();
+    if parts.is_empty() {
+        println!("no {} part in this run's groups{}", set.name, groups::label());
+        return;
+    }
+    let size: BTreeMap<String, u64> = parts.iter().map(|(t, n)| (n.clone(), *t)).collect();
+    let timing_path = hints::ci_file(set.timing);
     let recorded = timing::read(&timing_path);
-    let base = read_baseline();
-    let tolerances = hints::recorded_tolerances(&baseline_path());
     let updating = std::env::var_os("UPDATE_BASELINE").is_some();
+    // regenerating the whole set: the old baseline is not compared with (it may have other columns); some of it: its
+    // other rows are kept
+    let base = if updating { BTreeMap::new() } else { read_baseline(&set.baseline()) };
+    let old = if updating && groups::subset() { read_baseline(&set.baseline()) } else { BTreeMap::new() };
+    let tolerances = hints::recorded_tolerances(&set.baseline());
     // shortest first, so a problem shows up early; each part's regressions are printed when it is done
     timing::shortest_first(&mut parts, &recorded);
     let workers = std::env::var("GALLERY_JOBS")
@@ -558,6 +629,9 @@ fn gallery_against_the_baseline() {
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
         .clamp(1, parts.len());
+    let at_once: u64 = std::env::var("GALLERY_TRIANGLES").ok().and_then(|v| v.parse().ok()).unwrap_or(TRIANGLES_AT_ONCE);
+    // triangles being painted: a part waits while it would take them past at_once (unless none are)
+    let painting = (Mutex::new(0u64), std::sync::Condvar::new());
     let started = std::time::Instant::now();
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
@@ -568,9 +642,19 @@ fn gallery_against_the_baseline() {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some((_, name)) = parts.get(i) else { break };
+                    let t = size[name];
+                    {
+                        let mut n = painting.0.lock().unwrap();
+                        while *n > 0 && *n + t > at_once {
+                            n = painting.1.wait(n).unwrap();
+                        }
+                        *n += t;
+                    }
                     let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
                     let (r, seconds) = timing::on_one_thread(|| run_part(&dir.join(name), &hints, tolerances.get(name.as_str()).copied()));
                     drop(watchdog);
+                    *painting.0.lock().unwrap() -= t;
+                    painting.1.notify_all();
                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                     if let (Ok(row), Some(b), false) = (&r, base.get(name), updating) {
                         let (mut worse, mut notes) = (Vec::new(), Vec::new());
@@ -604,12 +688,14 @@ fn gallery_against_the_baseline() {
 
     // totals
     let all_ok: Vec<&Row> = results.values().filter_map(|r| r.as_ref().ok()).collect();
-    // the face scores over the annotated parts only (not a STEP that is a mesh)
+    // the face scores over the annotated parts only (not a STEP that is a mesh or has no faces)
     let ok: Vec<&Row> = all_ok.iter().copied().filter(|r| r["labelled"] > 0.0).collect();
     let sum = |k: &str| ok.iter().map(|r| r[k]).sum::<f64>();
     println!(
-        "\n{} parts in {:.0} s ({} not annotated: their STEP is a mesh): {} faces found whole of {} ({:.1}%), {} parts \
-         painted face for face, mean clean {:.1}%, typed {:.1}%, {} errors",
+        "\n{}{}: {} parts in {:.0} s ({} not annotated: their STEP is a mesh or has no faces): {} faces found whole of {} \
+         ({:.1}%), {} parts painted face for face, mean clean {:.1}%, typed {:.1}%, {} errors",
+        set.name,
+        groups::label(),
         results.len(),
         started.elapsed().as_secs_f64(),
         all_ok.len() - ok.len(),
@@ -621,11 +707,14 @@ fn gallery_against_the_baseline() {
         100.0 * sum("typed") / ok.len() as f64,
         results.len() - all_ok.len()
     );
-    let header = "# Deep CI baseline for tests/gallery (the gallery submodule's parts against their original STEP):\n\
-                  # shares of the labelled area; whole and faces are faces, counts 1 when groups match the STEP's faces by\n\
-                  # number and type. Regenerate only for an intended change: ci/deep-check.sh --update\n";
-    let report = root().join("target/gallery-report.tsv");
-    let _ = std::fs::write(&report, table(&results, header));
+    let header = format!(
+        "# Deep CI baseline for tests/gallery ({}):\n\
+         # shares of the labelled area; whole and faces are faces, counts 1 when groups match the STEP's faces by\n\
+         # number and type. Regenerate only for an intended change: ci/check.sh --group all --update\n",
+        set.about
+    );
+    let report = root().join(format!("target/{}-report.tsv", set.baseline.trim_end_matches("-baseline.tsv")));
+    let _ = std::fs::write(&report, table(&results, &header));
     // the parts to look at: not the original's faces, or with area doubtful, likely wrong or with no surface
     let review = review(&results);
     if !review.is_empty() {
@@ -633,23 +722,31 @@ fn gallery_against_the_baseline() {
     }
     println!("this run: {}", report.display());
 
+    // a part not painted this run that is still in the set
+    let ran = |n: &str| results.contains_key(n);
+    let exists = |n: &str| all.iter().any(|(_, a)| a == n);
     let errors: Vec<String> = results.iter().filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}"))).collect();
+    let subset = format!("{} subset", set.name);
     let (slow, time_notes) = if only.is_none() && !timing::updating() {
-        timing::compare("gallery", &recorded, &times)
+        timing::compare(set.name, &recorded, &times)
     } else {
-        // a subset: parts against their own times only, not the total
-        let (w, n) = timing::compare("gallery subset", &recorded, &times);
-        (w.into_iter().filter(|x| !x.starts_with("gallery subset")).collect(), n)
+        // GALLERY_ONLY: parts against their own times only, not the total
+        let (w, n) = timing::compare(&subset, &recorded, &times);
+        (w.into_iter().filter(|x| !x.starts_with(&subset)).collect(), n)
     };
     if timing::updating() && only.is_none() {
-        timing::write(&timing_path, &times);
+        let mut all_times = times.clone();
+        all_times.extend(groups::kept(&recorded, ran, exists));
+        timing::write(&timing_path, &all_times);
         println!("wrote {}", timing_path.display());
     }
     if updating {
         assert!(only.is_none(), "not writing a baseline from a GALLERY_ONLY run");
         assert!(errors.is_empty(), "parts failed, not writing a baseline:\n{}", errors.join("\n"));
-        std::fs::write(baseline_path(), table(&results, header)).unwrap();
-        println!("wrote {}", baseline_path().display());
+        let mut rows = results.clone();
+        rows.extend(groups::kept(&old, ran, exists).into_iter().map(|(n, r)| (n, Ok(r))));
+        std::fs::write(set.baseline(), table(&rows, &header)).unwrap();
+        println!("wrote {}", set.baseline().display());
         return;
     }
     let (mut worse, mut notes) = (errors, time_notes);
@@ -661,9 +758,10 @@ fn gallery_against_the_baseline() {
             None => worse.push(format!("{name}: not in the baseline")),
         }
     }
+    // a part of this run's groups (by its baseline's triangles) that is no longer in the set
     if only.is_none() {
-        for name in base.keys().filter(|n| !results.contains_key(*n) && !hints::skipped(&hints, n)) {
-            worse.push(format!("{name}: in the baseline but not in the gallery"));
+        for (name, _) in base.iter().filter(|(n, b)| !exists(n) && !hints::skipped(&hints, n) && groups::takes(b["triangles"] as u64)) {
+            worse.push(format!("{name}: in the baseline but not in the {}", set.name));
         }
     }
     if !notes.is_empty() {
@@ -671,9 +769,16 @@ fn gallery_against_the_baseline() {
     }
     assert!(
         worse.is_empty(),
-        "\n{} regression(s) against ci/gallery-baseline.tsv:\n  {}\nIf the change is intended, regenerate with \
-         ci/deep-check.sh --update and commit the baseline diff.\n",
+        "\n{} regression(s) against ci/{}:\n  {}\nIf the change is intended, regenerate with \
+         ci/check.sh --group all --update and commit the baseline diff.\n",
         worse.len(),
+        set.baseline,
         worse.join("\n  ")
     );
+}
+
+/// Whether the part in `dir` has a STEP whose faces are all analytic (groups::all_analytic); one that cannot be read
+/// is kept (its run reports it).
+fn analytic(dir: &Path) -> bool {
+    step::read_original(dir).and_then(|t| step::parse(&t)).map_or(true, |s| groups::all_analytic(&s.face_types))
 }

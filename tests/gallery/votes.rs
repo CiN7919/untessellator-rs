@@ -1,6 +1,6 @@
 //! The votes' quality (crates/untessellator-core/src/vote.rs; experimental): the surfaces the facets vote for,
 //! nothing painted, scored against each gallery part's original STEP faces (labelled as in main.rs). Run it with
-//! `ci/vote-check.sh`, against ci/vote/gallery-baseline.tsv; not part of ci/check.sh or ci/deep-check.sh.
+//! `ci/vote-check.sh`, against ci/vote/gallery-baseline.tsv; not part of ci/check.sh.
 //!
 //! Per part:
 //! - `faces`, `<kind>_faces`: the true faces, all and by kind (the STEP's; a change means the labelling changed).

@@ -2,7 +2,7 @@
 # The votes' check (experimental; crates/untessellator-core/src/vote.rs): the surfaces the facets vote for, nothing
 # painted, scored against every gallery part's original STEP faces (tests/gallery/votes.rs: faces recalled, by kind
 # and area, the area the competition partitions right, noise, parameter errors), against ci/vote/gallery-baseline.tsv
-# and the times in ci/vote/gallery-timing.tsv (not in git). Not part of ci/check.sh or ci/deep-check.sh.
+# and the times in ci/vote/gallery-timing.tsv (not in git). Not part of ci/check.sh.
 #
 #   ci/vote-check.sh               its unit tests, then every gallery part; fails on anything worse than the baseline
 #   ci/vote-check.sh --update      regenerate the baseline and the times (an intended change only, see AGENTS.md)

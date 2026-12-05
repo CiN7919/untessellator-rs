@@ -3,18 +3,26 @@
 
 mod common;
 
-use common::{read_truth, score, testdata};
+use common::{groups, read_truth, score, testdata};
 use untessellator::{mesh::Mesh, stl};
 
 #[test]
 fn painting_matches_the_truth() {
-    let parts = ["tangent-fillet", "ball-seat", "cone-sweep", "countersunk-plate", "strip-fillet-A", "strip-fillet-C"];
+    let parts: Vec<&str> = ["tangent-fillet", "ball-seat", "cone-sweep", "countersunk-plate", "strip-fillet-A", "strip-fillet-C"]
+        .into_iter()
+        .filter(|n| groups::takes_file(&testdata().join(format!("{n}.stl"))))
+        .collect();
+    if parts.is_empty() {
+        println!("no labelled part in this run's groups{}", groups::label());
+        return;
+    }
     println!("{:<20} {:>6} {:>6} {:>8} {:>8} {:>10} {:>7}", "part", "faces", "groups", "clean", "typed", "whole", "secs");
     let mut worst = 1.0f64;
     // the parts are independent: each on its own thread, reported in order
     let painted: Vec<_> = std::thread::scope(|scope| {
         let handles: Vec<_> = parts
-            .map(|name| {
+            .iter()
+            .map(|&name| {
                 scope.spawn(move || {
                     let started = std::time::Instant::now();
                     let mesh = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap();
@@ -24,11 +32,10 @@ fn painting_matches_the_truth() {
                     (painted.groups.len(), s, seconds)
                 })
             })
-            .into_iter()
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    for (name, (groups, s, seconds)) in parts.into_iter().zip(painted) {
+    for (name, (groups, s, seconds)) in parts.iter().zip(painted) {
         println!(
             "{:<20} {:>6} {:>6} {:>7.1}% {:>7.1}% {:>5}/{:<4} {:>7.2}",
             name,

@@ -66,8 +66,8 @@ pub struct Step {
 }
 
 impl Step {
-    /// Whether the file is a triangle mesh saved as a solid (at least 90% of its faces triangles): then it has no
-    /// design faces to compare a painting with (00008046_007: 1624 triangles).
+    /// Whether the file has no design faces to compare a painting with: a triangle mesh saved as a solid (at least
+    /// 90% of its faces triangles; 00008046_007: 1624 triangles), or no faces at all (curves alone).
     pub fn is_mesh(&self) -> bool {
         self.triangles * 10 >= self.faces.len() * 9
     }
@@ -324,9 +324,7 @@ pub fn parse(text: &str) -> Result<Step, String> {
             face_types.push(type_name(name));
         }
     }
-    if faces.is_empty() {
-        return Err("no ADVANCED_FACE".into());
-    }
+    // no ADVANCED_FACE (a STEP of curves alone): no faces, so no design faces (is_mesh)
     Ok(Step { faces, face_types, triangles })
 }
 

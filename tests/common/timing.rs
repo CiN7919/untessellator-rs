@@ -1,5 +1,5 @@
 //! Time budgets for the painting tests: each part's painting time against the time recorded for it (ci/timing.tsv,
-//! ci/extended-timing.tsv, ci/gallery-timing.tsv), so a change that makes processing much slower fails like one
+//! ci/extended-timing.tsv, ci/gallery-timing.tsv, ci/private-timing.tsv), so a change that makes processing much slower fails like one
 //! that makes it worse, and a part that hangs stops the run instead of stalling it.
 //!
 //! - A part fails when it takes more than SLOWER x its recorded time + SLACK seconds, and a set fails when its
@@ -12,7 +12,7 @@
 //!   to the wall clock, to stop a part that hangs without working.
 //!
 //! The times are this machine's and stay on it (the files are not in git): record them with UPDATE_TIMING=1 before
-//! testing on a machine, and they are rewritten with the baselines (UPDATE_BASELINE=1, ci/deep-check.sh --update).
+//! testing on a machine, and they are rewritten with the baselines (UPDATE_BASELINE=1, ci/check.sh --update).
 //! With none recorded, nothing is failed for time. A CI runner (CI set) or UNTESSELLATOR_TIMING=off checks no time:
 //! only the watchdog's UNKNOWN limit stops a part that hangs.
 

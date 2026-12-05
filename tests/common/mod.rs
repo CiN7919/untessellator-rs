@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+pub mod groups;
 pub mod hints;
 pub mod shared;
 pub mod timing;

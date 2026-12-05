@@ -295,17 +295,36 @@ In `crates/untessellator-core/src/` unless said:
 
 ## CI
 
-`ci/check.sh` is the gate to run before every push (`--quick` skips its last step, the CLI end to end). It checks:
+`ci/check.sh` is the gate. The parts are in three groups by size (`tests/common/groups.rs`): small up to 20,000
+triangles, medium up to 100,000, large above. It runs the groups asked for, small first, and stops at the first
+failing step:
+
+```sh
+ci/check.sh                         # the small parts: while working, and what a CI runner runs
+ci/check.sh --group small,medium    # before every commit
+ci/check.sh --group all             # before every push and release
+ci/check.sh --group medium          # one group alone (any list of small, medium, large; all)
+ci/check.sh --quick                 # without the CLI end to end (while iterating)
+ci/check.sh --freeform              # also the gallery and private parts with freeform STEP faces (left out by default)
+ci/check.sh --group all --update    # regenerate the baselines of the groups run (intended changes only)
+GALLERY_ONLY=00005663,p-00000378 ci/check.sh   # some gallery and private parts, after a build, nothing else
+```
+
+Before the groups, once, it checks:
 1. The test data against its checksums.
 2. Formatting.
 3. A build with warnings as errors.
 4. The library built for WebAssembly (`wasm32-unknown-unknown`, `wasm32-wasip1`: `rustup target add` them), with
    SampleBracket painted under Node's WASI exactly as natively (`examples/paint_summary.rs`).
 5. No panics in `untessellator-core` (its lints and an `assert` scan), and clippy with every warning an error.
-6. The tests, shortest first, stopping at the first failing group. Among them, `tests/regression.rs` compares every
-   part's group counts, deviation, outline and truth scores against `ci/baseline.tsv`, and fails on anything worse
-   or any changed count.
-7. The CLI on every part, with what it writes checked.
+6. The unit tests.
+
+Then, for each group, every set's parts of that group:
+1. The labelled test parts against their truth (`tests/truth.rs`).
+2. The test parts against `ci/baseline.tsv` (`tests/regression.rs`): every part's group counts, deviation, outline
+   and truth scores; anything worse or any changed count fails.
+3. The CLI on the test parts, with what it writes checked.
+4. The extended set, the gallery and the private set, below.
 
 On your own machine every part's painting time is checked too (`tests/common/timing.rs`):
 - The time is CPU time: each part paints on a thread of its own and is charged that thread's CPU clock, so other
@@ -313,15 +332,13 @@ On your own machine every part's painting time is checked too (`tests/common/tim
 - A part more than twice as slow, or a set more than a quarter slower, fails, and a watchdog stops a part that
   hangs.
 - The times are each machine's own and not in git. Record them once before testing
-  (`UPDATE_TIMING=1 cargo test --release --test regression`, and `UPDATE_TIMING=1 ci/deep-check.sh` for the deep
-  sets) into `ci/timing.tsv`, `ci/extended-timing.tsv` and `ci/gallery-timing.tsv`. With none recorded, none is
-  checked.
+  (`UPDATE_TIMING=1 ci/check.sh --group all`) into `ci/timing.tsv`, `ci/extended-timing.tsv`,
+  `ci/gallery-timing.tsv` and `ci/private-timing.tsv`. With none recorded, none is checked.
 
-`.github/workflows/ci.yml` runs the same script with timing off (`UNTESSELLATOR_TIMING=off`; any runner with `CI`
+`.github/workflows/ci.yml` runs the same script (the small parts) with timing off (`UNTESSELLATOR_TIMING=off`; any runner with `CI`
 set skips it too), the watchdog only stopping a part that hangs for half an hour.
 
 Outside the gate:
-- `ci/deep-check.sh`: the gallery and the extended set, below.
 - `ci/vote-check.sh`: the votes against the gallery's STEP faces.
 - `ci/equivalence.sh <commit>`: a change meant to change no output, checked. It paints every part as built from
   that commit and from the working tree, and compares the files and the CPU each took.
@@ -340,7 +357,7 @@ paint it with that tolerance, as `--tol` does. Each line says why.
   - the Galaxy watch stand, whose ruled and other freeform faces are no longer fitted;
   - eight gears: seven too slow for the votes for now, and the worm gear, whose helical flanks are patches.
 
-## Deep CI: the gallery and the extended set
+## The gallery, the private set and the extended set
 
 `gallery/` is the [Untessellator Gallery](https://github.com/h0witzer/Untessellator-Gallery) as a git submodule:
 313 CAD parts (ABC dataset parts meshed by Onshape, plus hand-painted ones), each with its input STL and original
@@ -350,50 +367,49 @@ STEP. They are the 185 the studio matched (172 one-shot, 13 painted by hand) and
 Of the 287 painted, 265 are painted face for face: all 185 matched ones, and 80 of the 102 misses, finding 99.7% of
 their faces whole.
 
-`ci/deep-check.sh` fetches the gallery if needed, extracts the parts to `target/gallery/`, and runs `tests/gallery/`
-on them, every part on its own core:
+`ci/check.sh` fetches the gallery if needed, extracts the parts to `target/gallery/`, and runs `tests/gallery/`
+on each group's parts whose STEP faces are all analytic (a part with a B-spline or other freeform face runs only
+with `--freeform`), every part on its own core (and at most 4 million triangles at once, `GALLERY_TRIANGLES`).
+The same test scores the private collection's annotated parts (`stls_collection_private/annotated/`, 236 CAD parts
+from public Onshape documents, each `input.ctm` and `original.step.zst`) where it is checked out, against
+`ci/private-baseline.tsv`:
 
 - **The truth** comes from the original STEP (`tests/gallery/step.rs` reads its faces' analytic surfaces).
   - A triangle belongs to the face whose surface holds all three of its corners, within 1e-5 of the diagonal.
   - Faces on one surface are told apart by connectivity; any the mesh joins are scored as one (`merged`).
-  - A part whose STEP is itself a triangle mesh has no design faces to score against: it is not annotated, and is
-    reviewed on its deviation alone.
+  - A part whose STEP is itself a triangle mesh, or has no faces, has no design faces to score against: it is not
+    annotated, and is reviewed on its deviation alone.
 - **The scores** are those of `tests/truth.rs`: the clean and typed area shares, and the faces found whole. `counts`
   is 1 when the groups are the original's faces exactly, by number and type: the gallery's own second criterion.
 - **Deviation** is in the baseline too, as for the test parts: worst and RMS (× the diagonal; worse past twice
   the baseline's, above 1e-7) and the area shares on the surface, doubtful, likely wrong and with no surface. Any
   doubtful, likely-wrong or surfaceless area where the baseline had none fails.
-- **The gate** compares every part with `ci/gallery-baseline.tsv` and fails on anything worse. Each run's table is
-  written to `target/gallery-report.tsv`.
+- **The gate** compares every part with its set's baseline (`ci/gallery-baseline.tsv`, `ci/private-baseline.tsv`)
+  and fails on anything worse. Each run's table is written to `target/gallery-report.tsv` and
+  `target/private-report.tsv`.
 - **Pages**: `GALLERY_PAGES=<dir>` writes each part's viewer to `<dir>/<id>.html`, with two extra views:
   - **CAD**: every facet coloured against the original's faces (found whole, missing, wrong type, a stray bit, an
     extra group, on no face), with the missing faces, wrong types and extra groups listed;
   - **Original CAD**: the STEP's own faces.
 
-  For example, `GALLERY_PAGES=out/review GALLERY_ONLY=00002906_002 ci/deep-check.sh`.
+  For example, `GALLERY_PAGES=out/review GALLERY_ONLY=00002906_002 ci/check.sh`.
 - **To review**: each run ends with the parts worth looking at, worst first: those not painted face for face, or
   with any area doubtful, likely wrong or with no surface. A part painted face for face and on its surfaces is
   never listed, however coarse its mesh and however near the tolerance its vertices. Parts the user has accepted
   as painted (`ci/reviewed.tsv`) are left off the list, and their baseline rows are still checked.
-- **Order and time**: the extended set runs first, then the gallery; parts run shortest first and each part's
-  regressions are printed when it is done. Times are checked against this machine's
-  `ci/extended-timing.tsv` and `ci/gallery-timing.tsv` like the test parts'.
+- **Order and time**: in each group the extended set runs first, then the gallery, then the private set; parts run
+  shortest first and each part's regressions are printed when it is done. Times are checked against this machine's
+  `ci/extended-timing.tsv`, `ci/gallery-timing.tsv` and `ci/private-timing.tsv` like the test parts'.
 - **The extended set** is meshes with no CAD to compare with. The ignored test `extended_against_the_baseline` in
   `tests/regression.rs` measures them like SampleBracket (counts, deviation, area on the surfaces, outline) against
   `ci/extended-baseline.tsv`, with the regression test's rules. Its parts:
   - `stls_collection/unannotated/`: 17 gears from Thingiverse, up to 151k triangles, many with involute flanks (no
     surface: no freeform is fitted). 9 of them are measured; the hints skip the others. They are in the
     [untessellator-rs_stls_collection](https://github.com/romanjumper/untessellator-rs_stls_collection) repository,
-    a git submodule that `ci/deep-check.sh` fetches like the gallery (see its README for sources and licenses).
+    a git submodule that `ci/check.sh` fetches like the gallery (see its README for sources and licenses).
   - `stls_collection_private/`, optional and private: meshes shared without a license to publish them, named
-    `private/<set>/<stem>` in the baseline. `ci/deep-check.sh` fetches it when it can and otherwise skips its parts,
+    `private/<set>/<stem>` in the baseline. `ci/check.sh` fetches it when it can and otherwise skips its parts,
     as does a clone without access to it (`git clone --recursive` leaves it out: `update = none`).
-
-```sh
-ci/deep-check.sh                          # all parts, about 7 minutes
-GALLERY_ONLY=00005663,p-00000378 ci/deep-check.sh   # some parts
-ci/deep-check.sh --update                 # regenerate the baseline (intended changes only)
-```
 
 ## Tests
 

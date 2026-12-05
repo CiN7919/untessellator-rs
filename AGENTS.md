@@ -2,21 +2,28 @@
 
 Instructions for coding agents (and people) changing this repository.
 
-## The rule: run CI before every push
+## The rule: run CI before every commit, push and release
 
-**Before any `git push`, run `ci/check.sh` on the exact commit being pushed, and push only if it ends with
-`CI passed`.** No exceptions for "small" or "docs-only" changes that touch `src/`, `crates/`, `tests/`, `ci/` or `testdata/`.
+**Before every commit, run `ci/check.sh --group small,medium` on the tree being committed. Before any `git push` or
+release, run `ci/check.sh --group all` on the exact commit being pushed, and push only if it ends with `CI passed`.**
+No exceptions for "small" or "docs-only" changes that touch `src/`, `crates/`, `tests/`, `ci/` or `testdata/`.
 
 ```sh
-ci/check.sh            # full gate, about a minute
-ci/check.sh --quick    # skips the CLI end-to-end step; fine while iterating, never as the pre-push run
+ci/check.sh                         # the small parts: while working (minutes); what a CI runner runs
+ci/check.sh --group small,medium    # before every commit
+ci/check.sh --group all             # before every push and release
+ci/check.sh --quick                 # without the CLI end-to-end step; while iterating, never before a commit
 ```
 
-- Commit first, then run the gate on a clean tree (`git status` shows nothing), then push. If you change anything
-  after the run, run it again.
-- If it fails, fix the cause. Do not push and do not weaken the gate to get it through.
-- When reporting a push, say that `ci/check.sh` passed and paste its last lines; if you could not run it, say so
-  and do not push.
+The parts are in three groups by size: small up to 20,000 triangles, medium up to 100,000, large above
+(`tests/common/groups.rs`). The groups run in order, small first, and the gate stops at the first failing step, so a
+problem in the small parts stops it before the larger ones run. `--group medium` runs the medium parts alone.
+
+- Before a push, commit first, then run the gate on a clean tree (`git status` shows nothing). If you change
+  anything after the run, run it again.
+- If it fails, fix the cause. Do not commit or push and do not weaken the gate to get it through.
+- When reporting a commit or push, say which groups `ci/check.sh` passed and paste its last lines; if you could not
+  run it, say so and do not push.
 
 ## The crates
 
@@ -101,13 +108,14 @@ A caller must be able to stop the core at any moment (`watch::Watch`: `cancelled
 Run the cheapest checks first and the long ones only when a change is ready:
 
 1. While iterating: `cargo test --release --lib --test fits --test freeform --test join` (seconds), then
-   `ci/check.sh --quick`, and for painting changes `GALLERY_ONLY=<id>,<id> ci/deep-check.sh` on the parts concerned.
-2. Before every commit and push: `ci/check.sh`.
-3. Only when a change to the painting or fitting is ready to commit (before a PR): `ci/deep-check.sh`.
+   `ci/check.sh --quick` (the small parts), and for painting changes `GALLERY_ONLY=<id>,<id> ci/check.sh` on the
+   parts concerned.
+2. Before every commit: `ci/check.sh --group small,medium`.
+3. Before every push and release: `ci/check.sh --group all`.
 
-When fixing a regression, check the part that regressed first, on its own (`GALLERY_ONLY=<id> ci/deep-check.sh`
-for a gallery part, or that part alone in a probe for a test part or a gear), and only once it is fixed run
-everything else.
+When fixing a regression, check the part that regressed first, on its own (`GALLERY_ONLY=<id> ci/check.sh`
+for a gallery or private part, or that part alone in a probe for a test part or a gear), then its group
+(`--group <its group>`), and only once it is fixed run everything else.
 
 Within each tier the tests run shortest first and stop at the first failing group, and every part's regressions
 are printed as soon as it is painted, so a problem shows up early: stop a run as soon as one does, and fix it.
@@ -115,7 +123,7 @@ are printed as soon as it is painted, so a problem shows up early: stop a run as
 ## Processing time is gated
 
 Every part's painting time is checked against the time recorded for it on this machine (`ci/timing.tsv`,
-`ci/extended-timing.tsv`, `ci/gallery-timing.tsv`; `tests/common/timing.rs`). The time is CPU time: each part paints
+`ci/extended-timing.tsv`, `ci/gallery-timing.tsv`, `ci/private-timing.tsv`; `tests/common/timing.rs`). The time is CPU time: each part paints
 on a thread of its own and is charged that thread's CPU clock, so other work on the machine does not count:
 - a part fails when it takes more than 2x its recorded time + 2 s, and a set when its total takes more than 1.25x
   its recorded total + 5 s;
@@ -123,13 +131,13 @@ on a thread of its own and is charged that thread's CPU clock, so other work on 
   minutes with no time), and the CI scripts put a `timeout` on every test step and the CLI step.
 
 The times are each machine's own, so they are not in git (`.gitignore`). Before testing on a machine, record them
-from the code as committed: `UPDATE_TIMING=1 cargo test --release --test regression`
-and `UPDATE_TIMING=1 ci/deep-check.sh`. With none recorded nothing is failed for time. CI runners check no time
+from the code as committed: `UPDATE_TIMING=1 ci/check.sh --group all` (or a group at a time: a run records its
+parts' times and keeps the others'). With none recorded nothing is failed for time. CI runners check no time
 (`CI` set, or `UNTESSELLATOR_TIMING=off`, as `.github/workflows/ci.yml` sets).
 
 A change that makes processing significantly slower needs another solution, not new times: don't record the times
 again to get a slower change through. They are rewritten with the baselines (`UPDATE_BASELINE=1`,
-`ci/deep-check.sh --update`) when a change is accepted.
+`ci/check.sh --group all --update`) when a change is accepted.
 
 ## What the gate checks
 
@@ -144,14 +152,18 @@ again to get a slower change through. They are rewritten with the baselines (`UP
    (`-D warnings`; SolidCraft's settings in `[workspace.lints]`). A loop that indexes parallel arrays or a
    matrix's rows and columns may take `#[allow(clippy::needless_range_loop)]` on its function, with the reason on
    the line; any other allow needs the same and a good reason. The library crates `#![forbid(unsafe_code)]`.
-5. The tests, shortest first, stopping at the first failing group:
-   - unit tests, `tests/fits.rs` (each fitter recovers an exact primitive), `tests/freeform.rs`,
-     `tests/join.rs`, `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, checked in SolidCraft
-     where it is installed).
+5. The unit tests: every crate's, `tests/fits.rs` (each fitter recovers an exact primitive), `tests/freeform.rs`,
+   `tests/join.rs`, `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, checked in SolidCraft
+   where it is installed), `tests/memory.rs`, and the gallery's reader of compressed STEP files.
+6. Then, for each group run (small, medium, large, in that order), every set's parts of that group:
    - `tests/truth.rs`: every labelled face is found whole with the right type.
-   - `tests/regression.rs`: every part's numbers against `ci/baseline.tsv` and its time against `ci/timing.tsv`,
-     and the report, GLB and viewer well formed, and no validator bug on any part.
-6. The CLI on every `testdata/*.stl`, with its JSON, GLB and HTML checked.
+   - `tests/regression.rs`: every test part's numbers against `ci/baseline.tsv` and its time against
+     `ci/timing.tsv`, and the report, GLB and viewer well formed, and no validator bug on any part.
+   - The CLI on the test parts (`testdata/*.stl`), with its JSON, GLB and HTML checked.
+   - The extended set, the gallery and the private set (see "The sets" below).
+
+Steps 1-5 run once, however many groups; `GALLERY_ONLY` skips them (a build instead) and every set but the gallery
+and the private set.
 
 ## The design rule: short, smooth outlines within tolerance
 
@@ -209,47 +221,60 @@ Deal with tolerance generically: improve the votes' widening rather than giving 
 - Adding, changing or removing a hint needs the user's approval, like a trade-off. Never add one to hide a
   regression: a `skip` or a raised `tol` that makes a failing part pass is weakening the gate.
 
-## Deep CI: the gallery and the extended set
+## The sets: test parts, extended, gallery, private
 
-`ci/deep-check.sh` paints every part of the Untessellator Gallery (the `gallery` git submodule, 313 CAD parts: the
-185 the studio matched and the 128 it missed) and scores each face by face against its original STEP, and its
-deviation, against `ci/gallery-baseline.tsv`; it ends with the parts to review (not face for face, or with area off its surfaces). Then it measures the
-extended set (`stls_collection/unannotated/`, meshes without CAD) like SampleBracket, against `ci/extended-baseline.tsv`. It takes
-about 7 minutes, so it is not part of `ci/check.sh`.
+Each group runs four sets, each against its own baseline:
+- the test parts (`testdata/`, `ci/baseline.tsv`, above);
+- the extended set (`stls_collection/unannotated/`, meshes without CAD, and the optional private
+  `stls_collection_private/unannotated/` as `private/...`): measured like SampleBracket, against
+  `ci/extended-baseline.tsv`;
+- the Untessellator Gallery (the `gallery` git submodule, 313 CAD parts: the 185 the studio matched and the 128 it
+  missed, extracted to `target/gallery/` by `ci/gallery-extract.sh`): each scored face by face against its original
+  STEP, and its deviation, against `ci/gallery-baseline.tsv`;
+- the private annotated set (`stls_collection_private/annotated/`, 236 CAD parts, each `input.ctm` and
+  `original.step.zst`; where it is checked out): scored like the gallery, against `ci/private-baseline.tsv`.
 
-- Run it once a change to the painting or fitting (`vote.rs`, `fit.rs`, `join.rs`, `smooth.rs`, `surface.rs`,
-  `mesh.rs` in `crates/untessellator-core/src/`, and what they call) is ready to commit, after `ci/check.sh` passes; not while iterating. It
-  must end with `Deep CI passed`. It runs the extended set first, then the gallery.
-- Both baselines follow the same rules as `ci/baseline.tsv`: never edit it by hand, regenerate it
-  (`ci/deep-check.sh --update`) only for an intended change, commit it with that change, and get the user's
-  approval for a trade-off.
-- A gallery part whose original STEP is itself a triangle mesh (90% or more of its faces a plane with three straight
-  edges; `tests/gallery/step.rs`) has no design faces to score against: it is not annotated. Its face scores are
-  0 and left out of the summary, and it is reviewed on its deviation alone; the rest of its row is checked as usual.
-- `ci/reviewed.tsv` lists gallery parts the user has looked at and accepted: they are left out of the "to review"
-  list, and their baseline rows are still checked. Add a part only when the user says it is reviewed, with the
-  date and what was accepted.
-- `GALLERY_ONLY=<id>,<id> ci/deep-check.sh` runs some gallery parts, and not the extended set, while iterating (it
-  never writes a baseline).
+The gallery and the private set end with the parts to review (not face for face, or with area off their surfaces).
+
+- Every baseline follows the same rules as `ci/baseline.tsv`: never edit it by hand, regenerate it
+  (`ci/check.sh --group all --update`) only for an intended change, commit it with that change, and get the user's
+  approval for a trade-off. An update of some groups rewrites those parts' rows and keeps the others'.
+- No freeform part runs in CI: of the gallery and the private set, only the parts whose STEP faces are all analytic
+  (plane, cylinder, cone, sphere, torus) run, as no freeform surface is fitted. A part with a B-spline or other
+  freeform face (a surface of revolution, an extrusion, an offset) is left out, its baseline row kept unchecked.
+  `--freeform` takes them too, for a run that looks at them on purpose; the gate before a commit or push does not.
+- A part whose original STEP is itself a triangle mesh (90% or more of its faces a plane with three straight edges),
+  or has no faces at all (`tests/gallery/step.rs`), has no design faces to score against: it is not annotated. Its
+  face scores are 0 and left out of the summary, and it is reviewed on its deviation alone; the rest of its row is
+  checked as usual.
+- `ci/reviewed.tsv` lists gallery and private parts the user has looked at and accepted: they are left out of the
+  "to review" list, and their baseline rows are still checked. Add a part only when the user says it is reviewed,
+  with the date and what was accepted.
+- `GALLERY_ONLY=<id>,<id> ci/check.sh` runs some gallery and private parts (every group, unless `--group` says), and
+  no other set, while iterating (it never writes a baseline).
+- A large part holds hundreds of bytes a triangle: the gallery and private parts paint at most 4 million triangles
+  at once (`GALLERY_TRIANGLES`), a larger part alone.
 - Don't modify `gallery/`. Moving the submodule to a newer gallery commit is a change of its own: bump it, run
-  `ci/deep-check.sh --update`, and commit both together, saying which parts were added or removed.
+  `ci/check.sh --group all --update`, and commit both together, saying which parts were added or removed.
 
 ## Test data
 
 - Don't modify files in `testdata/`, `stls_collection/` or `stls_collection_private/`.
 - The extended set lives in its own repository, `untessellator-rs_stls_collection`, a git submodule at
-  `stls_collection/` (`git submodule update --init stls_collection`; `ci/deep-check.sh` fetches it). To add to it:
+  `stls_collection/` (`git submodule update --init stls_collection`; `ci/check.sh` fetches it). To add to it:
   commit the meshes to that repository's `unannotated/<set>/` with their license and source in its
   `unannotated/README.md`, as `.stl` or as OpenCTM `.ctm` (`ctmconv in.stl out.ctm --method MG1 --level 9`: lossless,
   about a tenth of the size; never both for one part), move the submodule here to that commit, regenerate
   `sha256sum` of its `unannotated/*/*.stl` and `*.ctm` into `ci/extended.sha256` and the baselines
-  (`ci/deep-check.sh --update`), and commit all of it together. Only add meshes whose license allows it.
+  (`ci/check.sh --group all --update`), and commit all of it together. Only add meshes whose license allows it.
 - A mesh with no license to publish it goes to the private repository, `stls_collection_private`, an optional
   submodule at `stls_collection_private/` (`update = none`, so a clone without access skips it; fetch it with
   `git -c submodule.stls_collection_private.update=checkout submodule update --init stls_collection_private`), the
   same way, with `ci/extended-private.sha256`. Never copy its meshes into a public repository. Without it, the
   extended set skips its parts (`private/...` in `ci/extended-baseline.tsv`) and a baseline update keeps their
-  rows.
+  rows. Its `annotated/<id>/` parts (the private set) hold `input.ctm` (MG1, level 9) and `original.step.zst`
+  (`zstd -19 --long=27`; the tests read it with the `zstd` crate): add one the same way, then
+  `ci/check.sh --group all --update`.
 - To add a part: add the `.stl` (and a `.truth.json` if it's labelled), add it to `PARTS` in
   `tests/regression.rs`, regenerate the checksums with `sha256sum testdata/* > ci/testdata.sha256` and the
   baseline, and commit all of it together.

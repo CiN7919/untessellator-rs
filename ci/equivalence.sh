@@ -2,7 +2,7 @@
 # A change that should change no output (a refactor, a speed-up), checked: every part painted by the CLI as built
 # from <commit> and as built from the working tree, and the files compared byte for byte (the report's "seconds"
 # and "memory" aside), with the CPU each took. The parts: testdata/*.stl, the extended set (stls_collection/unannotated/) and
-# the gallery's parts as ci/deep-check.sh extracts them (target/gallery; run that once first), each with its hints
+# the gallery's parts as ci/check.sh extracts them (target/gallery; run that once first), each with its hints
 # (ci/hints.tsv: tol=; skipped parts left out). One thread per part, as many parts at once as cores.
 #
 #   ci/equivalence.sh HEAD          the working tree against the last commit
@@ -56,7 +56,7 @@ for d in target/gallery/*/; do
   [[ -f "$d/input.stl" ]] || continue
   s=$(basename "$d"); add "$d/input.stl" "$s" "$s"
 done
-echo "$(wc -l < "$list") parts$([[ -d target/gallery ]] || echo ' (no target/gallery: run ci/deep-check.sh once for the gallery)')"
+echo "$(wc -l < "$list") parts$([[ -d target/gallery ]] || echo ' (no target/gallery: run ci/check.sh once for the gallery)')"
 
 step "paint each with both builds"
 run() { # <binary name>

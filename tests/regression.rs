@@ -4,10 +4,13 @@
 //!
 //! After an intended change: `UPDATE_BASELINE=1 cargo test --release --test regression`, then review and commit the
 //! baseline's diff with the change.
+//!
+//! Both sets take the parts of this run's size groups (UNTESSELLATOR_GROUPS, tests/common/groups.rs): an update then
+//! rewrites those parts' rows and keeps the others'.
 
 mod common;
 
-use common::{hints, read_truth, score, testdata, timing};
+use common::{groups, hints, read_truth, score, testdata, timing};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -238,12 +241,24 @@ fn no_regression_against_the_baseline() {
     let mut problems = Vec::new();
     let timing_path = hints::ci_file("timing.tsv");
     let recorded = timing::read(&timing_path);
-    let base = if std::env::var_os("UPDATE_BASELINE").is_some() { BTreeMap::new() } else { read_baseline(&baseline_path()) };
+    let updating = std::env::var_os("UPDATE_BASELINE").is_some();
+    let base = if updating { BTreeMap::new() } else { read_baseline(&baseline_path()) };
+    // updating some groups: the other parts' rows are kept
+    let old = if updating && groups::subset() { read_baseline(&baseline_path()) } else { BTreeMap::new() };
     let tolerances = hints::recorded_tolerances(&baseline_path());
     // one part at a time (each paints on every core), shortest first, so a problem shows up early: a part's
     // regressions are printed as soon as it is done, and the watchdog stops a part that hangs
     let hints = hints::read(&root().join("ci/hints.tsv"));
-    let mut order: Vec<(u64, String)> = PARTS.iter().filter(|n| !hints::skipped(&hints, n)).map(|n| (0, n.to_string())).collect();
+    let mut order: Vec<(u64, String)> = PARTS
+        .iter()
+        .filter(|n| !hints::skipped(&hints, n))
+        .filter(|n| groups::takes_file(&testdata().join(format!("{n}.stl"))))
+        .map(|n| (0, n.to_string()))
+        .collect();
+    if order.is_empty() {
+        println!("no test part in this run's groups{}", groups::label());
+        return;
+    }
     timing::shortest_first(&mut order, &recorded);
     let mut times = BTreeMap::new();
     for (_, name) in &order {
@@ -272,9 +287,14 @@ fn no_regression_against_the_baseline() {
         );
         rows.push((name.to_string(), row));
     }
+    let ran = |n: &str| times.contains_key(n);
+    let exists = |n: &str| PARTS.contains(&n) && !hints::skipped(&hints, n);
+    rows.extend(groups::kept(&old, ran, exists));
     rows.sort_by_key(|r| PARTS.iter().position(|p| *p == r.0));
     if timing::updating() {
-        timing::write(&timing_path, &times);
+        let mut all = times.clone();
+        all.extend(groups::kept(&recorded, ran, exists));
+        timing::write(&timing_path, &all);
         println!("wrote {}", timing_path.display());
     } else {
         let (slow, notes) = timing::compare("testdata", &recorded, &times);
@@ -283,7 +303,7 @@ fn no_regression_against_the_baseline() {
         }
         problems.extend(slow);
     }
-    if std::env::var_os("UPDATE_BASELINE").is_some() {
+    if updating {
         assert!(problems.is_empty(), "outputs are malformed, not writing a baseline:\n{}", problems.join("\n"));
         write_baseline(&baseline_path(), BASELINE_HEADER, &rows);
         println!("wrote {}", baseline_path().display());
@@ -306,10 +326,10 @@ fn no_regression_against_the_baseline() {
 /// The extended set: parts with no labels (STL or OpenCTM files), measured like SampleBracket, from stls_collection/unannotated/ (a
 /// submodule) and, where it is checked out, stls_collection_private/unannotated/ (an optional private one, its parts
 /// named private/<set>/<stem>; without it they are neither checked nor dropped from the baseline). Slow, so ignored
-/// by a plain `cargo test`; ci/deep-check.sh runs it. Baseline: ci/extended-baseline.tsv, same rules as
+/// by a plain `cargo test`; ci/check.sh runs it. Baseline: ci/extended-baseline.tsv, same rules as
 /// ci/baseline.tsv.
 #[test]
-#[ignore = "deep CI: run ci/deep-check.sh"]
+#[ignore = "slow: run ci/check.sh"]
 fn extended_against_the_baseline() {
     let dir = root().join("stls_collection/unannotated");
     let private_dir = root().join("stls_collection_private/unannotated");
@@ -345,10 +365,18 @@ fn extended_against_the_baseline() {
     let hints = hints::read(&root().join("ci/hints.tsv"));
     parts.retain(|(_, n)| !hints::skipped(&hints, n));
     assert!(!parts.is_empty(), "no parts in stls_collection/unannotated/");
+    parts.retain(|(_, n)| groups::takes_file(&files_of[n]));
+    if parts.is_empty() {
+        println!("no extended part in this run's groups{}", groups::label());
+        return;
+    }
     let timing_path = hints::ci_file("extended-timing.tsv");
     let recorded = timing::read(&timing_path);
     let path = hints::ci_file("extended-baseline.tsv");
-    let base = if std::env::var_os("UPDATE_BASELINE").is_some() { BTreeMap::new() } else { read_baseline(&path) };
+    let updating = std::env::var_os("UPDATE_BASELINE").is_some();
+    let base = if updating { BTreeMap::new() } else { read_baseline(&path) };
+    // updating some groups, or without the private parts: the other parts' rows are kept
+    let old = if updating && (groups::subset() || !private) { read_baseline(&path) } else { BTreeMap::new() };
     let tolerances = hints::recorded_tolerances(&path);
     // shortest first, so a problem shows up early; each part's regressions are printed when it is done
     timing::shortest_first(&mut parts, &recorded);
@@ -389,9 +417,14 @@ fn extended_against_the_baseline() {
     let measured = measured.into_inner().unwrap();
     let mut problems: Vec<String> = measured.values().flat_map(|(_, b, _)| b.clone()).collect();
     let times: BTreeMap<String, f64> = measured.iter().map(|(n, (_, _, t))| (n.clone(), *t)).collect();
-    let rows: Vec<(String, Row)> = measured.into_iter().map(|(n, (r, _, _))| (n, r)).collect();
+    let mut rows: Vec<(String, Row)> = measured.into_iter().map(|(n, (r, _, _))| (n, r)).collect();
+    // a part not painted this run whose file is still there (or, without the private set, a private part)
+    let ran = |n: &str| times.contains_key(n);
+    let exists = |n: &str| (files_of.contains_key(n) && !hints::skipped(&hints, n)) || (!private && n.starts_with("private/"));
     if timing::updating() {
-        timing::write(&timing_path, &times);
+        let mut all = times.clone();
+        all.extend(groups::kept(&recorded, ran, exists));
+        timing::write(&timing_path, &all);
         println!("wrote {}", timing_path.display());
     } else {
         let (slow, notes) = timing::compare("extended", &recorded, &times);
@@ -400,19 +433,15 @@ fn extended_against_the_baseline() {
         }
         problems.extend(slow);
     }
-    if std::env::var_os("UPDATE_BASELINE").is_some() {
+    if updating {
         assert!(problems.is_empty(), "outputs are malformed, not writing a baseline:\n{}", problems.join("\n"));
-        // without the private parts, their rows stay as they were
-        let mut rows = rows;
-        if !private {
-            rows.extend(read_baseline(&path).into_iter().filter(|(n, _)| n.starts_with("private/")));
-            rows.sort_by(|a, b| a.0.cmp(&b.0));
-        }
+        rows.extend(groups::kept(&old, ran, exists));
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
         write_baseline(
             &path,
             "# Extended baseline for tests/regression.rs (stls_collection/unannotated/, and as private/... the optional\n\
              # stls_collection_private/unannotated/; no labels): shares are of the part's area, deviations x its diagonal.\n\
-             # Regenerate only for an intended change: ci/deep-check.sh --update\n",
+             # Regenerate only for an intended change: ci/check.sh --group all --update\n",
             &rows,
         );
         println!("wrote {}", path.display());
@@ -423,13 +452,20 @@ fn extended_against_the_baseline() {
             problems.push(format!("{name}: not in the baseline"));
         }
     }
-    for name in base.keys().filter(|n| !rows.iter().any(|(r, _)| r == *n) && !hints::skipped(&hints, n) && (private || !n.starts_with("private/"))) {
+    // a part of this run's groups (by its baseline's triangles) that is no longer there
+    let gone = |n: &str, b: &Row| {
+        !rows.iter().any(|(r, _)| r == n)
+            && !hints::skipped(&hints, n)
+            && (private || !n.starts_with("private/"))
+            && groups::takes(b["triangles"] as u64)
+    };
+    for name in base.iter().filter(|(n, b)| gone(n, b)).map(|(n, _)| n) {
         problems.push(format!("{name}: in the baseline but not in the extended set's files"));
     }
     assert!(
         problems.is_empty(),
         "\n{} regression(s) against ci/extended-baseline.tsv:\n  {}\nIf the change is intended, regenerate with \
-         ci/deep-check.sh --update and commit the baseline diff.\n",
+         ci/check.sh --group all --update and commit the baseline diff.\n",
         problems.len(),
         problems.join("\n  ")
     );

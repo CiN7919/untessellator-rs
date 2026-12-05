@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The Untessellator Gallery's parts (the `gallery` submodule) extracted to target/gallery/<id>/ (input.stl,
-# original.step), for the tests that read them: ci/deep-check.sh and ci/vote-check.sh. Fetches the submodule when it
+# original.step), for the tests that read them: ci/check.sh and ci/vote-check.sh. Fetches the submodule when it
 # is missing; extracts only parts whose zip changed; removes parts no longer in the gallery.
 set -euo pipefail
 export LC_ALL=C

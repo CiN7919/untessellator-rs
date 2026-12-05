@@ -4,6 +4,7 @@ out/
 ci/timing.tsv
 ci/extended-timing.tsv
 ci/gallery-timing.tsv
+ci/private-timing.tsv
 ci/scaffold/timing.tsv
 ci/scaffold/extended-timing.tsv
 ci/scaffold/gallery-timing.tsv
