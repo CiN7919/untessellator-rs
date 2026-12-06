@@ -6,30 +6,10 @@
 # Say why on each line. Changing a hint changes the part's numbers: regenerate the baselines, as for any change.
 part	hint
 00005511_003	tol=0.0005	# 1.6e-5 x diagonal: 30 facets on no STEP face, 0.46 um off its r=0.5 cylinder; on its surface
-00002516_006	skip	# needs freeform forms this port does not fit yet (94% of its area on likely wrong surfaces, 362 groups for 2 faces); skipped (the user's call)
 00003043_030	skip	# the mesh is too coarse to paint automatically (its 115 planes and cylinders: 52 whole, 9 patches with no surface); it must be painted by hand; skipped (the user's call)
 00004314_026	skip	# the mesh is very ugly (48714 triangles for its 276 planes and cylinders); skipped (the user's call)
-00006340_000	skip	# a tube swept round a closed spline loop (B-spline in the STEP; ring radii 12.6-19.7 mm): no torus holds it (one misses by 2.4 mm), and its pieces' tori are 0.2 mm off; skipped (the user's call)
-00005245_012	skip	# needs a surface of revolution, not fitted yet (85% likely wrong, 37 groups for 4 faces); skipped (the user's call)
 00007852_000	skip	# a linear extrusion face in its STEP (freeform=extrusion painted it before); out of the benchmark: skipped (the user's call, 2026-12-03)
-00000199_002	skip	# its STEP has freeform faces this port does not support (67 b_spline_surface); clean 82.2%, 21.3% no surface; skipped (the user's call)
-00001036_001	skip	# its STEP has freeform faces this port does not support (8 b_spline_surface); clean 94.0%, 1.8% no surface; skipped (the user's call)
 00001555_001	skip	# its STEP has freeform faces this port does not support (1 surface_of_linear_extrusion); clean 97.8%, 0.1% no surface; skipped (the user's call)
-00002247_001	skip	# its STEP has freeform faces this port does not support (16 b_spline_surface); clean 95.4%, 0.5% no surface; skipped (the user's call)
-00003751_021	skip	# its STEP has freeform faces this port does not support (23 b_spline_surface); clean 98.2%, 2.9% no surface; skipped (the user's call)
-00004316_028	skip	# its STEP has freeform faces this port does not support (2 b_spline_surface); clean 99.9%, 46.1% no surface; skipped (the user's call)
-00004560_004	skip	# its STEP has freeform faces this port does not support (6 b_spline_surface); clean 98.1%, 0.0% no surface; skipped (the user's call)
-00006232_042	skip	# its STEP has freeform faces this port does not support (4 b_spline_surface); clean 93.6%, 39.4% no surface; skipped (the user's call)
-00007996_019	skip	# its STEP has freeform faces this port does not support (4 b_spline_surface); clean 99.9%, 2.3% no surface; skipped (the user's call)
-00008829_000	skip	# its STEP has freeform faces this port does not support (120 b_spline_surface); clean 86.6%, 16.2% no surface; skipped (the user's call)
-00008883_000	skip	# its STEP has freeform faces this port does not support (46 b_spline_surface); clean 99.7%, 4.7% no surface; skipped (the user's call)
-00000290_003	skip	# its STEP has freeform faces this port does not support (2 B-spline surfaces; 0.4% no surface); skipped (the user's call)
-00002146_016	skip	# its STEP has freeform faces this port does not support (6 B-spline surfaces; 27.2% no surface); skipped (the user's call)
-00003299_002	skip	# its STEP has freeform faces this port does not support (4 B-spline surfaces; 0.3% no surface (face for face otherwise)); skipped (the user's call)
-00004135_005	skip	# its STEP has freeform faces this port does not support (10 B-spline surfaces; 1.8% no surface); skipped (the user's call)
-00005849_003	skip	# its STEP has freeform faces this port does not support (1 B-spline surface; 0.2% no surface); skipped (the user's call)
-00007111_000	skip	# its STEP has freeform faces this port does not support (4 B-spline surfaces; 16.0% no surface); skipped (the user's call)
-00008346_005	skip	# its STEP has freeform faces this port does not support (32 B-spline surfaces; 4.6% no surface); skipped (the user's call)
 00006445_000	skip	# its STEP's linear extrusion face, fitted as an extrusion: no surface 21.5% -> 8.9%, still some; skipped (the user's call)
 gears/stlhardwareparts_wormgear	skip	# helical tooth flanks are patches (6.3%); skipped (the user's call): mostly patches, its outline moves with any change to joining
 00008046_007	tol=0.17	# its STEP is a triangle mesh (1624 triangles) faceted from curves: at 0.17 mm the facets join their true surfaces (284 groups -> 59, turns 82.7 -> 12.9; at 0.15 a 6-facet patch was 0.165 mm off its wall); the user's call
@@ -41,4 +21,3 @@ gears/stlhardwareparts_gear40mm	skip	# too slow for now: 233 s and 1936 groups w
 gears/stlhardwareparts_pinion	skip	# too slow for now: still painting after 30 min with the votes, 19 s with auto-paint; skipped until the votes' work is bounded (the user's call, 2026-12-03)
 gears/stlhardwareparts_worm	skip	# too slow for now: not run: the extended set stopped at pinion (28 s with auto-paint); skipped until the votes' work is bounded (the user's call, 2026-12-03)
 gears/stlhardwareparts_gear90	skip	# too slow for now: not run: the extended set stopped at pinion (84 s with auto-paint); skipped until the votes' work is bounded (the user's call, 2026-12-03)
-00000181_011	skip	# its STEP has freeform faces this port does not support (90 b_spline_surface; the STEP a mesh otherwise, not annotated): 56 groups, all on their surfaces; skipped (the user's call, 2026-12-04)
