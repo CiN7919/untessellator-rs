@@ -392,6 +392,11 @@ impl Trace {
         self.contest.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
+    /// Everything recorded so far, taken out, in order.
+    pub(crate) fn take_built(&self) -> Vec<Built> {
+        std::mem::take(&mut *self.built.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Everything recorded, in order.
     pub fn into_built(self) -> Vec<Built> {
         self.built.into_inner().unwrap_or_else(PoisonError::into_inner)

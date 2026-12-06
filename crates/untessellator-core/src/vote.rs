@@ -140,10 +140,102 @@ pub fn surfaces_traced(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<
 /// # Errors
 /// Error::Cancelled once `watch` says so.
 pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &Trace) -> Result<(Vec<Vote>, f64), Error> {
-    // the planes, their outlines and the axes their circles and arcs turn round: each seed is fitted about the axes
-    // near it too
     watch.hold(Holder::Mesh, mesh.bytes())?;
+    // the sketch (sketch.rs): its scaffold face planes are votes of their own, the rest is voted without them
     let sketched = super::sketch::sketch(mesh, watch, trace)?;
+    watch.hold(Holder::Sketch, sketched.bytes(watch))?;
+    let super::sketch::Sketch { axes, profiles, fillets, face_planes: planes } = sketched;
+    let tol = mesh.exact();
+    let mut on_plane = vec![false; mesh.count];
+    for f in watch.watched(&planes) {
+        for &t in watch.watched(&f.tris) {
+            if let Some(x) = on_plane.get_mut(t) {
+                *x = true;
+            }
+        }
+    }
+    let rest: Vec<usize> = watch.indices(mesh.count).filter(|&t| !on_plane[t]).collect();
+    watch.check()?;
+    // the face planes' votes: each its plane and its facets, kept as read
+    let mut votes: Vec<Vote> = watch.map(&planes, |f| {
+        let mut support = f.tris.clone();
+        support.sort_unstable();
+        let evidence = evidence(&support, mesh, &f.surface, tol, watch);
+        Vote { surface: f.surface, support, evidence, tol, kept: true }
+    });
+    drop(planes);
+    watch.hold(Holder::Sketch, 0)?;
+    if rest.is_empty() {
+        votes.sort_by(by_evidence);
+        return Ok((votes, 0.0));
+    }
+    // the rest, a mesh of its own (at the whole mesh's tolerance), voted on alone: no facet of a face plane is a
+    // neighbour any of its votes reaches, grows over or competes with
+    let mut positions: Vec<f64> = Vec::with_capacity(rest.len() * 9);
+    for &t in watch.watched(&rest) {
+        positions.extend_from_slice(mesh.positions.get(9 * t..9 * t + 9).unwrap_or_default());
+    }
+    let mut part = Mesh::new_watched(positions, watch)?;
+    part.set_tolerance(tol)?;
+    // the sketch's axes, profiles and strips on it: their facets by its numbers, those on a face plane left out; no
+    // face plane is in it
+    let mut local = vec![usize::MAX; mesh.count];
+    for (i, &t) in watch.watched(rest.iter().enumerate()) {
+        local[t] = i;
+    }
+    let on_part = |tris: &[usize]| -> Vec<usize> { watch.watched(tris).map(|&t| local[t]).filter(|&i| i != usize::MAX).collect() };
+    let axes = watch.map(&axes, |a| super::sketch::Axis { facets: on_part(&a.facets), ..a.clone() });
+    let profiles = watch.map(&profiles, |p| super::sketch::Profile { tris: on_part(&p.tris), ..p.clone() });
+    let fillets = watch.map(&fillets, |f| super::sketch::Face { surface: f.surface, tris: on_part(&f.tris) });
+    let on_it = super::sketch::Sketch { axes, profiles, fillets, face_planes: Vec::new() };
+    let aside = trace.aside();
+    let (voted, work) = voted_on(&part, on_it, watch, work_per_facet, &aside)?;
+    watch.hold(Holder::Mesh, mesh.bytes() + part.bytes())?;
+    // its facets by their numbers in the whole mesh (`rest` is sorted, so each vote's stay sorted)
+    let whole = |i: usize| rest.get(i).copied().unwrap_or(usize::MAX);
+    for v in watch.watched(voted) {
+        let support: Vec<usize> = watch.watched(&v.support).map(|&i| whole(i)).collect();
+        votes.push(Vote { support, ..v });
+    }
+    if trace.is_on() {
+        let mut built = aside.take_built();
+        for b in watch.watched(built.iter_mut()) {
+            for t in watch.watched(b.tris.iter_mut()) {
+                *t = whole(*t);
+            }
+        }
+        trace.extend(built);
+        if let Some(mut c) = aside.take_contest() {
+            for v in watch.watched(c.votes.iter_mut()) {
+                for t in watch.watched(v.claimed.iter_mut()) {
+                    *t = whole(*t);
+                }
+            }
+            for f in watch.watched(c.facets.iter_mut()) {
+                f.facet = whole(f.facet);
+            }
+            for r in watch.watched(c.rounds.iter_mut()) {
+                let mut all = vec![u32::MAX; mesh.count];
+                for (i, &o) in watch.watched(r.iter().enumerate()) {
+                    if let Some(x) = rest.get(i).and_then(|&t| all.get_mut(t)) {
+                        *x = o;
+                    }
+                }
+                *r = all;
+            }
+            trace.record_contest(|| c);
+        }
+    }
+    watch.check()?;
+    votes.sort_by(by_evidence);
+    // the work per facet of the whole mesh
+    Ok((votes, work * rest.len() as f64 / mesh.count.max(1) as f64))
+}
+
+/// The votes on `mesh` (see [`surfaces_within`]), `sketched` its sketch, with nothing set aside: each facet seeds a patch, the votes grown,
+/// widened and competing, and the passes after the competition. Returns the votes and the work done, per facet.
+fn voted_on(mesh: &Mesh, sketched: super::sketch::Sketch, watch: &Watch, work_per_facet: f64, trace: &Trace) -> Result<(Vec<Vote>, f64), Error> {
+    watch.hold(Holder::Mesh, mesh.bytes())?;
     watch.hold(Holder::Sketch, sketched.bytes(watch))?;
     let axes = sketched.axes;
     let budget = work_per_facet * mesh.count as f64;
