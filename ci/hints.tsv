@@ -18,3 +18,4 @@ gears/stlhardwareparts_gear40mm	skip	# too slow for now: 233 s and 1936 groups w
 gears/stlhardwareparts_pinion	skip	# too slow for now: still painting after 30 min with the votes, 19 s with auto-paint; skipped until the votes' work is bounded (the user's call, 2026-12-03)
 gears/stlhardwareparts_worm	skip	# too slow for now: not run: the extended set stopped at pinion (28 s with auto-paint); skipped until the votes' work is bounded (the user's call, 2026-12-03)
 gears/stlhardwareparts_gear90	skip	# too slow for now: not run: the extended set stopped at pinion (84 s with auto-paint); skipped until the votes' work is bounded (the user's call, 2026-12-03)
+00001149_004	skip	# over its memory quota: 21288 triangles painted as 4651 groups (4644 planes), 1148 s of CPU and 434 MB held (20 KB a triangle, the quota 16 KB); skipped (the user's call)

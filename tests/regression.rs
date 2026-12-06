@@ -68,10 +68,10 @@ type Row = BTreeMap<&'static str, f64>;
 
 /// Paint and measure the part at `path` (with its hint, ci/hints.tsv, at its recorded tolerance: hints::paint);
 /// `name` finds its labels in testdata/ (none: NaN scores).
-fn measure(name: &str, path: &Path, recorded: Option<f64>) -> (Row, Mesh, Painted, Deviation) {
+fn measure(name: &str, path: &Path, recorded: Option<f64>) -> Result<(Row, Mesh, Painted, Deviation), String> {
     let mut mesh = Mesh::new(stl::load(path).unwrap()).unwrap();
     hints::apply(&hints::read(&root().join("ci/hints.tsv")), name, &mut mesh);
-    let (painted, memory) = hints::paint(&mut mesh, recorded);
+    let (painted, memory) = hints::paint(&mut mesh, recorded).map_err(|e| format!("{name}: {e}"))?;
     let dev = deviation::measure(&mesh, &painted, &untessellator::watch::Watch::none());
     let counts = untessellator::paint::type_counts(&painted.groups);
     let mut row = Row::new();
@@ -108,7 +108,7 @@ fn measure(name: &str, path: &Path, recorded: Option<f64>) -> (Row, Mesh, Painte
     row.insert("clean", clean);
     row.insert("typed", typed);
     row.insert("whole", whole);
-    (row, mesh, painted, dev)
+    Ok((row, mesh, painted, dev))
 }
 
 /// No validator bugs, and what the CLI would write: the report is JSON-shaped and consistent, the GLB a valid glTF 2.0 container, the viewer
@@ -261,23 +261,46 @@ fn no_regression_against_the_baseline() {
     }
     timing::shortest_first(&mut order, &recorded);
     let mut times = BTreeMap::new();
-    for (_, name) in &order {
+    for (i, (_, name)) in order.iter().enumerate() {
         let name = name.as_str();
+        // [done/total]: how far the run is
+        let at = format!("[{:>3}/{}]", i + 1, order.len());
         let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
         let path = testdata().join(format!("{name}.stl"));
-        let ((row, mesh, painted, dev), seconds) = timing::on_one_thread(|| measure(name, &path, tolerances.get(name).copied()));
+        let (measured, seconds) = timing::on_one_thread(|| measure(name, &path, tolerances.get(name).copied()));
         drop(watchdog);
+        // over its memory quota or CPU budget: a failure of its own, the run going on; updating, or against an
+        // empty row, an empty row (common::shared::empty_row)
+        let (row, mesh, painted, dev) = match measured {
+            Ok(m) => m,
+            Err(e) => {
+                println!("{at} {name:<32} error: {e}");
+                if common::shared::over_a_limit(&e) && (updating || base.get(name).is_some_and(common::shared::is_empty_row)) {
+                    println!("  {e} (its baseline row is empty)");
+                    times.insert(name.to_string(), seconds);
+                    let triangles = groups::triangles(&path).unwrap_or(0) as f64;
+                    rows.push((name.to_string(), common::shared::empty_row(&COLUMNS, triangles)));
+                } else {
+                    println!("  REGRESSION {e}");
+                    problems.push(e);
+                }
+                continue;
+            }
+        };
         times.insert(name.to_string(), seconds);
         let mut bad = check_outputs(name, &mesh, &painted, &dev);
-        if let Some(b) = base.get(name) {
-            bad.extend(compare(name, b, &row));
+        match base.get(name) {
+            // it paints now: nothing to compare with an empty row (regenerate the baseline to record it)
+            Some(b) if common::shared::is_empty_row(b) => println!("  {name}: paints now (its baseline row is empty)"),
+            Some(b) => bad.extend(compare(name, b, &row)),
+            None => {}
         }
         for b in &bad {
             println!("  REGRESSION {b}");
         }
         problems.extend(bad);
         println!(
-            "{name:<32} {:>4} groups  worst {:.1e}  rms {:.1e}  on {:5.1}%  clean {:5.1}%  {:.1} s",
+            "{at} {name:<32} {:>4} groups  worst {:.1e}  rms {:.1e}  on {:5.1}%  clean {:5.1}%  {:.1} s",
             row["groups"],
             row["worst_rel"],
             row["rms_rel"],
@@ -383,6 +406,10 @@ fn extended_against_the_baseline() {
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(parts.len());
     let next = std::sync::atomic::AtomicUsize::new(0);
     let measured = std::sync::Mutex::new(BTreeMap::new());
+    let failed = std::sync::Mutex::new(Vec::new());
+    // [done/total], counted as parts finish: how far the run is
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let at = || format!("[{:>3}/{}]", done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1, parts.len());
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
@@ -390,18 +417,40 @@ fn extended_against_the_baseline() {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some((_, name)) = parts.get(i) else { break };
                     let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
-                    let ((row, mesh, painted, dev), seconds) =
-                        timing::on_one_thread(|| measure(name, &files_of[name], tolerances.get(name.as_str()).copied()));
+                    let (result, seconds) = timing::on_one_thread(|| measure(name, &files_of[name], tolerances.get(name.as_str()).copied()));
                     drop(watchdog);
+                    // over its memory quota or CPU budget: a failure of its own, the run going on; updating, or
+                    // against an empty row, an empty row (common::shared::empty_row)
+                    let (row, mesh, painted, dev) = match result {
+                        Ok(m) => m,
+                        Err(e) => {
+                            println!("{} {name:<40} error: {e}", at());
+                            let empty = base.get(name.as_str()).is_some_and(common::shared::is_empty_row);
+                            if common::shared::over_a_limit(&e) && (updating || empty) {
+                                println!("  {e} (its baseline row is empty)");
+                                let triangles = groups::triangles(&files_of[name]).unwrap_or(0) as f64;
+                                let row = common::shared::empty_row(&COLUMNS, triangles);
+                                measured.lock().unwrap().insert(name.clone(), (row, Vec::new(), seconds));
+                            } else {
+                                println!("  REGRESSION {e}");
+                                failed.lock().unwrap().push((name.clone(), e));
+                            }
+                            continue;
+                        }
+                    };
                     let mut bad = check_outputs(name, &mesh, &painted, &dev);
-                    if let Some(b) = base.get(name.as_str()) {
-                        bad.extend(compare(name, b, &row));
+                    match base.get(name.as_str()) {
+                        // it paints now: nothing to compare with an empty row (regenerate the baseline to record it)
+                        Some(b) if common::shared::is_empty_row(b) => println!("  {name}: paints now (its baseline row is empty)"),
+                        Some(b) => bad.extend(compare(name, b, &row)),
+                        None => {}
                     }
                     for b in &bad {
                         println!("  REGRESSION {b}");
                     }
                     println!(
-                        "{name:<40} {:>6} tris {:>5} groups  worst {:.1e}  rms {:.1e}  on {:5.1}%  {:.1} s",
+                        "{} {name:<40} {:>6} tris {:>5} groups  worst {:.1e}  rms {:.1e}  on {:5.1}%  {:.1} s",
+                        at(),
                         row["triangles"],
                         row["groups"],
                         row["worst_rel"],
@@ -415,7 +464,9 @@ fn extended_against_the_baseline() {
         }
     });
     let measured = measured.into_inner().unwrap();
-    let mut problems: Vec<String> = measured.values().flat_map(|(_, b, _)| b.clone()).collect();
+    let failed = failed.into_inner().unwrap();
+    let mut problems: Vec<String> = failed.iter().map(|(_, e)| e.clone()).collect();
+    problems.extend(measured.values().flat_map(|(_, b, _)| b.clone()));
     let times: BTreeMap<String, f64> = measured.iter().map(|(n, (_, _, t))| (n.clone(), *t)).collect();
     let mut rows: Vec<(String, Row)> = measured.into_iter().map(|(n, (r, _, _))| (n, r)).collect();
     // a part not painted this run whose file is still there (or, without the private set, a private part)
@@ -455,6 +506,7 @@ fn extended_against_the_baseline() {
     // a part of this run's groups (by its baseline's triangles) that is no longer there
     let gone = |n: &str, b: &Row| {
         !rows.iter().any(|(r, _)| r == n)
+            && !failed.iter().any(|(f, _)| f == n)
             && !hints::skipped(&hints, n)
             && (private || !n.starts_with("private/"))
             && groups::takes(b["triangles"] as u64)

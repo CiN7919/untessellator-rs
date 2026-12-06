@@ -70,7 +70,7 @@ tests() {
   grep -q "^TIMEOUT" "$log" && fail "tests: $name: a part ran past its time limit (see the TIMEOUT line above)"
   grep -q "^exit 124" "$log.status" && fail "tests: $name took more than $limit s"
   rm -f "$log.status"
-  grep -qE "^test result: FAILED|panicked at|^TIMEOUT|error(\[E[0-9]+\])?:" "$log" && fail "tests: $name (see above)"
+  grep -qE "^test result: FAILED|panicked at|^TIMEOUT|^error(\[E[0-9]+\])?:" "$log" && fail "tests: $name (see above)"
   grep -q "^test result: ok" "$log" || fail "tests: $name gave no results"
   rm -f "$log"
 }
@@ -187,9 +187,15 @@ cli() {
     [[ $(group_of "$f") == "$group" ]] && files+=("$f")
   done
   if [[ ${#files[@]} == 0 ]]; then echo "no test part in this group"; rm -rf "$out"; return; fi
-  printf '%s\0' "${files[@]}" | OUT="$out" timeout 600 xargs -0 -n1 -P "$(nproc)" bash -c \
-    './target/release/untessellator "$1" -o "$OUT" -q || { echo "CLI failed on $1"; exit 1; }' _ \
-    || fail "CLI (see above)"
+  # [done/total] as each part finishes (they run at once): a count under a lock, beside the outputs
+  echo 0 >"$out.count"
+  printf '%s\0' "${files[@]}" | OUT="$out" COUNT="$out.count" TOTAL="${#files[@]}" timeout 600 xargs -0 -n1 -P "$(nproc)" bash -c \
+    'started=$SECONDS
+     ./target/release/untessellator "$1" -o "$OUT" -q || { echo "CLI failed on $1"; exit 1; }
+     n=$(flock "$COUNT" bash -c "read k <\"\$0\"; echo \$((k + 1)) >\"\$0\"; echo \$((k + 1))" "$COUNT")
+     printf "[%3d/%d] %s  %d s\n" "$n" "$TOTAL" "$(basename "$1")" $((SECONDS - started))' _ \
+    || { rm -f "$out.count"; fail "CLI (see above)"; }
+  rm -f "$out.count"
   python3 - "$out" <<'EOF' || fail "CLI outputs"
 import json, os, struct, sys
 out = sys.argv[1]

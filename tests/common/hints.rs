@@ -85,13 +85,14 @@ pub fn painted(mesh: &Mesh) -> untessellator::paint::Painted {
 
 /// Paints a part as CI does, after its hints: by the votes, at the tolerance recorded (`recorded`, x the diagonal)
 /// when there is one, else at the mesh's; within the default memory quota (watch::default_quota). With the most
-/// memory it held at once (bytes, the watch's ledger).
-pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> (untessellator::paint::Painted, usize) {
-    let (painted, _, memory) = paint_full(mesh, recorded).unwrap_or_else(|e| panic!("{e}"));
-    (painted, memory)
+/// memory it held at once (bytes, the watch's ledger). Err past the memory quota or the CPU budget (paint_full).
+pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> Result<(untessellator::paint::Painted, usize), String> {
+    let (painted, _, memory) = paint_full(mesh, recorded)?;
+    Ok((painted, memory))
 }
 
-/// paint, with the votes as the viewer's helpers (scaffold_viewer::votes_scaffold); Err past the memory quota.
+/// paint, with the votes as the viewer's helpers (scaffold_viewer::votes_scaffold); Err past the memory quota or the
+/// part's CPU budget (timing::budget: run it on the thread it is charged to, as timing::on_one_thread does).
 #[allow(clippy::type_complexity)] // reason: the painting, its helpers and its memory, used once each
 pub fn paint_full(
     mesh: &mut Mesh,
@@ -106,9 +107,23 @@ pub fn paint_full(
     // the construction geometry only for pages (GALLERY_PAGES): recording it is not part of the painting's time
     use untessellator::scaffold::Trace;
     let trace = if std::env::var_os("GALLERY_PAGES").is_some() { Trace::on() } else { Trace::off() };
-    let watch = Watch::none().with_quota(default_quota(mesh.count));
-    let votes = untessellator::vote::surfaces_traced(mesh, &watch, &trace).map_err(|e| e.to_string())?;
-    let painted = untessellator::vote::painted_traced(mesh, &votes, &watch, &trace).map_err(|e| e.to_string())?;
+    // the part's CPU budget (timing.rs): past it the watch cancels the painting and the part fails
+    let triangles = mesh.count;
+    let budget = super::timing::budget(triangles).map(super::timing::CpuBudget::start);
+    let spent = || budget.as_ref().is_some_and(|b| b.spent());
+    let untold = |_: untessellator::watch::Stage, _: usize, _: usize| {};
+    let watch = Watch::new(&spent, &untold).with_quota(default_quota(mesh.count));
+    let why = |e: untessellator::watch::Error| match (&e, &budget) {
+        (untessellator::watch::Error::Cancelled, Some(b)) => format!(
+            "over its CPU budget: {:.1} s of CPU, past the {:.0} s a part of {} triangles has (tests/common/timing.rs)",
+            b.used(),
+            b.limit(),
+            triangles
+        ),
+        _ => e.to_string(),
+    };
+    let votes = untessellator::vote::surfaces_traced(mesh, &watch, &trace).map_err(&why)?;
+    let painted = untessellator::vote::painted_traced(mesh, &votes, &watch, &trace).map_err(&why)?;
     let mut helpers = untessellator::scaffold_viewer::votes_scaffold(mesh, &painted, &votes, &[]);
     helpers.contest = trace.take_contest();
     helpers.construction = trace.into_built();

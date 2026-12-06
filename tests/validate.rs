@@ -1,7 +1,11 @@
 //! The validator (validate.rs): a clean part has no bugs, and a facet in two groups is one.
 
+#[path = "common/groups.rs"]
+mod groups;
 #[path = "common/hints.rs"]
 mod hints;
+#[path = "common/timing.rs"]
+mod timing;
 
 use std::path::Path;
 use untessellator::validate::{Severity, validate};

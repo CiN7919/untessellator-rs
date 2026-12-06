@@ -53,3 +53,21 @@ pub fn parse_baseline(text: &str, columns: &[&'static str], what: &str) -> BTree
         })
         .collect()
 }
+
+/// Whether a part's error is a limit it ran into, its CPU budget (timing.rs) or its memory quota (watch.rs), rather
+/// than something wrong with its painting or its files.
+pub fn over_a_limit(error: &str) -> bool {
+    error.contains("over its CPU budget") || error.contains("over the memory quota")
+}
+
+/// The baseline row of a part a limit stopped (over_a_limit): its triangles, and every other column 0, groups
+/// included: no part that paints has no group, so the row says the part did not paint (is_empty_row). Against it, a
+/// part that still runs into its limit is not worse, and one that paints again is a note, not compared.
+pub fn empty_row(columns: &[&'static str], triangles: f64) -> BTreeMap<&'static str, f64> {
+    columns.iter().map(|&k| (k, if k == "triangles" { triangles } else { 0.0 })).collect()
+}
+
+/// Whether a baseline row is a part that did not paint (empty_row).
+pub fn is_empty_row(row: &BTreeMap<&'static str, f64>) -> bool {
+    row.get("groups") == Some(&0.0)
+}

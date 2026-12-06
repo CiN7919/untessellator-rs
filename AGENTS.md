@@ -128,7 +128,17 @@ on a thread of its own and is charged that thread's CPU clock, so other work on 
 - a part fails when it takes more than 2x its recorded time + 2 s, and a set when its total takes more than 1.25x
   its recorded total + 5 s;
 - a watchdog stops the whole run (a `TIMEOUT:` line, exit code 124) when a part runs past 5x its time + 30 s (30
-  minutes with no time), and the CI scripts put a `timeout` on every test step and the CLI step.
+  minutes with no time), and the CI scripts put a `timeout` on every test step and the CLI step;
+- every part has a fixed CPU budget for its painting, by its group: 10 s small, 20 s medium, 60 s large
+  (`tests/common/timing.rs`, `budget`). Past it the part's watch cancels the painting and that part fails ("over
+  its CPU budget"), the rest of the run going on. It holds on every machine, CI runners included, recorded times
+  or none; `UNTESSELLATOR_CPU_BUDGET=off` lifts it for a run that looks at a slow part on purpose. A part over its
+  budget is a processing problem to solve; changing a budget needs the user's approval, like a hint.
+- a part stopped by a limit (its CPU budget or its memory quota) does not stop an update: its baseline row is
+  written empty (its triangles, every other column 0: 0%, no group). Against an empty row, a part still over its
+  limit is a note, not a regression, and one that paints again is a note ("paints now"), not compared: regenerate
+  to record it. A part with real numbers that runs into a limit is a regression. Any other error of a part (a
+  validator bug, a mesh not of its STEP) still stops an update.
 
 The times are each machine's own, so they are not in git (`.gitignore`). Before testing on a machine, record them
 from the code as committed: `UPDATE_TIMING=1 ci/check.sh --group all` (or a group at a time: a run records its

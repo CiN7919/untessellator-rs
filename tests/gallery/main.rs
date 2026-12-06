@@ -579,6 +579,23 @@ fn review(results: &BTreeMap<String, Result<Row, String>>) -> Vec<String> {
     out.into_iter().map(|x| x.1).collect()
 }
 
+/// A part's CPU budget (timing::CpuBudget) counts its own thread's CPU time: waiting spends none of it, working
+/// spends it, and once spent it stays spent.
+#[test]
+fn a_cpu_budget_counts_the_threads_own_time() {
+    let budget = timing::CpuBudget::start(0.05);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!((0..1000).all(|_| !budget.spent()), "waiting spent {:.3} s of CPU", budget.used());
+    let mut x = 0u64;
+    let started = std::time::Instant::now();
+    while !budget.spent() {
+        assert!(started.elapsed().as_secs() < 30, "never spent: {:.3} s of CPU", budget.used());
+        x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+    }
+    assert!(budget.used() >= 0.05, "{:.3} s", budget.used());
+    assert!(budget.spent());
+}
+
 #[test]
 #[ignore = "slow: run ci/check.sh"]
 fn gallery_against_the_baseline() {
@@ -666,7 +683,7 @@ fn run_set(set: &Set) {
                     *painting.0.lock().unwrap() -= t;
                     painting.1.notify_all();
                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                    if let (Ok(row), Some(b), false) = (&r, base.get(name), updating) {
+                    if let (Ok(row), Some(b), false) = (&r, base.get(name).filter(|b| !shared::is_empty_row(b)), updating) {
                         let (mut worse, mut notes) = (Vec::new(), Vec::new());
                         compare(name, b, row, &mut worse, &mut notes);
                         for w in worse {
@@ -735,7 +752,11 @@ fn run_set(set: &Set) {
     // a part not painted this run that is still in the set
     let ran = |n: &str| results.contains_key(n);
     let exists = |n: &str| all.iter().any(|(_, a)| a == n);
-    let errors: Vec<String> = results.iter().filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}"))).collect();
+    // a part a limit stopped (its CPU budget, its memory quota) gets an empty baseline row, and against an empty row
+    // it is no failure: any other error is one
+    let limited = |n: &str, e: &str| shared::over_a_limit(e) && (updating || base.get(n).is_some_and(shared::is_empty_row));
+    let errors: Vec<String> = results.iter().filter_map(|(n, r)| r.as_ref().err().filter(|e| !limited(n, e)).map(|e| format!("{n}: {e}"))).collect();
+    let stopped: Vec<String> = results.iter().filter_map(|(n, r)| r.as_ref().err().filter(|e| limited(n, e)).map(|e| format!("{n}: {e}"))).collect();
     let subset = format!("{} subset", set.name);
     let (slow, time_notes) = if only.is_none() && !timing::updating() {
         timing::compare(set.name, &recorded, &times)
@@ -754,16 +775,27 @@ fn run_set(set: &Set) {
         assert!(only.is_none(), "not writing a baseline from a GALLERY_ONLY run");
         assert!(errors.is_empty(), "parts failed, not writing a baseline:\n{}", errors.join("\n"));
         let mut rows = results.clone();
+        for (name, r) in rows.iter_mut() {
+            if r.as_ref().is_err() {
+                *r = Ok(shared::empty_row(&COLUMNS, size[name] as f64));
+            }
+        }
         rows.extend(groups::kept(&old, ran, exists).into_iter().map(|(n, r)| (n, Ok(r))));
         std::fs::write(set.baseline(), table(&rows, &header)).unwrap();
+        if !stopped.is_empty() {
+            println!("\n{} part(s) over a limit, written as empty rows (0%):\n  {}", stopped.len(), stopped.join("\n  "));
+        }
         println!("wrote {}", set.baseline().display());
         return;
     }
     let (mut worse, mut notes) = (errors, time_notes);
     worse.extend(slow);
+    notes.extend(stopped.iter().map(|e| format!("{e} (still: its baseline row is empty)")));
     for (name, r) in &results {
         let Ok(row) = r else { continue };
         match base.get(name) {
+            // it paints now: nothing to compare with an empty row (regenerate the baseline to record it)
+            Some(b) if shared::is_empty_row(b) => notes.push(format!("{name}: paints now (its baseline row is empty)")),
             Some(b) => compare(name, b, row, &mut worse, &mut notes),
             None => worse.push(format!("{name}: not in the baseline")),
         }

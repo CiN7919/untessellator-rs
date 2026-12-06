@@ -11,6 +11,12 @@
 //!   clock, so what else the machine runs (another build, the other parts) does not count. The watchdog alone keeps
 //!   to the wall clock, to stop a part that hangs without working.
 //!
+//! - A CPU budget stops a part, not the run: past BUDGET_SMALL, BUDGET_MEDIUM or BUDGET_LARGE seconds of its own
+//!   thread's CPU time, by its group (groups.rs), its painting is cancelled through its watch (watch.rs) and the
+//!   part fails ("over its CPU budget"), the rest of the run going on. Fixed, not from the recorded times, so it
+//!   holds on any machine and on a CI runner too; UNTESSELLATOR_CPU_BUDGET=off lifts it (a run that looks at a
+//!   slow part on purpose).
+//!
 //! The times are this machine's and stay on it (the files are not in git): record them with UPDATE_TIMING=1 before
 //! testing on a machine, and they are rewritten with the baselines (UPDATE_BASELINE=1, ci/check.sh --update).
 //! With none recorded, nothing is failed for time. A CI runner (CI set) or UNTESSELLATOR_TIMING=off checks no time:
@@ -36,6 +42,66 @@ pub const NOTE: f64 = 1.25;
 pub const HANG: f64 = 5.0;
 pub const HANG_SLACK: f64 = 30.0;
 pub const UNKNOWN: f64 = 1800.0;
+
+/// A part's CPU budget, by its group: seconds of its painting thread's CPU time.
+pub const BUDGET_SMALL: f64 = 10.0;
+pub const BUDGET_MEDIUM: f64 = 20.0;
+pub const BUDGET_LARGE: f64 = 60.0;
+
+/// The CPU budget of a part of `triangles` (BUDGET_SMALL, _MEDIUM or _LARGE by its group); None when lifted
+/// (UNTESSELLATOR_CPU_BUDGET=off).
+pub fn budget(triangles: usize) -> Option<f64> {
+    if std::env::var("UNTESSELLATOR_CPU_BUDGET").is_ok_and(|v| v == "off") {
+        return None;
+    }
+    Some(match super::groups::Group::of(triangles as u64) {
+        super::groups::Group::Small => BUDGET_SMALL,
+        super::groups::Group::Medium => BUDGET_MEDIUM,
+        super::groups::Group::Large => BUDGET_LARGE,
+    })
+}
+
+/// A CPU budget for work on the calling thread: started where the work starts, and asked (as a watch's
+/// `cancelled`) on the same thread, as on_one_thread runs a part. The clock is a system call, so it is read every
+/// CLOCK_EVERY asks: the watch asks within every 1000 iterations, the clock a few times a millisecond at most.
+pub struct CpuBudget {
+    limit: f64,
+    start: f64,
+    asks: std::sync::atomic::AtomicU32,
+    over: AtomicBool,
+}
+
+const CLOCK_EVERY: u32 = 64;
+
+impl CpuBudget {
+    pub fn start(limit: f64) -> CpuBudget {
+        CpuBudget { limit, start: thread_cpu(), asks: Default::default(), over: AtomicBool::new(false) }
+    }
+
+    /// Whether the work has spent its budget (once true, always).
+    pub fn spent(&self) -> bool {
+        if self.over.load(Ordering::Relaxed) {
+            return true;
+        }
+        if !self.asks.fetch_add(1, Ordering::Relaxed).is_multiple_of(CLOCK_EVERY) {
+            return false;
+        }
+        let over = self.used() > self.limit;
+        if over {
+            self.over.store(true, Ordering::Relaxed);
+        }
+        over
+    }
+
+    /// The CPU seconds spent so far.
+    pub fn used(&self) -> f64 {
+        thread_cpu() - self.start
+    }
+
+    pub fn limit(&self) -> f64 {
+        self.limit
+    }
+}
 
 /// Runs `f` on a rayon pool of one thread, so all of it (the painting's par_map included: serial on one thread)
 /// runs on that thread, and returns its result with the CPU time that thread spent on it, in seconds.

@@ -16,7 +16,7 @@ fn painting_matches_the_truth() {
         println!("no labelled part in this run's groups{}", groups::label());
         return;
     }
-    println!("{:<20} {:>6} {:>6} {:>8} {:>8} {:>10} {:>7}", "part", "faces", "groups", "clean", "typed", "whole", "secs");
+    println!("{:<10}{:<20} {:>6} {:>6} {:>8} {:>8} {:>10} {:>7}", "", "part", "faces", "groups", "clean", "typed", "whole", "secs");
     let mut worst = 1.0f64;
     // the parts are independent: each on its own thread, reported in order
     let painted: Vec<_> = std::thread::scope(|scope| {
@@ -35,9 +35,10 @@ fn painting_matches_the_truth() {
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    for (name, (groups, s, seconds)) in parts.iter().zip(painted) {
+    for (i, (name, (groups, s, seconds))) in parts.iter().zip(painted).enumerate() {
         println!(
-            "{:<20} {:>6} {:>6} {:>7.1}% {:>7.1}% {:>5}/{:<4} {:>7.2}",
+            "{:<10}{:<20} {:>6} {:>6} {:>7.1}% {:>7.1}% {:>5}/{:<4} {:>7.2}",
+            format!("[{:>3}/{}]", i + 1, parts.len()),
             name,
             s.faces,
             groups,
