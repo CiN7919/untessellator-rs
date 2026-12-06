@@ -561,7 +561,11 @@ function cgResolution() {
 }
 cgResolution();
 new ResizeObserver(cgResolution).observe(view);
+// a loop plane's plane, its bounds drawn as a face plane's are: thin lines in its lime
+const cgLoopMats = Object.fromEntries(Object.entries(CG_LOOP).map(([k, c]) =>
+  [k, new THREE.LineBasicMaterial({ color: new THREE.Color(c), depthTest: false, transparent: true, opacity: 0.9 })]));
 const cgMat = (b, picked) => picked ? (CG_CURVES[b.type] ? cgFatPick : cgPickMat)
+  : b.loop && !CG_CURVES[b.type] ? cgLoopMats[b.outcome] ?? cgLoopMats.taken
   : b.loop ? cgLoopFat[b.outcome] ?? cgLoopFat.taken
   : CG_CURVES[b.type] ? cgFatMats[b.type] : cgMats[b.outcome];
 const cgDot = (b) => b.loop ? CG_LOOP[b.outcome] ?? CG_LOOP.taken : b.outcome === 'child' ? CG_OUTCOMES.child : CG_CURVES[b.type] ?? CG_OUTCOMES[b.outcome];

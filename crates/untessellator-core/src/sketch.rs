@@ -496,6 +496,15 @@ fn loop_planes(
             let what = format!("scaffold loop plane {id}: {} edges of the mesh on one plane, closed", chain.len());
             drawn(Step::ScaffoldLoopPlanes, Figure::Polyline { points: points.clone(), closed }, &along, what, Outcome::Taken)
         });
+        // its plane, bounded round the facets along its loop as a face plane is round its own
+        trace.record(|| {
+            let what = format!(
+                "scaffold loop plane {id}: its plane, round the facets along {} of its {} edges (by their own tolerance)",
+                kept.iter().filter(|&&k| k).count(),
+                kept.len()
+            );
+            drawn(Step::ScaffoldLoopPlanes, Figure::Surface(Surface::Plane { origin: p, normal: n }), &on_plane, what, Outcome::Taken)
+        });
         for (figure, on) in watch.watched(&read_as) {
             trace.record(|| {
                 let what = match figure {
