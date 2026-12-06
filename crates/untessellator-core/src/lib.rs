@@ -59,8 +59,9 @@ pub struct Reconstruction {
 ///
 /// # Errors
 /// The input is hostile: no triangles, a tolerance that is not a positive length, a triangle naming
-/// a vertex past `positions`, a vertex that is not a finite point, a mesh with no extent, an open
-/// or inconsistently oriented mesh, or one of several separate bodies.
+/// a vertex past `positions`, a vertex that is not a finite point, a mesh with no extent, a mesh that is
+/// no solid (open, not manifold, or a body enclosing no volume: [`brep::check`], before any painting), or one of
+/// several separate bodies.
 pub fn reconstruct(positions: &[[f64; 3]], triangles: &[[u32; 3]], tolerance: f64) -> Result<Reconstruction, String> {
     reconstruct_watched(positions, triangles, tolerance, &watch::Watch::none()).map_err(|e| e.to_string())
 }
@@ -102,6 +103,11 @@ pub fn reconstruct_watched(
     }
     mesh.set_tolerance(tolerance.min(deviation::MAX_TOL * mesh.diagonal))?;
     mesh.freeform = freeform::FreeformKinds::NONE;
+    // a mesh that is no solid is refused before it is painted, and so is one of several bodies
+    let solidity = brep::check_watched(&mesh, watch)?;
+    if solidity.bodies != 1 {
+        return Err(format!("the mesh is {} separate bodies: reconstruct rebuilds one", solidity.bodies).into());
+    }
     let votes = vote::surfaces(&mesh, watch)?;
     let painted = vote::painted(&mesh, &votes, watch)?;
     let brep = brep::build_watched(&mesh, &painted, watch)?;

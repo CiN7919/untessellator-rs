@@ -42,7 +42,8 @@ Options:
   --solid           also write <dir>/<name>.step, the part as a solid: each group on its surface a face, its edges
                     where the surfaces meet (facets with no trusted surface stay planar facets), and, when
                     solidcraft-cli is found (on the PATH, or $SOLIDCRAFT_CLI), build it there into <dir>/<name>.sc
-                    and report the solid
+                    and report the solid. A mesh that is no solid (open, not manifold, a body enclosing no
+                    volume) is refused first, before painting, its defects counted, and nothing is written
   --threads <n>     paint on n threads (default: $RAYON_NUM_THREADS, else every core); the result is the same
   --no-html         skip the HTML viewer
   -q, --quiet       no progress or summary on stderr
@@ -196,6 +197,15 @@ fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, memory: Option<us
     }
     if !quiet {
         eprintln!("{}: {} triangles, tolerance {:.3e} ({:.1e} x the diagonal)", input.display(), mesh.count, mesh.exact(), mesh.on_rel);
+    }
+    // a solid asked for of a mesh that is no solid (open, not manifold): refused before it is painted
+    if solid {
+        match untessellator::brep::check_watched(&mesh, &watch) {
+            Err(Error::Refused(why)) => return Err(Error::Refused(format!("{}: no solid: {why}", input.display()))),
+            r => {
+                r?;
+            }
+        }
     }
     // the viewer's construction geometry: every surface each stage fits, recorded only when there is a viewer
     let trace = if html { Trace::on() } else { Trace::off() };

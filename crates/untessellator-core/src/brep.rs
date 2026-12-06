@@ -165,41 +165,15 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         watch.progress(Stage::Building, k, BUILDING_STEPS);
         Ok(())
     };
-    let (verts, mut tv, src) = weld(mesh, watch);
-    step(1)?;
-    if tv.is_empty() {
-        return Err(String::from("the mesh has no facets with area").into());
-    }
+    // the welded facets (held by `_facets` while the solid is built), each in its body, outward
+    let Topology { verts, tv, src, body, twin, bodies, tol, held: _facets } = topology(mesh, watch, &step)?;
     // each mesh facet's facets here (a facet a sliver was split into is two)
     let mut at: Vec<Vec<usize>> = vec![Vec::new(); mesh.count];
     for (t, &m) in watch.watched(src.iter().enumerate()) {
         at[m].push(t);
     }
-    // the welded facets, held while the solid is built
-    let mut held = watch.charge("the solid's facets");
-    held.set(vec_bytes(&verts) + vec_bytes(&tv) + vec_bytes(&src) + vec_bytes(&at) + src.len() * size_of::<usize>());
-    let tol = mesh.exact().max(1e-9 * mesh.diagonal);
-    // stopped, orient may fail for want of what it did not reach: the watch says why first
-    let oriented = orient(&verts, &mut tv, tol, watch);
-    step(2)?;
-    let (body, twin) = oriented?;
-    let bodies = watch.watched(&body).max().map_or(0, |b| b + 1);
-    let mut members: Vec<Vec<usize>> = vec![Vec::new(); bodies];
-    for (t, &b) in watch.watched(body.iter().enumerate()) {
-        members[b].push(t);
-    }
-    for m in watch.watched(&members) {
-        let area: f64 = watch
-            .watched(m)
-            .map(|&t| {
-                let [a, b, c] = tv[t].map(|i| verts[i as usize]);
-                0.5 * norm(cross(sub(b, a), sub(c, a)))
-            })
-            .sum();
-        if !(volume(&verts, &tv, m, watch) / 6.0 > 1e-9 * area.powf(1.5)) && !watch.stopped() {
-            return Err(String::from("a body encloses no volume (its facets lie flat on each other)").into());
-        }
-    }
+    let mut held = watch.charge("the solid's facets' sources");
+    held.set(vec_bytes(&at) + src.len() * size_of::<usize>());
     watch.check()?;
 
     // the faces that may keep a surface: each group on one it holds, one per connected part
@@ -537,6 +511,141 @@ fn assemble(tol: f64, tv: &[[u32; 3]], body: &[usize], bodies: usize, mut l: Lay
         faces.push(Face { surface, same_sense, loops: std::mem::take(&mut l.loops[f]), body: body[tris_of[f][0]], fit: l.surfaces[f] });
     }
     (!watch.stopped()).then_some(Brep { tolerance: tol, bodies, vertices, edges, faces, demoted })
+}
+
+/// The mesh as a solid's facets: welded, every edge paired, each facet in its body and every body turned outward.
+struct Topology<'w, 'a> {
+    verts: Vec<V3>,
+    tv: Vec<[u32; 3]>,
+    /// Each facet's mesh facet.
+    src: Vec<usize>,
+    /// Each facet's body.
+    body: Vec<usize>,
+    /// Each half-edge's twin.
+    twin: Vec<usize>,
+    bodies: usize,
+    /// The distance within which facets lie on each other.
+    tol: f64,
+    /// The arrays above, in the ledger while they live.
+    held: Charge<'w, 'a>,
+}
+
+/// What [`check`] found: the mesh is closed and manifold, each body enclosing a volume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Solidity {
+    /// Its separate bodies (bodies touching along an edge or face to face count apart).
+    pub bodies: usize,
+}
+
+/// Whether `mesh` is a solid [`build`] can rebuild, whatever its painting: closed, every edge's facets pairing, each
+/// body enclosing a volume. It is build's own first steps, so it refuses exactly what build would, before any
+/// painting; the error names what is wrong and counts the defects behind it (open edges, edges of more than two
+/// facets, edges two facets run the same way, facets lying on another).
+pub fn check(mesh: &Mesh) -> Result<Solidity, String> {
+    check_watched(mesh, &Watch::none()).map_err(|e| e.to_string())
+}
+
+/// [`check`], watched: it stops when `watch` says to.
+///
+/// # Errors
+/// [`Error::Cancelled`] when the watch said to stop; [`Error::Refused`] for a mesh that is no solid.
+pub fn check_watched(mesh: &Mesh, watch: &Watch) -> Result<Solidity, Error> {
+    let topo = topology(mesh, watch, &|_| watch.check())?;
+    Ok(Solidity { bodies: topo.bodies })
+}
+
+/// Build's first steps ([`check`]), each reported to `step` (1: welded, 2: oriented). A refusal names the defects
+/// of the mesh behind it ([`defects`]).
+fn topology<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>, step: &dyn Fn(usize) -> Result<(), Error>) -> Result<Topology<'w, 'a>, Error> {
+    let (verts, mut tv, src) = weld(mesh, watch);
+    step(1)?;
+    if tv.is_empty() {
+        return Err(String::from("the mesh has no facets with area").into());
+    }
+    // the facets as given, before orient turns any: what is wrong with a mesh that is no solid is counted on them
+    let given = tv.clone();
+    let mut held = watch.charge("the solid's facets");
+    held.set(vec_bytes(&verts) + 2 * vec_bytes(&tv) + vec_bytes(&src));
+    let refused = |why: String| -> Error {
+        match defects(&given, watch) {
+            d if watch.stopped() || d.is_empty() => why.into(),
+            d => format!("{why}; in the mesh as given: {d}").into(),
+        }
+    };
+    let tol = mesh.exact().max(1e-9 * mesh.diagonal);
+    // stopped, orient may fail for want of what it did not reach: the watch says why first
+    let oriented = orient(&verts, &mut tv, tol, watch);
+    step(2)?;
+    let (body, twin) = oriented.map_err(&refused)?;
+    held.set(vec_bytes(&verts) + 2 * vec_bytes(&tv) + vec_bytes(&src) + vec_bytes(&body) + vec_bytes(&twin));
+    let bodies = watch.watched(&body).max().map_or(0, |b| b + 1);
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); bodies];
+    for (t, &b) in watch.watched(body.iter().enumerate()) {
+        members[b].push(t);
+    }
+    for m in watch.watched(&members) {
+        let area: f64 = watch
+            .watched(m)
+            .map(|&t| {
+                let [a, b, c] = tv[t].map(|i| verts[i as usize]);
+                0.5 * norm(cross(sub(b, a), sub(c, a)))
+            })
+            .sum();
+        if !(volume(&verts, &tv, m, watch) / 6.0 > 1e-9 * area.powf(1.5)) && !watch.stopped() {
+            return Err(refused(String::from("a body encloses no volume (its facets lie flat on each other)")));
+        }
+    }
+    watch.check()?;
+    drop(given);
+    held.set(vec_bytes(&verts) + vec_bytes(&tv) + vec_bytes(&src) + vec_bytes(&body) + vec_bytes(&twin));
+    Ok(Topology { verts, tv, src, body, twin, bodies, tol, held })
+}
+
+/// What keeps a mesh from being a solid, counted over its welded facets as given (before any is turned):
+/// "<n> open edges (one facet), <n> edges of more than two facets, <n> edges two facets run the same way, <n> facets
+/// lying on another (<n> the same way round)", the counts that are not 0; empty when there are none.
+/// Stopped by `watch`, it counts what it reached.
+fn defects(tv: &[[u32; 3]], watch: &Watch) -> String {
+    let mut held = watch.charge("the solid's defects");
+    let by_edge = edge_map(tv, &mut held, watch);
+    let (mut open, mut crowded, mut same_way) = (0usize, 0usize, 0usize);
+    for (&(a, _), hs) in watch.watched(&by_edge) {
+        let fwd = hs.iter().filter(|&&h| tv[h / 3][h % 3] == a).count();
+        let back = hs.len() - fwd;
+        match hs.len() {
+            1 => open += 1,
+            n if n > 2 => crowded += 1,
+            _ => {}
+        }
+        if hs.len() > 1 && fwd != back {
+            same_way += 1;
+        }
+    }
+    drop(by_edge);
+    // facets on the same three vertices: each facet's corners sorted, and in the order they run (from the least)
+    let mut by_corners: HashMap<[u32; 3], Vec<[u32; 3]>> = HashMap::new();
+    for (t, v) in watch.watched(tv.iter().enumerate()) {
+        held.at(t, || map_bytes(&by_corners) + by_corners.len() * size_of::<[u32; 3]>());
+        let mut key = *v;
+        key.sort_unstable();
+        let k = (0..3).min_by_key(|&k| v[k]).unwrap_or(0);
+        by_corners.entry(key).or_default().push([v[k], v[(k + 1) % 3], v[(k + 2) % 3]]);
+    }
+    let (mut stacked, mut stacked_same) = (0usize, 0usize);
+    for runs in watch.watched(by_corners.values()) {
+        stacked += runs.len() - 1;
+        // the facets beyond the first of each way round that lie on one the same way
+        let first = runs.first().copied();
+        let same = runs.iter().filter(|r| Some(**r) == first).count();
+        stacked_same += same - 1 + (runs.len() - same).saturating_sub(1);
+    }
+    let parts = [
+        (open, "open edges (one facet)".to_string()),
+        (crowded, "edges of more than two facets".to_string()),
+        (same_way, "edges two facets run the same way".to_string()),
+        (stacked, format!("facets lying on another ({stacked_same} the same way round)")),
+    ];
+    parts.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect::<Vec<_>>().join(", ")
 }
 
 /// Distinct vertices (as the mesh pairs them, to 1e-6 of the diagonal), each facet with three of them, and the mesh

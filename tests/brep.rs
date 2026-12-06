@@ -2,7 +2,8 @@
 //! exact line or circle; an open mesh is refused. Where SolidCraft is installed (solidcraft-cli on the PATH, or
 //! $SOLIDCRAFT_CLI), it builds each and finds it closed, every face kept, its volume the mesh's, and no edge off its
 //! faces or its vertices. Meshes made here: bodies touching along an edge, the right way out or not, come apart; a
-//! sliver filling a T-junction is absorbed; a mesh with no area or no volume is refused.
+//! sliver filling a T-junction is absorbed; a mesh with no area or no volume is refused; `brep::check` refuses a
+//! mesh that is no solid before any painting, counting its defects.
 
 mod common;
 
@@ -152,6 +153,44 @@ fn no_area_or_no_volume_is_refused() {
     let flat = [t, [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0]].concat();
     let err = solid(flat).err().unwrap();
     assert!(err.contains("no volume"), "{err}");
+}
+
+#[test]
+fn the_check_refuses_before_painting_what_build_refuses() {
+    // a cube, and two touching along an edge: solids
+    let check = |p: Vec<f64>| brep::check(&Mesh::new(p).unwrap());
+    assert_eq!(check(cube([0.0; 3], false)), Ok(brep::Solidity { bodies: 1 }));
+    let mut two = cube([0.0; 3], false);
+    two.extend(cube([1.0, 1.0, 0.0], false));
+    assert_eq!(check(two), Ok(brep::Solidity { bodies: 2 }));
+
+    // a sheet on the cube's top: its two facets laid again on it, once the same way round and once the other
+    let mut sheet = cube([0.0; 3], false);
+    let top = sheet[18..36].to_vec();
+    sheet.extend(&top[..9]);
+    sheet.extend([&top[9..12], &top[15..18], &top[12..15]].concat());
+    let err = check(sheet.clone()).unwrap_err();
+    assert!(err.contains("not manifold"), "{err}");
+    assert!(err.contains("2 facets lying on another (1 the same way round)"), "{err}");
+    assert!(err.contains("edges of more than two facets"), "{err}");
+    // build refuses it the same way
+    assert_eq!(solid(sheet.clone()).err().map(|e| e.split(';').next().map(String::from)), Some(err.split(';').next().map(String::from)));
+
+    // an open mesh: its open edges counted
+    let mut open = cube([0.0; 3], false);
+    open.truncate(9 * 11);
+    let err = check(open).unwrap_err();
+    assert!(err.contains("not closed") && err.contains("3 open edges (one facet)"), "{err}");
+
+    // reconstruct refuses the sheet before it paints: no painting progress reported
+    let stages = std::sync::Mutex::new(Vec::new());
+    let (no, progress) = (|| false, |s: untessellator::watch::Stage, _: usize, _: usize| stages.lock().unwrap().push(s));
+    let watch = untessellator::watch::Watch::new(&no, &progress);
+    let points: Vec<[f64; 3]> = sheet.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let tris: Vec<[u32; 3]> = (0..points.len() as u32 / 3).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect();
+    let err = untessellator::reconstruct_watched(&points, &tris, 1e-4, &watch).err().map(|e| e.to_string()).unwrap();
+    assert!(err.contains("not manifold"), "{err}");
+    assert!(stages.lock().unwrap().is_empty(), "painted first: {:?}", stages.lock().unwrap());
 }
 
 #[test]

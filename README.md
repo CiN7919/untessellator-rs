@@ -66,7 +66,8 @@ past it, and its group is judged against that.
 64 MB + 16 KB a triangle).
 
 `--solid` also writes `<name>.step`, the part as a closed solid, and builds it in SolidCraft when it is installed;
-see [Solid output](#solid-output).
+see [Solid output](#solid-output). It checks the mesh first (`brep::check`) and refuses one that is no solid before
+painting it, writing nothing.
 
 ## The votes
 
@@ -116,6 +117,12 @@ through the watch, with or without it.
 `untessellator --solid part.stl` writes `part.step` (AP214) beside the report: the painted part as a B-rep solid
 (`untessellator-core`'s `brep.rs` builds the model, `untessellator-export`'s `step.rs` writes it), its uncertainty
 the painting's tolerance.
+
+The mesh is checked before it is painted (`brep::check`, which `reconstruct` and the command line run first): it
+must be closed, every edge's facets must pair (bodies may touch along an edge or face to face), and each body must
+enclose a volume. One that is not is refused, and the error counts what is wrong in it as given: open edges, edges
+of more than two facets, edges two facets run the same way, and facets lying on another (a surface sheet stacked
+on a solid's faces, say).
 
 - **Faces.** Every group on an analytic surface (plane, cylinder, cone, sphere, torus), doubtful or exact, becomes
   one face on that surface per connected piece. Facets with no trusted surface (unpainted, likely wrong) stay
