@@ -8,9 +8,6 @@ part	hint
 00005511_003	tol=0.0005	# 1.6e-5 x diagonal: 30 facets on no STEP face, 0.46 um off its r=0.5 cylinder; on its surface
 00003043_030	skip	# the mesh is too coarse to paint automatically (its 115 planes and cylinders: 52 whole, 9 patches with no surface); it must be painted by hand; skipped (the user's call)
 00004314_026	skip	# the mesh is very ugly (48714 triangles for its 276 planes and cylinders); skipped (the user's call)
-00007852_000	skip	# a linear extrusion face in its STEP (freeform=extrusion painted it before); out of the benchmark: skipped (the user's call, 2026-12-03)
-00001555_001	skip	# its STEP has freeform faces this port does not support (1 surface_of_linear_extrusion); clean 97.8%, 0.1% no surface; skipped (the user's call)
-00006445_000	skip	# its STEP's linear extrusion face, fitted as an extrusion: no surface 21.5% -> 8.9%, still some; skipped (the user's call)
 gears/stlhardwareparts_wormgear	skip	# helical tooth flanks are patches (6.3%); skipped (the user's call): mostly patches, its outline moves with any change to joining
 00008046_007	tol=0.17	# its STEP is a triangle mesh (1624 triangles) faceted from curves: at 0.17 mm the facets join their true surfaces (284 groups -> 59, turns 82.7 -> 12.9; at 0.15 a 6-facet patch was 0.165 mm off its wall); the user's call
 obj_1_Galaxy_Watch_Stand.step	skip	# 14.5% of its area ruled faces and more extrusions and patches, no freeform fitted since auto-paint was dropped: the votes paint it in 1814 groups, 643 s, with painting bugs (23 facets in two groups); skipped (the user's call, 2026-12-03)
