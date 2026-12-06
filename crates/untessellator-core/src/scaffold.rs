@@ -173,19 +173,18 @@ impl Hold {
 /// The stage that fitted a piece of construction geometry, in the order they run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Step {
-    /// A plane grown from a facet over the facets it holds, and fitted again (sketch.rs).
-    Planes,
-    /// A plane's outline: its loops, and each loop's lines, arcs and circles (sketch.rs).
-    Outlines,
-    /// A loop or chain of the mesh's own edges on one plane, off the planes: its lines, arcs and circles (sketch.rs,
-    /// scaffold_loops).
-    ScaffoldPlanes,
+    /// A scaffold face plane: a plane grown from a facet over the facets it holds, and fitted again; facets lie on it
+    /// (sketch.rs).
+    ScaffoldFacePlanes,
+    /// A scaffold loop plane: a closed loop of the mesh's own edges on one plane, off the scaffold face planes, with no
+    /// facet on it; its lines, arcs and circles (sketch.rs, loop_planes).
+    ScaffoldLoopPlanes,
     /// An axis the outlines' circles and arcs turn round (sketch.rs).
     Axes,
     /// The profile of the surfaces round an axis: its rings, read as lines and arcs (sketch.rs).
     Profiles,
-    /// The profile of the surfaces swept along a plane's straight edge: its rails, read as lines and arcs (sketch.rs).
-    Rails,
+    /// A narrow plane between two others read as a fillet's chord or a chamfer (sketch.rs, strips).
+    Strips,
     /// A patch round a facet no vote holds yet, fitted as each kind, grown and fitted again (vote.rs, best_fit).
     Seeding,
     /// A vote fitted again at its own, wider tolerance (vote.rs, widen).
@@ -204,13 +203,12 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 13] = [
-        Step::Planes,
-        Step::Outlines,
-        Step::ScaffoldPlanes,
+    pub const ALL: [Step; 12] = [
+        Step::ScaffoldFacePlanes,
+        Step::ScaffoldLoopPlanes,
         Step::Axes,
         Step::Profiles,
-        Step::Rails,
+        Step::Strips,
         Step::Seeding,
         Step::Widening,
         Step::Competition,
@@ -222,12 +220,11 @@ impl Step {
 
     pub fn name(self) -> &'static str {
         match self {
-            Step::Planes => "planes",
-            Step::Outlines => "outlines",
-            Step::ScaffoldPlanes => "scaffold planes",
+            Step::ScaffoldFacePlanes => "scaffold face planes",
+            Step::ScaffoldLoopPlanes => "scaffold loop planes",
             Step::Axes => "axes",
             Step::Profiles => "profiles",
-            Step::Rails => "rails",
+            Step::Strips => "strips",
             Step::Seeding => "seeding",
             Step::Widening => "widening",
             Step::Competition => "competition",
@@ -248,6 +245,9 @@ pub enum Outcome {
     Held,
     /// It was taken: the stage went on with it.
     Taken,
+    /// A scaffold plane taken as a child in a tree (reached along a profile from its parent), or its arrow to its
+    /// parent (sketch.rs, trees).
+    Child,
 }
 
 impl Outcome {
@@ -256,6 +256,7 @@ impl Outcome {
             Outcome::Missed => "missed",
             Outcome::Held => "held",
             Outcome::Taken => "taken",
+            Outcome::Child => "child",
         }
     }
 }
@@ -293,6 +294,11 @@ pub enum Figure {
         from: f64,
         to: f64,
     },
+    /// An arrow from `from` to `to`: from a child scaffold plane to its parent.
+    Arrow {
+        from: V3,
+        to: V3,
+    },
 }
 
 impl Figure {
@@ -304,6 +310,7 @@ impl Figure {
             Figure::Arc { .. } => "arc",
             Figure::Circle { .. } => "circle",
             Figure::Axis { .. } => "axis",
+            Figure::Arrow { .. } => "arrow",
         }
     }
 }
@@ -349,6 +356,13 @@ impl Trace {
         if self.is_on() {
             let b = make();
             self.built.lock().unwrap_or_else(PoisonError::into_inner).push(b);
+        }
+    }
+
+    /// Changes what was recorded so far, when on (`change` is not called when off).
+    pub(crate) fn amend(&self, change: impl FnOnce(&mut [Built])) {
+        if self.is_on() {
+            change(&mut self.built.lock().unwrap_or_else(PoisonError::into_inner));
         }
     }
 

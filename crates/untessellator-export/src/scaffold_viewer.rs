@@ -256,76 +256,65 @@ fn short3(p: V3) -> String {
     format!("[{},{},{}]", short(p[0]), short(p[1]), short(p[2]))
 }
 
-/// Each piece of construction geometry (scaffold::Built) as the viewer draws it, over the extent of its facets: a
-/// plane as the rectangle round them, a cylinder or cone between its ends, a sphere or torus whole. With its stage,
-/// what it was for, its outcome, how many facets, and the painted group holding most of them (to select).
+/// Each piece of construction geometry (scaffold::Built) as the viewer draws it (figure_draw). With its stage, what it
+/// was for, its outcome, how many facets, and the painted group holding most of them (to select).
 fn construction_json(mesh: &Mesh, painted: &Painted, built: &[Built]) -> String {
-    let mut out = Vec::with_capacity(built.len());
-    for b in built {
-        let path = |pts: &[V3], closed: bool| format!("{{\"line\":[{}],\"closed\":{closed}}}", joined(pts.iter().map(|&p| short3(p)), ","));
-        // points round `center` from `from`, `sweep` radians round `normal`
-        let swept = |center: V3, normal: V3, radius: f64, from: V3, sweep: f64, steps: usize| -> Vec<V3> {
-            let d = sub(from, center);
-            let u = if norm(d) > 0.0 { normalize(d) } else { perp(normal) };
-            let w = normalize(cross(normal, u));
-            (0..=steps)
-                .map(|i| sweep * i as f64 / steps as f64)
-                .map(|a| add(center, add(scale(u, radius * a.cos()), scale(w, radius * a.sin()))))
-                .collect()
-        };
-        let surface = match &b.figure {
-            Figure::Surface(s) => *s,
-            Figure::Polyline { points, closed } => {
-                out.push(piece(b, painted, &path(points, *closed)));
-                continue;
-            }
-            Figure::Line { from, to } => {
-                out.push(piece(b, painted, &path(&[*from, *to], false)));
-                continue;
-            }
-            Figure::Axis { point, direction, from, to } => {
-                let ends = [*from, *to].map(|h| add(*point, scale(*direction, h)));
-                out.push(piece(b, painted, &path(&ends, false)));
-                continue;
-            }
-            Figure::Arc { center, normal, radius, from, sweep } => {
-                let steps = steps_for(*sweep, *radius, mesh.diagonal);
-                out.push(piece(b, painted, &path(&swept(*center, *normal, *radius, *from, *sweep, steps), false)));
-                continue;
-            }
-            Figure::Circle { center, normal, radius } => {
-                let steps = steps_for(std::f64::consts::TAU, *radius, mesh.diagonal);
-                let mut pts = swept(*center, *normal, *radius, add(*center, scale(perp(*normal), *radius)), std::f64::consts::TAU, steps);
-                pts.pop();
-                out.push(piece(b, painted, &path(&pts, true)));
-                continue;
-            }
-        };
-        let draw = match surface {
-            Surface::Plane { origin, normal } => {
-                let Some(rect) = plane_rect(mesh, &b.tris, origin, normal) else { continue };
-                let [p, q, r, s] = rect.map(short3);
-                format!("{{\"rect\":[{p},{q},{r},{s}]}}")
-            }
-            Surface::Cylinder { axis, point, radius } => {
-                let Some((a, c)) = axial(mesh, &b.tris, point, axis) else { continue };
-                let ends = [a, c].map(|x| short3(add(point, scale(axis, x))));
-                format!("{{\"axis\":{},\"ends\":[{},{}],\"radii\":[{r},{r}]}}", short3(axis), ends[0], ends[1], r = short(radius))
-            }
-            Surface::Cone { axis, apex, half_angle } => {
-                let Some((a, c)) = axial(mesh, &b.tris, apex, axis) else { continue };
-                let [e0, e1] = [a, c].map(|x| short3(add(apex, scale(axis, x))));
-                let [r0, r1] = [a, c].map(|x| short((x * half_angle.tan()).abs()));
-                format!("{{\"axis\":{},\"ends\":[{e0},{e1}],\"radii\":[{r0},{r1}]}}", short3(axis))
-            }
-            Surface::Sphere { center, radius } => format!("{{\"center\":{},\"radius\":{}}}", short3(center), short(radius)),
-            Surface::Torus { axis, center, major, minor } => {
-                format!("{{\"center\":{},\"axis\":{},\"major\":{},\"minor\":{}}}", short3(center), short3(axis), short(major), short(minor))
-            }
-        };
-        out.push(piece(b, painted, &draw));
-    }
-    out.join(",")
+    built.iter().filter_map(|b| figure_draw(mesh, &b.tris, &b.figure).map(|draw| piece(b, painted, &draw))).collect::<Vec<_>>().join(",")
+}
+
+/// How the viewer draws `figure`, over the extent of facets `tris`: a path through a curve's points, a plane as the
+/// rectangle round them, a cylinder or cone between its ends, a sphere or torus whole, and an arrow. None: a surface
+/// with nothing to draw over.
+fn figure_draw(mesh: &Mesh, tris: &[usize], figure: &Figure) -> Option<String> {
+    let path = |pts: &[V3], closed: bool| format!("{{\"line\":[{}],\"closed\":{closed}}}", joined(pts.iter().map(|&p| short3(p)), ","));
+    // points round `center` from `from`, `sweep` radians round `normal`
+    let swept = |center: V3, normal: V3, radius: f64, from: V3, sweep: f64, steps: usize| -> Vec<V3> {
+        let d = sub(from, center);
+        let u = if norm(d) > 0.0 { normalize(d) } else { perp(normal) };
+        let w = normalize(cross(normal, u));
+        (0..=steps)
+            .map(|i| sweep * i as f64 / steps as f64)
+            .map(|a| add(center, add(scale(u, radius * a.cos()), scale(w, radius * a.sin()))))
+            .collect()
+    };
+    let surface = match figure {
+        Figure::Surface(s) => *s,
+        Figure::Polyline { points, closed } => return Some(path(points, *closed)),
+        Figure::Line { from, to } => return Some(path(&[*from, *to], false)),
+        Figure::Arrow { from, to } => return Some(format!("{{\"arrow\":[{},{}]}}", short3(*from), short3(*to))),
+        Figure::Axis { point, direction, from, to } => return Some(path(&[*from, *to].map(|h| add(*point, scale(*direction, h))), false)),
+        Figure::Arc { center, normal, radius, from, sweep } => {
+            let steps = steps_for(*sweep, *radius, mesh.diagonal);
+            return Some(path(&swept(*center, *normal, *radius, *from, *sweep, steps), false));
+        }
+        Figure::Circle { center, normal, radius } => {
+            let steps = steps_for(std::f64::consts::TAU, *radius, mesh.diagonal);
+            let mut pts = swept(*center, *normal, *radius, add(*center, scale(perp(*normal), *radius)), std::f64::consts::TAU, steps);
+            pts.pop();
+            return Some(path(&pts, true));
+        }
+    };
+    Some(match surface {
+        Surface::Plane { origin, normal } => {
+            let [p, q, r, s] = plane_rect(mesh, tris, origin, normal)?.map(short3);
+            format!("{{\"rect\":[{p},{q},{r},{s}]}}")
+        }
+        Surface::Cylinder { axis, point, radius } => {
+            let (a, c) = axial(mesh, tris, point, axis)?;
+            let ends = [a, c].map(|x| short3(add(point, scale(axis, x))));
+            format!("{{\"axis\":{},\"ends\":[{},{}],\"radii\":[{r},{r}]}}", short3(axis), ends[0], ends[1], r = short(radius))
+        }
+        Surface::Cone { axis, apex, half_angle } => {
+            let (a, c) = axial(mesh, tris, apex, axis)?;
+            let [e0, e1] = [a, c].map(|x| short3(add(apex, scale(axis, x))));
+            let [r0, r1] = [a, c].map(|x| short((x * half_angle.tan()).abs()));
+            format!("{{\"axis\":{},\"ends\":[{e0},{e1}],\"radii\":[{r0},{r1}]}}", short3(axis))
+        }
+        Surface::Sphere { center, radius } => format!("{{\"center\":{},\"radius\":{}}}", short3(center), short(radius)),
+        Surface::Torus { axis, center, major, minor } => {
+            format!("{{\"center\":{},\"axis\":{},\"major\":{},\"minor\":{}}}", short3(center), short3(axis), short(major), short(minor))
+        }
+    })
 }
 
 /// A piece of construction geometry's row: its stage, type, outcome, what it was for, its facets' count, the painted
@@ -535,9 +524,13 @@ function scVisible() {
 // the facets it was fitted or tried on; hidden until asked for, and built when first shown ──
 // the axes apart (their own block), the rest the stages' fits
 const axesBuilt = (scaffold.construction ?? []).filter((b) => b.step === 'axes');
-const construction = (scaffold.construction ?? []).filter((b) => b.step !== 'axes');
-const CG_STEPS = ['planes', 'outlines', 'scaffold planes', 'profiles', 'rails', 'seeding', 'widening', 'competition', 'joints shortened', 'pieces refitted', 'simplest kinds', 'joining'];
-const CG_OUTCOMES = { taken: '#3cb44b', held: '#f2a900', missed: '#e0453a' };
+// the scaffold planes of both kinds under one checkbox: a loop plane's records (a loop of the mesh's edges, no facet
+// on it) marked to draw in their own colour
+const construction = (scaffold.construction ?? []).filter((b) => b.step !== 'axes').map((b) =>
+  b.step === 'scaffold loop planes' ? { ...b, step: 'scaffold planes', loop: true } : b.step === 'scaffold face planes' ? { ...b, step: 'scaffold planes' } : b);
+const CG_STEPS = ['scaffold planes', 'profiles', 'strips', 'seeding', 'widening', 'competition', 'joints shortened', 'pieces refitted', 'simplest kinds', 'joining'];
+// a child scaffold plane (reached along a profile from its parent) and its arrow: a teal beside the taken green
+const CG_OUTCOMES = { taken: '#3cb44b', child: '#1fa59a', held: '#f2a900', missed: '#e0453a' };
 const cgRoot = new THREE.Group();
 cgRoot.visible = false;
 scene.add(cgRoot);
@@ -546,26 +539,32 @@ const cgMats = Object.fromEntries(Object.entries(CG_OUTCOMES).map(([k, c]) =>
   [k, new THREE.LineBasicMaterial({ color: new THREE.Color(c), depthTest: false, transparent: true, opacity: k === 'missed' ? 0.35 : 0.8 })]));
 const cgPickMat = new THREE.LineBasicMaterial({ color: pickColor, depthTest: false });
 // an outline's curves in their type's colour, not their outcome's
-const CG_CURVES = { outline: '#9a9a9a', line: '#2f7dff', arc: '#d62bd6', circle: '#ff8c1a' };
+const CG_CURVES = { outline: '#9a9a9a', line: '#2f7dff', arc: '#d62bd6', circle: '#ff8c1a', arrow: CG_OUTCOMES.child };
 const cgCurveMats = Object.fromEntries(Object.entries(CG_CURVES).map(([k, c]) =>
   [k, new THREE.LineBasicMaterial({ color: new THREE.Color(c), depthTest: false, transparent: true, opacity: k === 'outline' ? 0.6 : 1 })]));
 // the curves drawn thick (WebGL draws plain lines one pixel wide): three.js's fat lines, sized in pixels
 const { LineSegments2 } = await import('three/addons/lines/LineSegments2.js');
 const { LineSegmentsGeometry } = await import('three/addons/lines/LineSegmentsGeometry.js');
 const { LineMaterial } = await import('three/addons/lines/LineMaterial.js');
-const CG_WIDTH = { outline: 2, line: 3.5, arc: 3.5, circle: 3.5 };
+const CG_WIDTH = { outline: 2, line: 3.5, arc: 3.5, circle: 3.5, arrow: 2.5 };
 const fat = (color, width) => new LineMaterial({ color: new THREE.Color(color), linewidth: width, depthTest: false, transparent: true });
 const cgFatMats = Object.fromEntries(Object.entries(CG_CURVES).map(([k, c]) => [k, fat(c, CG_WIDTH[k])]));
 const cgFatPick = fat(pickColor, 4.5);
-const cgFatAll = [...Object.values(cgFatMats), cgFatPick];
+// a scaffold loop plane: lime, a paler lime as a child, drawn thick (a face plane: green, teal as a child); it often
+// runs close to a face plane's outline, so it must stand out from it and from the part's own colours
+const CG_LOOP = { taken: '#a8e000', child: '#e2ff4d' };
+const cgLoopFat = Object.fromEntries(Object.entries(CG_LOOP).map(([k, c]) => [k, fat(c, 4.5)]));
+const cgFatAll = [...Object.values(cgFatMats), cgFatPick, ...Object.values(cgLoopFat)];
 function cgResolution() {
   const v = renderer.getSize(new THREE.Vector2());
   for (const m of cgFatAll) m.resolution.set(v.x, v.y);
 }
 cgResolution();
 new ResizeObserver(cgResolution).observe(view);
-const cgMat = (b, picked) => CG_CURVES[b.type] ? (picked ? cgFatPick : cgFatMats[b.type]) : (picked ? cgPickMat : cgMats[b.outcome]);
-const cgDot = (b) => CG_CURVES[b.type] ?? CG_OUTCOMES[b.outcome];
+const cgMat = (b, picked) => picked ? (CG_CURVES[b.type] ? cgFatPick : cgPickMat)
+  : b.loop ? cgLoopFat[b.outcome] ?? cgLoopFat.taken
+  : CG_CURVES[b.type] ? cgFatMats[b.type] : cgMats[b.outcome];
+const cgDot = (b) => b.loop ? CG_LOOP[b.outcome] ?? CG_LOOP.taken : b.outcome === 'child' ? CG_OUTCOMES.child : CG_CURVES[b.type] ?? CG_OUTCOMES[b.outcome];
 const cgV = (p) => new THREE.Vector3(...p);
 // a circle's points round centre c, square to n
 function cgRing(c, n, r, steps = 40) {
@@ -585,7 +584,21 @@ function cgRing(c, n, r, steps = 40) {
 function cgSegments(d) {
   const seg = [];
   const loop = (pts) => { for (let i = 0; i < pts.length; i++) seg.push(pts[i], pts[(i + 1) % pts.length]); };
-  if (d.line) {
+  if (d.arrow) {
+    // the shaft, and a head of four strokes back from the tip, a sixth of it long
+    const [a, b] = d.arrow.map(cgV);
+    seg.push(a, b);
+    const v = b.clone().sub(a), len = v.length();
+    if (len > 0) {
+      v.divideScalar(len);
+      const head = len / 6;
+      const u = Math.abs(v.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+      u.sub(v.clone().multiplyScalar(u.dot(v))).normalize();
+      const w = v.clone().cross(u);
+      const back = b.clone().addScaledVector(v, -head);
+      for (const s of [u, w, u.clone().negate(), w.clone().negate()]) seg.push(b, back.clone().addScaledVector(s, head * 0.4));
+    }
+  } else if (d.line) {
     const pts = d.line.map(cgV);
     for (let i = 0; i + 1 < pts.length; i++) seg.push(pts[i], pts[i + 1]);
     if (d.closed && pts.length > 2) seg.push(pts[pts.length - 1], pts[0]);
@@ -634,6 +647,9 @@ function cgVisible() {
   outBox.innerHTML = Object.keys(CG_OUTCOMES).map((k) => `<label><input type="checkbox" data-outcome="${k}" checked> <span style="color:${CG_OUTCOMES[k]}">●</span> ${k} ${byOutcome[k] ?? 0}</label>`).join(' ');
   if (construction.some((b) => CG_CURVES[b.type])) {
     outBox.insertAdjacentHTML('afterend', `<div class="nav">curves: ${Object.entries(CG_CURVES).map(([k, c]) => `<span><span style="color:${c}">●</span> ${k}</span>`).join(' ')}</div>`);
+  }
+  if (construction.some((b) => b.loop)) {
+    outBox.insertAdjacentHTML('afterend', `<div class="nav">scaffold planes: <span><span style="color:${CG_OUTCOMES.taken}">●</span> face</span> <span><span style="color:${CG_OUTCOMES.child}">●</span> face child</span> <span><span style="color:${CG_LOOP.taken}">●</span> loop</span> <span><span style="color:${CG_LOOP.child}">●</span> loop child</span></div>`);
   }
   for (const c of outBox.querySelectorAll('input')) c.addEventListener('change', () => { c.checked ? cgOutcomes.add(c.dataset.outcome) : cgOutcomes.delete(c.dataset.outcome); cgVisible(); });
   const show = document.getElementById('cgShow');

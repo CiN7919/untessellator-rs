@@ -256,7 +256,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &
         Ok(())
     };
     step(0, &votes)?;
-    let votes = compete(votes, mesh, &axes, &sketched.planes, trace, watch)?;
+    let votes = compete(votes, mesh, &axes, &sketched.face_planes, trace, watch)?;
     step(1, &votes)?;
     let votes = undetermined_pieces(votes, mesh, &axes, watch);
     step(2, &votes)?;
