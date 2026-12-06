@@ -56,6 +56,12 @@ const PATCH_SIZES: [usize; 4] = [24, 12, 6, 1];
 const CURVED_SEED: usize = 6;
 /// A patch spreads across edges bending up to this (degrees); more is a crease between two surfaces.
 const BEND_MAX: f64 = 75.0;
+/// An edge is a size crease when one facet beside it is more than this many times as high across it as the other (the
+/// distance from the edge to the opposite corner), and its neighbourhood more than this many times as wide (see
+/// local_width): a mesher keeps a curved face's facets about as large as their neighbours (within 3x on all but a few
+/// in a thousand of a cylinder's or cone's edges, the gallery's STEP faces), and changes it where one face meets another
+/// (half or more of the smooth edges between a plane or a cylinder and a torus or a sphere jump 10x).
+const SIZE_CREASE: f64 = 10.0;
 /// The kinds fitted, the simplest first.
 const KINDS: [Kind; 5] = [Kind::Plane, Kind::Cylinder, Kind::Sphere, Kind::Cone, Kind::Torus];
 
@@ -965,8 +971,12 @@ fn contest_of(votes: &[Vote], owner: &[usize], evidence: &[f64], rounds: Vec<Vec
     Contest { votes: contenders, rounds, facets }
 }
 
-/// The facets joined to `seed` (through each other) that `s` holds, `seed`'s held ones among them.
+/// The facets joined to `seed` (through each other) that `s` holds, `seed`'s held ones among them; a curved `s` across
+/// no size crease (size_crease).
 fn grow_held(seed: &[usize], mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64, watch: &Watch) -> Vec<usize> {
+    // a curved surface stops at a size crease: a large flat facet beyond a fillet's chords can lie on a sphere through
+    // their corners
+    let curved = s.kind().curved();
     let mut seen: HashSet<usize> = HashSet::new();
     let mut stack: Vec<usize> = watch.watched(seed).copied().filter(|&t| holds_facet(t, mesh, s, tol, cos_tol) && seen.insert(t)).collect();
     let mut out = Vec::new();
@@ -978,7 +988,7 @@ fn grow_held(seed: &[usize], mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64, w
         out.push(t);
         for e in &mesh.adjacency[t] {
             let u = e.neighbor;
-            if !seen.contains(&u) && !mesh.degenerate[u] && holds_facet(u, mesh, s, tol, cos_tol) {
+            if !seen.contains(&u) && !mesh.degenerate[u] && holds_facet(u, mesh, s, tol, cos_tol) && !(curved && size_crease(t, u, mesh)) {
                 seen.insert(u);
                 stack.push(u);
             }
@@ -988,7 +998,51 @@ fn grow_held(seed: &[usize], mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64, w
     out
 }
 
-/// Up to the largest patch size of facets round `t`, nearest first, across edges bending up to BEND_MAX, none `held`.
+/// A facet's width: twice its area over its longest edge (its size across the curvature on a curved face, whatever its
+/// length along a cylinder's or a cone's straight lines).
+fn width(t: usize, mesh: &Mesh) -> f64 {
+    let c = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
+    let longest = (0..3).map(|k| norm(sub(c[k], c[(k + 1) % 3]))).fold(0.0, f64::max);
+    if longest > 0.0 { 2.0 * mesh.areas.get(t).copied().unwrap_or(0.0) / longest } else { 0.0 }
+}
+
+/// The width of the mesh round facet `t`: the median of its own width and its neighbours' (the mean of the middle two of
+/// four). A needle alone between wide facets of its surface (a strip split into a triangle and a sliver) takes their
+/// size; a band of thin chords (a fillet's) stays thin.
+fn local_width(t: usize, mesh: &Mesh) -> f64 {
+    let mut w: Vec<f64> = std::iter::once(t).chain(mesh.adjacency[t].iter().map(|e| e.neighbor)).map(|u| width(u, mesh)).collect();
+    w.sort_by(|a, b| a.total_cmp(b));
+    let n = w.len();
+    match n {
+        0 => 0.0,
+        _ if n % 2 == 1 => w[n / 2],
+        _ => 0.5 * (w[n / 2 - 1] + w[n / 2]),
+    }
+}
+
+/// Whether the edge between facets `t` and `u` (neighbours) is a size crease: one of them more than SIZE_CREASE times as
+/// high across it as the other, and the mesh round it (local_width) more than SIZE_CREASE times as wide.
+fn size_crease(t: usize, u: usize, mesh: &Mesh) -> bool {
+    let (Some(&at), Some(&au)) = (mesh.areas.get(t), mesh.areas.get(u)) else { return false };
+    let ct = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
+    let cu = [mesh.corner(u, 0), mesh.corner(u, 1), mesh.corner(u, 2)];
+    // the shared edge: the two corners of t nearest u's (the third is its opposite corner)
+    let off = |p: V3| cu.iter().map(|&q| norm(sub(p, q))).fold(f64::INFINITY, f64::min);
+    let far = (0..3).max_by(|&a, &b| off(ct[a]).total_cmp(&off(ct[b]))).unwrap_or(0);
+    let len = norm(sub(ct[(far + 1) % 3], ct[(far + 2) % 3]));
+    if !(len > 0.0) {
+        return false;
+    }
+    let (ht, hu) = (2.0 * at / len, 2.0 * au / len);
+    if ht.max(hu) <= SIZE_CREASE * ht.min(hu) {
+        return false;
+    }
+    let (wt, wu) = (local_width(t, mesh), local_width(u, mesh));
+    wt.min(wu) > 0.0 && wt.max(wu) > SIZE_CREASE * wt.min(wu)
+}
+
+/// Up to the largest patch size of facets round `t`, nearest first, across edges bending up to BEND_MAX and no size
+/// crease (a face's large facets and the thin chords of the fillet beside it are no one seed), none `held`.
 fn nearest(t: usize, mesh: &Mesh, held: &[bool]) -> Vec<usize> {
     // the patch is its own seen set: a few dozen facets at most
     let mut patch = vec![t];
@@ -998,7 +1052,7 @@ fn nearest(t: usize, mesh: &Mesh, held: &[bool]) -> Vec<usize> {
         i += 1;
         for e in &mesh.adjacency[f] {
             let u = e.neighbor;
-            if e.angle <= BEND_MAX && !mesh.degenerate[u] && !held[u] && !patch.contains(&u) {
+            if e.angle <= BEND_MAX && !mesh.degenerate[u] && !held[u] && !patch.contains(&u) && !size_crease(f, u, mesh) {
                 patch.push(u);
             }
         }
