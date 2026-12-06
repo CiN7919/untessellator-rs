@@ -728,7 +728,7 @@ const VIEWER: &str = r##"<!doctype html>
 </head>
 <body>
 <div class="app">
-  <div id="view"><div class="hint">Drag: orbit about the point under the cursor · Right-drag: pan · Wheel: zoom · Click a face: select its group</div></div>
+  <div id="view"><div class="hint">Drag: orbit about the point under the cursor · Right-drag: pan · Wheel: zoom to the point under the cursor, twice as big a notch · Click a face: select its group</div></div>
   <aside>
     <header>
       <h1>__TITLE__</h1>
@@ -1106,6 +1106,8 @@ function zoomTo(b) {
   const dist = (b ? 1.6 : 1.2) * r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2));
   controls.target.copy(c);
   camera.position.copy(c).addScaledVector(dir, dist);
+  // the near plane back where the view starts (the wheel draws it in close up)
+  camera.near = size / 1000; camera.updateProjectionMatrix();
   controls.update();
 }
 addEventListener('keydown', (e) => {
@@ -1561,6 +1563,44 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   for (const p of [camera.position, controls.target]) p.sub(orbit.pivot).applyQuaternion(q).add(orbit.pivot);
   camera.lookAt(controls.target);
 });
+// Zoom about the point of the part under the cursor (over empty space, the point the cursor is on in the target's
+// distance): camera and target move toward it together, a wheel notch to half their distance (what is there looks
+// twice as big) or back out to twice it, so the point stays under the cursor. OrbitControls' own zoom, about its
+// target, is off. It never goes through a body: in, it stops ZOOM_CLOSEST x the part's size short of the point, the
+// near plane drawn in with it (ZOOM_NEAR of the distance) so the surface is not cut open; out, it backs off no
+// further than the first body behind the camera.
+controls.enableZoom = false;
+const ZOOM_NOTCH = 100, ZOOM_CLOSEST = 1e-6, ZOOM_NEAR = 0.05;
+const behind = new THREE.Raycaster();
+renderer.domElement.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  // a notch: 100 pixels, or 3 lines; a trackpad's smaller steps zoom as much less
+  const delta = e.deltaY * (e.deltaMode === 1 ? ZOOM_NOTCH / 3 : e.deltaMode === 2 ? ZOOM_NOTCH * 10 : 1);
+  if (!delta) return;
+  const f = Math.min(2, Math.max(0.5, Math.pow(2, delta / ZOOM_NOTCH)));
+  let at = pickPoint(e);
+  if (!at) {
+    const d = camera.position.distanceTo(controls.target);
+    at = ray.ray.origin.clone().addScaledVector(ray.ray.direction, d);
+  }
+  const dist = camera.position.distanceTo(at);
+  let to = dist * f;
+  if (f < 1) to = Math.max(to, size * ZOOM_CLOSEST);
+  else {
+    // the first body behind the camera, on the line from the point through it
+    behind.set(camera.position, camera.position.clone().sub(at).normalize());
+    behind.near = 0; behind.far = to - dist;
+    const hit = behind.intersectObject(root, true).find((h) => h.object.isMesh && !h.object.material.transparent);
+    if (hit) to = dist + hit.distance * 0.9;
+  }
+  if (!(dist > 0) || Math.abs(to - dist) <= 1e-12 * size) return;
+  const g = to / dist;
+  for (const p of [camera.position, controls.target]) p.sub(at).multiplyScalar(g).add(at);
+  camera.near = Math.min(size / 1000, Math.max(size * 1e-8, to * ZOOM_NEAR));
+  camera.updateProjectionMatrix();
+  camera.lookAt(controls.target);
+  controls.update();
+}, { passive: false });
 const endOrbit = () => { orbit = null; pivotMark.visible = false; };
 renderer.domElement.addEventListener('pointerup', endOrbit);
 renderer.domElement.addEventListener('pointercancel', endOrbit);
