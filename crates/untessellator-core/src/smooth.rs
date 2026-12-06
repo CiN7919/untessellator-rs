@@ -259,7 +259,8 @@ impl Topo {
 }
 
 /// Smooths the groups' outlines: a boundary facet moves to the neighbouring group across one of its edges when that
-/// group's surface holds it (every vertex within the exact bar, or that group's own deviation; facing along it), the
+/// group's surface holds it (every vertex within the exact bar, or that group's own deviation; from a curved group to
+/// a plane, within EXACT_SHARE of the exact bar; facing along it), the
 /// outline gets smoother or shorter there and neither rougher nor longer (the score at its corners, the length of its
 /// boundary edges), and the group it leaves stays connected and not empty. Repeats until no
 /// move helps. The groups' deviations are refitted on their own surfaces; returns how many facets moved.
@@ -302,7 +303,10 @@ pub fn smooth_outlines(mesh: &Mesh, groups: &mut [super::paint::Group], owner: &
             for &b in &cands[..count] {
                 let g = &groups[b];
                 let Some(fit) = g.fit else { continue };
-                let near = exact.max(g.max_deviation);
+                // from a curved group to a plane, only on the plane to the mesher's precision: a seam facet a curved
+                // surface holds and a plane holds only within its tolerance stays on the curved surface
+                let to_plane = groups[a as usize].kind.is_some_and(|k| k.curved()) && g.kind == Some(super::surface::Kind::Plane);
+                let near = if to_plane { super::vote::EXACT_SHARE * exact } else { exact.max(g.max_deviation) };
                 if !holds(&[t], mesh, &fit.surface, near, watch) {
                     continue;
                 }

@@ -58,7 +58,7 @@ pub fn apply(hints: &BTreeMap<String, Hint>, name: &str, mesh: &mut Mesh) {
 }
 
 /// The tolerance (x the diagonal) each part was painted with, from a baseline's `tol_rel` column. None for a part not
-/// in it.
+/// in it, or with an empty row.
 pub fn recorded_tolerances(path: &Path) -> BTreeMap<String, f64> {
     let Ok(text) = std::fs::read_to_string(path) else { return BTreeMap::new() };
     let mut lines = text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
@@ -66,7 +66,8 @@ pub fn recorded_tolerances(path: &Path) -> BTreeMap<String, f64> {
     lines
         .filter_map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
-            Some((f.first()?.to_string(), f.get(col)?.parse::<f64>().ok()?))
+            // an empty row (a part stopped by a limit) has none: 0
+            Some((f.first()?.to_string(), f.get(col)?.parse::<f64>().ok().filter(|&r| r > 0.0 && r.is_finite())?))
         })
         .collect()
 }

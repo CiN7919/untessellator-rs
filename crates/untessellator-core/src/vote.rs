@@ -144,7 +144,9 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &
     // the sketch (sketch.rs): its scaffold face planes are votes of their own, the rest is voted without them
     let sketched = super::sketch::sketch(mesh, watch, trace)?;
     watch.hold(Holder::Sketch, sketched.bytes(watch))?;
-    let super::sketch::Sketch { axes, profiles, fillets, face_planes: planes } = sketched;
+    let super::sketch::Sketch { axes, profiles, fillets, face_planes: planes, loop_planes } = sketched;
+    // the first fill's walls: every scaffold plane, as if it went on without end
+    let walls: Vec<Surface> = watch.watched(&planes).map(|f| f.surface).chain(watch.watched(&loop_planes).map(|l| l.surface)).collect();
     let tol = mesh.exact();
     let mut on_plane = vec![false; mesh.count];
     for f in watch.watched(&planes) {
@@ -187,9 +189,18 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &
     let axes = watch.map(&axes, |a| super::sketch::Axis { facets: on_part(&a.facets), ..a.clone() });
     let profiles = watch.map(&profiles, |p| super::sketch::Profile { tris: on_part(&p.tris), ..p.clone() });
     let fillets = watch.map(&fillets, |f| super::sketch::Face { surface: f.surface, tris: on_part(&f.tris) });
-    let on_it = super::sketch::Sketch { axes, profiles, fillets, face_planes: Vec::new() };
+    let on_it = super::sketch::Sketch { axes, profiles, fillets, face_planes: Vec::new(), loop_planes: Vec::new() };
+    // and the loop planes' edges, by its numbers (an edge beside a face plane is the part's border already)
+    let outline: Vec<(usize, usize)> = watch
+        .watched(&loop_planes)
+        .flat_map(|l| l.edges.iter())
+        .filter_map(|&(a, b)| Some((*local.get(a).filter(|&&i| i != usize::MAX)?, *local.get(b).filter(|&&i| i != usize::MAX)?)))
+        .collect();
+    drop(loop_planes);
+    let bar = barriers(&part, &walls, &outline, tol, watch);
+    drop((walls, outline));
     let aside = trace.aside();
-    let (voted, work) = voted_on(&part, on_it, watch, work_per_facet, &aside)?;
+    let (voted, work) = voted_on(&part, on_it, &bar, watch, work_per_facet, &aside)?;
     watch.hold(Holder::Mesh, mesh.bytes() + part.bytes())?;
     // its facets by their numbers in the whole mesh (`rest` is sorted, so each vote's stay sorted)
     let whole = |i: usize| rest.get(i).copied().unwrap_or(usize::MAX);
@@ -234,9 +245,16 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &
 
 /// The votes on `mesh` (see [`surfaces_within`]), `sketched` its sketch, with nothing set aside: each facet seeds a patch, the votes grown,
 /// widened and competing, and the passes after the competition. Returns the votes and the work done, per facet.
-fn voted_on(mesh: &Mesh, sketched: super::sketch::Sketch, watch: &Watch, work_per_facet: f64, trace: &Trace) -> Result<(Vec<Vote>, f64), Error> {
+fn voted_on(
+    mesh: &Mesh,
+    sketched: super::sketch::Sketch,
+    bar: &Barriers,
+    watch: &Watch,
+    work_per_facet: f64,
+    trace: &Trace,
+) -> Result<(Vec<Vote>, f64), Error> {
     watch.hold(Holder::Mesh, mesh.bytes())?;
-    watch.hold(Holder::Sketch, sketched.bytes(watch))?;
+    watch.hold(Holder::Sketch, sketched.bytes(watch) + bar.bytes())?;
     let axes = sketched.axes;
     let budget = work_per_facet * mesh.count as f64;
     let mut work = 0usize;
@@ -265,7 +283,7 @@ fn voted_on(mesh: &Mesh, sketched: super::sketch::Sketch, watch: &Watch, work_pe
     // any other, on the strip's facets and those beside them it holds
     for f in watch.watched(&sketched.fillets) {
         // and the facets beside it the cylinder holds too (a fan where two fillets meet)
-        let grown = grow_held(&f.tris, mesh, &f.surface, tol, cos_tol, watch);
+        let grown = grow_held(&f.tris, mesh, &f.surface, tol, cos_tol, bar, watch);
         work += grown.len();
         let support: Vec<usize> = watch.watched(grown).filter(|&t| !held[t]).collect();
         if support.is_empty() {
@@ -294,14 +312,14 @@ fn voted_on(mesh: &Mesh, sketched: super::sketch::Sketch, watch: &Watch, work_pe
         let Some(axis) = axes.get(p.axis) else { continue };
         // at the profile's own tolerance (wider than the mesh's for an arc read through vertices a little off it)
         let ptol = p.tol.max(tol);
-        let support = grow_held(&p.tris, mesh, &p.surface, ptol, cos_tol, watch);
+        let support = grow_held(&p.tris, mesh, &p.surface, ptol, cos_tol, bar, watch);
         work += support.len();
         let refit = about(p.surface.kind(), &support, mesh, axis, watch).filter(|s| holds_all(s, &support, mesh, ptol, cos_tol, watch));
         let what = |s: &Surface, n: usize| format!("{} read from axis {}'s profile, on the {n} facets it holds", s.kind().name(), p.axis);
         trace.record(|| built(Step::Seeding, p.surface, &support, what(&p.surface, support.len()), outcome(refit.is_none(), true)));
         let (surface, support) = match refit {
             Some(s) => {
-                let grown = grow_held(&support, mesh, &s, ptol, cos_tol, watch);
+                let grown = grow_held(&support, mesh, &s, ptol, cos_tol, bar, watch);
                 trace.record(|| built(Step::Seeding, s, &grown, format!("{}, fitted again about the axis", what(&s, grown.len())), Outcome::Taken));
                 (s, grown)
             }
@@ -310,7 +328,7 @@ fn voted_on(mesh: &Mesh, sketched: super::sketch::Sketch, watch: &Watch, work_pe
         if support.is_empty() {
             continue;
         }
-        let (surface, support, own) = widen(surface, support, mesh, tol, ptol, cos_tol, trace, watch);
+        let (surface, support, own) = widen(surface, support, mesh, tol, ptol, cos_tol, bar, trace, watch);
         take(&mut votes, &mut held, surface, support, own, false)?;
     }
     watch.check()?;
@@ -321,20 +339,43 @@ fn voted_on(mesh: &Mesh, sketched: super::sketch::Sketch, watch: &Watch, work_pe
         if held[t] {
             continue;
         }
-        let patch = nearest(t, mesh, &held);
+        let patch = nearest(t, mesh, &held, bar);
         let spent = work as f64 >= budget;
         let found = PATCH_SIZES.iter().filter(|&&n| n <= patch.len() && (!spent || n == 1)).find_map(|&n| {
             let mut seed = patch[..n].to_vec();
             seed.sort_unstable();
-            best_fit(&seed, mesh, &axes, tol, cos_tol, &mut work, trace, watch)
+            best_fit(&seed, mesh, &axes, tol, cos_tol, bar, &mut work, trace, watch)
         });
         held[t] = true;
         if let Some((surface, support)) = found {
-            let (surface, support, own) = widen(surface, support, mesh, tol, tol, cos_tol, trace, watch);
+            let (surface, support, own) = widen(surface, support, mesh, tol, tol, cos_tol, bar, trace, watch);
             take(&mut votes, &mut held, surface, support, own, false)?;
         }
     }
     watch.check()?;
+    // the second fill: each vote not kept as read goes OVERFILL_RINGS rings of facets past the walls it stopped at,
+    // over the facets its surface holds; the competition decides who keeps them
+    if !bar.is_empty() {
+        for v in watch.watched(votes.iter_mut()).filter(|v| !v.kept) {
+            let more = overfill(&v.support, mesh, &v.surface, v.tol, cos_tol, watch);
+            if more.len() == v.support.len() {
+                continue;
+            }
+            trace.record(|| {
+                let what = format!(
+                    "{} of {} facets, filled over the walls: {} facets more",
+                    v.surface.kind().name(),
+                    v.support.len(),
+                    more.len() - v.support.len()
+                );
+                built(Step::Overfill, v.surface, &more, what, Outcome::Taken)
+            });
+            v.evidence = evidence_given(&more, mesh, &v.surface, tol, &axes, watch);
+            v.support = more;
+        }
+        watch.check()?;
+        watch.hold(Holder::Votes, watch.watched(&votes).map(vote_bytes).sum())?;
+    }
     watch.progress(Stage::Painting, order.len(), order.len());
     // the steps after the seeding, each one of FITTING_STEPS, the votes and the mesh in the ledger after each, and the
     // passes' tables over the facets (a few per facet) while they run
@@ -1063,9 +1104,139 @@ fn contest_of(votes: &[Vote], owner: &[usize], evidence: &[f64], rounds: Vec<Vec
     Contest { votes: contenders, rounds, facets }
 }
 
+/// The first fill's walls (see [`surfaces_within`]): each facet's edges, in its adjacency's order, closed or not. An
+/// edge is closed where a scaffold plane, taken as going on without end, passes between its two facets (each
+/// centroid more than the tolerance off it, on either side), along a scaffold loop plane's loop, and where the mesh
+/// bends more than WALL_BEND.
+pub(crate) struct Barriers {
+    /// Where each facet's edges start in `closed`.
+    start: Vec<usize>,
+    closed: Vec<bool>,
+}
+
+impl Barriers {
+    /// No walls: every edge open.
+    pub(crate) fn none() -> Barriers {
+        Barriers { start: Vec::new(), closed: Vec::new() }
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.closed.contains(&true)
+    }
+
+    /// Whether facet `t`'s `k`th edge (in its adjacency) is a wall.
+    fn blocks(&self, t: usize, k: usize) -> bool {
+        self.start.get(t).and_then(|&s| self.closed.get(s + k)).copied().unwrap_or(false)
+    }
+
+    fn bytes(&self) -> usize {
+        self.start.len() * std::mem::size_of::<usize>() + self.closed.len()
+    }
+}
+
+/// The walls of `mesh` (see [`Barriers`]): `planes` as going on without end, the edges between the facet pairs of
+/// `outline`, and every edge bending more than WALL_BEND.
+fn barriers(mesh: &Mesh, planes: &[Surface], outline: &[(usize, usize)], tol: f64, watch: &Watch) -> Barriers {
+    let mut start = Vec::with_capacity(mesh.count + 1);
+    let mut n = 0usize;
+    for span in watch.spans(mesh.count) {
+        for t in span {
+            start.push(n);
+            n += mesh.adjacency[t].len();
+        }
+    }
+    if watch.stopped() || start.len() != mesh.count {
+        return Barriers::none();
+    }
+    // and every edge bending more than WALL_BEND
+    let mut closed = vec![false; n];
+    for span in watch.spans(mesh.count) {
+        for t in span {
+            for (k, e) in mesh.adjacency[t].iter().enumerate() {
+                if e.angle > WALL_BEND {
+                    closed[start[t] + k] = true;
+                }
+            }
+        }
+    }
+    // each facet's side of the plane: -1, 0 (within the tolerance), +1
+    let mut side = vec![0i8; mesh.count];
+    for s in watch.watched(planes) {
+        for span in watch.spans(mesh.count) {
+            for t in span {
+                let d = s.distance(mesh.centroids[t]);
+                side[t] = if d > tol {
+                    1
+                } else if d < -tol {
+                    -1
+                } else {
+                    0
+                };
+            }
+        }
+        for span in watch.spans(mesh.count) {
+            for t in span {
+                for (k, e) in mesh.adjacency[t].iter().enumerate() {
+                    if side[t] * side.get(e.neighbor).copied().unwrap_or(0) < 0 {
+                        closed[start[t] + k] = true;
+                    }
+                }
+            }
+        }
+    }
+    for &(a, b) in watch.watched(outline) {
+        for (t, u) in [(a, b), (b, a)] {
+            let Some(edges) = mesh.adjacency.get(t) else { continue };
+            for (k, e) in edges.iter().enumerate() {
+                if e.neighbor == u {
+                    closed[start[t] + k] = true;
+                }
+            }
+        }
+    }
+    if watch.stopped() {
+        return Barriers::none();
+    }
+    Barriers { start, closed }
+}
+
+/// `support` and up to OVERFILL_RINGS rings of facets round it, each joined to it across any edge (walls or not) and
+/// held by `s` at `tol`; a curved `s` across no size crease. Sorted.
+fn overfill(support: &[usize], mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64, watch: &Watch) -> Vec<usize> {
+    let curved = s.kind().curved();
+    let mut seen: HashSet<usize> = watch.watched(support).copied().collect();
+    let mut ring: Vec<usize> = support.to_vec();
+    let mut out: Vec<usize> = support.to_vec();
+    for _ in 0..OVERFILL_RINGS {
+        let mut next = Vec::new();
+        for &t in watch.watched(&ring) {
+            for e in &mesh.adjacency[t] {
+                let u = e.neighbor;
+                if !seen.contains(&u) && !mesh.degenerate[u] && holds_facet(u, mesh, s, tol, cos_tol) && !(curved && size_crease(t, u, mesh)) {
+                    seen.insert(u);
+                    next.push(u);
+                }
+            }
+        }
+        if next.is_empty() || watch.stopped() {
+            break;
+        }
+        out.extend_from_slice(&next);
+        ring = next;
+    }
+    out.sort_unstable();
+    out
+}
+
+/// An edge bending more than this (degrees) is a wall of the first fill: a sharp edge between two faces.
+const WALL_BEND: f64 = 30.0;
+
+/// The rings of facets the second fill goes past the first's walls (see [`overfill`]).
+const OVERFILL_RINGS: usize = 2;
+
 /// The facets joined to `seed` (through each other) that `s` holds, `seed`'s held ones among them; a curved `s` across
 /// no size crease (size_crease).
-fn grow_held(seed: &[usize], mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64, watch: &Watch) -> Vec<usize> {
+fn grow_held(seed: &[usize], mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64, bar: &Barriers, watch: &Watch) -> Vec<usize> {
     // a curved surface stops at a size crease: a large flat facet beyond a fillet's chords can lie on a sphere through
     // their corners
     let curved = s.kind().curved();
@@ -1078,9 +1249,14 @@ fn grow_held(seed: &[usize], mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64, w
             break;
         }
         out.push(t);
-        for e in &mesh.adjacency[t] {
+        for (k, e) in mesh.adjacency[t].iter().enumerate() {
             let u = e.neighbor;
-            if !seen.contains(&u) && !mesh.degenerate[u] && holds_facet(u, mesh, s, tol, cos_tol) && !(curved && size_crease(t, u, mesh)) {
+            if !seen.contains(&u)
+                && !bar.blocks(t, k)
+                && !mesh.degenerate[u]
+                && holds_facet(u, mesh, s, tol, cos_tol)
+                && !(curved && size_crease(t, u, mesh))
+            {
                 seen.insert(u);
                 stack.push(u);
             }
@@ -1135,16 +1311,16 @@ fn size_crease(t: usize, u: usize, mesh: &Mesh) -> bool {
 
 /// Up to the largest patch size of facets round `t`, nearest first, across edges bending up to BEND_MAX and no size
 /// crease (a face's large facets and the thin chords of the fillet beside it are no one seed), none `held`.
-fn nearest(t: usize, mesh: &Mesh, held: &[bool]) -> Vec<usize> {
+fn nearest(t: usize, mesh: &Mesh, held: &[bool], bar: &Barriers) -> Vec<usize> {
     // the patch is its own seen set: a few dozen facets at most
     let mut patch = vec![t];
     let mut i = 0;
     while i < patch.len() && patch.len() < PATCH_SIZES[0] {
         let f = patch[i];
         i += 1;
-        for e in &mesh.adjacency[f] {
+        for (k, e) in mesh.adjacency[f].iter().enumerate() {
             let u = e.neighbor;
-            if e.angle <= BEND_MAX && !mesh.degenerate[u] && !held[u] && !patch.contains(&u) && !size_crease(f, u, mesh) {
+            if e.angle <= BEND_MAX && !bar.blocks(f, k) && !mesh.degenerate[u] && !held[u] && !patch.contains(&u) && !size_crease(f, u, mesh) {
                 patch.push(u);
             }
         }
@@ -1163,6 +1339,7 @@ fn best_fit(
     axes: &[Axis],
     tol: f64,
     cos_tol: f64,
+    bar: &Barriers,
     work: &mut usize,
     trace: &Trace,
     watch: &Watch,
@@ -1204,7 +1381,7 @@ fn best_fit(
                 continue;
             }
             plane_held |= kind == Kind::Plane;
-            let support = grow_held(seed, mesh, &s, tol, cos_tol, watch);
+            let support = grow_held(seed, mesh, &s, tol, cos_tol, bar, watch);
             *work += support.len();
             let refit = match axis {
                 None => fit_region_as(kind, &support, mesh, watch).map(|f| f.surface),
@@ -1219,7 +1396,7 @@ fn best_fit(
                     };
                     note(&s2, &support, &what, ok);
                     if ok {
-                        let grown = grow_held(&support, mesh, &s2, tol, cos_tol, watch);
+                        let grown = grow_held(&support, mesh, &s2, tol, cos_tol, bar, watch);
                         (s2, grown)
                     } else {
                         (s, support)
@@ -1252,7 +1429,7 @@ fn best_fit(
                 Some(a) => format!("{}, simpler, fitted about axis {a} on the {} facets the {} grew over", k.name(), support.len(), kind.name()),
             };
             note(&f, &support, &what, ok);
-            ok.then(|| (f, grow_held(&support, mesh, &f, tol, cos_tol, watch)))
+            ok.then(|| (f, grow_held(&support, mesh, &f, tol, cos_tol, bar, watch)))
         })
     });
     let found = simpler.unwrap_or((s, support));
@@ -1296,6 +1473,7 @@ fn widen(
     tol: f64,
     start: f64,
     cos_tol: f64,
+    bar: &Barriers,
     trace: &Trace,
     watch: &Watch,
 ) -> (Surface, Vec<usize>, f64) {
@@ -1305,8 +1483,11 @@ fn widen(
         let inside: HashSet<usize> = watch.watched(&support).copied().collect();
         let mut far = 0.0f64;
         for &f in watch.watched(&support) {
-            for e in &mesh.adjacency[f] {
+            for (k, e) in mesh.adjacency[f].iter().enumerate() {
                 let u = e.neighbor;
+                if bar.blocks(f, k) {
+                    continue;
+                }
                 // going on along the surface: facing along it within GOES_ON (on a curved surface the facets' own
                 // bend is its curvature)
                 if inside.contains(&u) || mesh.degenerate[u] || dot(mesh.normals[u], s.normal(mesh.centroids[u])).abs() < goes_on {
@@ -1322,7 +1503,7 @@ fn widen(
             break;
         }
         own = (WIDEN_MARGIN * far).min(SHORT_REACH * tol);
-        support = grow_held(&support, mesh, &s, own, cos_tol, watch);
+        support = grow_held(&support, mesh, &s, own, cos_tol, bar, watch);
         if let Some(s2) = fit_region_as(s.kind(), &support, mesh, watch).map(|f| f.surface) {
             let ok = holds_all(&s2, &support, mesh, own, cos_tol, watch);
             trace.record(|| {
@@ -1331,7 +1512,7 @@ fn widen(
             });
             if ok {
                 s = s2;
-                support = grow_held(&support, mesh, &s, own, cos_tol, watch);
+                support = grow_held(&support, mesh, &s, own, cos_tol, bar, watch);
             }
         }
     }

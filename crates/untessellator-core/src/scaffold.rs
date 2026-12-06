@@ -189,6 +189,8 @@ pub enum Step {
     Seeding,
     /// A vote fitted again at its own, wider tolerance (vote.rs, widen).
     Widening,
+    /// A vote filled a few rings past the walls its first fill stopped at (vote.rs, overfill).
+    Overfill,
     /// A vote in the competition for the facets, over the facets it kept (vote.rs, compete).
     Competition,
     /// A plane strip and the torus or sphere beside it, fitted as one (vote.rs, shorten_joints).
@@ -203,7 +205,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 12] = [
+    pub const ALL: [Step; 13] = [
         Step::ScaffoldFacePlanes,
         Step::ScaffoldLoopPlanes,
         Step::Axes,
@@ -211,6 +213,7 @@ impl Step {
         Step::Strips,
         Step::Seeding,
         Step::Widening,
+        Step::Overfill,
         Step::Competition,
         Step::JointsShortened,
         Step::PiecesRefitted,
@@ -227,6 +230,7 @@ impl Step {
             Step::Strips => "strips",
             Step::Seeding => "seeding",
             Step::Widening => "widening",
+            Step::Overfill => "overfill",
             Step::Competition => "competition",
             Step::JointsShortened => "joints shortened",
             Step::PiecesRefitted => "pieces refitted",

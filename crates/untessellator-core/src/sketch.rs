@@ -24,8 +24,11 @@ const BIG_PLANE_POINTS: usize = 20;
 /// A plane through at least this many points, and BIG_PLANE_POINTS at most, is a face only grown from a facet across
 /// a line of a face's outline meeting it at more than SHARP_ANGLE (a chamfer, a step's riser, a small flat): beside a
 /// face, not among the chords of a curved one; and only with a circle or an arc of SMALL_PLANE_TURN or more in its own
-/// outline. Fewer (a lone facet) is no face.
+/// outline, or two facets or more flat within TINY_PLANE. Fewer (a lone facet) is no face.
 const SMALL_PLANE_POINTS: usize = 4;
+/// A small plane of two facets or more is a face whatever its outline when every corner lies on it within this many
+/// times the diagonal: flat to the mesher's precision.
+const TINY_PLANE: f64 = 1e-7;
 /// Degrees.
 const SHARP_ANGLE: f64 = 30.0;
 /// The least a small plane's arc turns to count (degrees): a shorter one is as often a chance bend of a chord's edges.
@@ -124,8 +127,9 @@ struct Curve {
 /// in `trace`. Returns the axes, their profiles, the fillet strips and the scaffold face planes.
 ///
 /// The big scaffold face planes first (BIG_PLANE_POINTS), the most points first: each one's outline followed piece by piece, the
-/// facets across a curved piece (an arc's or a circle's edges: a fillet's or a bore's flat facets) put out of the
-/// planes, a big plane holding one of them no face; the facets across a line meeting it at more than SHARP_ANGLE
+/// facets across a curved piece (an arc's or a circle's edges: a fillet's or a bore's flat facets) marked as no plane's
+/// own unless a later plane takes them (no plane is closed to them: a facet is in one plane at most, nothing more);
+/// the facets across a line meeting it at more than SHARP_ANGLE
 /// marked. Then from each marked facet in turn, a small scaffold face plane (SMALL_PLANE_POINTS to BIG_PLANE_POINTS points), its
 /// outline followed the same way.
 ///
@@ -184,6 +188,7 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
             });
             for &u in watch.watched(region) {
                 closed[u] = true;
+                off[u] = false;
                 if let Some(o) = owner.get_mut(u) {
                     *o = Some(id);
                 }
@@ -201,10 +206,10 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
                 _ => outlines(mesh, region, id, normal, tol, watch),
             };
             lines.extend(straight);
+            // across a curved piece: marked (no plane's own facet), never closed to the planes after
             for u in watch.watched(on_curves) {
                 if !closed[u] {
                     off[u] = true;
-                    closed[u] = true;
                 }
             }
             for u in watch.watched(on_lines) {
@@ -219,18 +224,6 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
     let mut turning = Turning::new(mesh);
     let in_plane_now = |closed: &[bool], off: &[bool]| -> Vec<bool> { watch.watched(closed.iter().zip(off)).map(|(&c, &o)| c && !o).collect() };
     for (plane, region, _) in watch.watched(&big) {
-        if watch.watched(region).any(|&u| off[u]) {
-            trace.record(|| {
-                drawn(
-                    Step::ScaffoldFacePlanes,
-                    Figure::Surface(*plane),
-                    region,
-                    format!("a plane of {} facets, removed: across a curved outline", region.len()),
-                    Outcome::Missed,
-                )
-            });
-            continue;
-        }
         // a band of a curved face is no face, and its outline is not drawn: its circles and arcs still go to the
         // axes, as the curved face's own edges
         if band(plane, region, mesh, tol, cos_tol, watch) {
@@ -266,7 +259,10 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
         // a small face's outline has an arc or a circle (a boss's flat, a slot's floor): one of lines only is as
         // often the first chord of a curved face leaving a face sharply
         let read = outlines(mesh, &region, 0, facing(&plane, &region, mesh), tol, watch);
-        if read.0.iter().any(|c| c.sweep >= SMALL_PLANE_TURN.to_radians()) {
+        // or two facets or more all on it within TINY_PLANE: flat to the mesher's precision, whatever its outline
+        let tiny = TINY_PLANE * mesh.diagonal;
+        let flat = region.len() >= 2 && watch.watched(&region).all(|&u| (0..3).all(|k| plane.distance(mesh.corner(u, k)).abs() <= tiny));
+        if flat || read.0.iter().any(|c| c.sweep >= SMALL_PLANE_TURN.to_radians()) {
             let found = take(plane, &region, &mut closed, &mut off, &mut marked, Some(read));
             let in_plane = in_plane_now(&closed, &off);
             let mut stale = false;
@@ -283,7 +279,7 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
     turning.flush(mesh, &in_plane, tol, cos_tol, trace, watch);
     // the scaffold loop planes: loops of the mesh's edges off the scaffold face planes and off the profiles' surfaces, each one's axes and
     // their profiles read before the next loop is looked for
-    let loop_levels = loop_planes(mesh, &in_plane, strict, tol, cos_tol, &mut turning, trace, watch);
+    let (loop_levels, loop_planes) = loop_planes(mesh, &in_plane, strict, tol, cos_tol, &mut turning, trace, watch);
     watch.check()?;
     let (axes, found, chains) = turning.finish(trace, watch);
     watch.check()?;
@@ -298,7 +294,7 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
         trees(mesh, levels, counts, chains, &lines, &in_plane, (tol, cos_tol), trace, watch);
     }
     watch.check()?;
-    Ok(Sketch { axes, profiles: found, fillets, face_planes })
+    Ok(Sketch { axes, profiles: found, fillets, face_planes, loop_planes })
 }
 
 /// A closed loop of the mesh's edges is a scaffold loop plane's when it runs through at least this many edges on one plane:
@@ -340,9 +336,10 @@ fn loop_planes(
     turning: &mut Turning,
     trace: &Trace,
     watch: &Watch,
-) -> Vec<Level> {
-    // the scaffold loop planes found, when recording (trees)
+) -> (Vec<Level>, Vec<LoopPlane>) {
+    // the scaffold loop planes found, when recording (trees), and every one found: its plane and its edges' facets
     let mut levels = Vec::new();
+    let mut found = Vec::new();
     let quant = weld_quant(mesh);
     // the welded vertices, the edges between them (each with its facets), and each vertex's edges
     let mut id_of: HashMap<[i64; 3], usize> = HashMap::new();
@@ -388,7 +385,7 @@ fn loop_planes(
     }
     // stopped: the tables may be short
     if watch.stopped() {
-        return levels;
+        return (levels, found);
     }
     let other = |e: usize, v: usize| if ends[e].0 == v { ends[e].1 } else { ends[e].0 };
     let off = |e: usize, covered: &[bool]| blocked[e] || facets[e].iter().any(|&t| covered.get(t).copied().unwrap_or(false));
@@ -489,6 +486,9 @@ fn loop_planes(
         }
         let id = loops;
         loops += 1;
+        // its edges as the facets either side of each (the votes' first fill stops there)
+        let edges: Vec<(usize, usize)> = watch.watched(&chain).filter_map(|&e| Some((*facets[e].first()?, *facets[e].get(1)?))).collect();
+        found.push(LoopPlane { surface: Surface::Plane { origin: p, normal: n }, edges });
         if trace.is_on() {
             levels.push(loop_level(id, &points, p, n, &on_plane, watch));
         }
@@ -530,10 +530,10 @@ fn loop_planes(
             turning.flush(mesh, in_plane, tol, cos_tol, trace, watch);
         }
         if watch.stopped() {
-            return levels;
+            return (levels, found);
         }
     }
-    levels
+    (levels, found)
 }
 
 /// The circle through `points` (height, radius) as (centre height, centre radius, radius): least squares, algebraic,
@@ -732,6 +732,15 @@ pub struct Sketch {
     pub fillets: Vec<Fillet>,
     /// The scaffold face planes: the planes taken as faces, each with the facets inside its outline.
     pub face_planes: Vec<Face>,
+    /// The scaffold loop planes: each its plane and its loop's edges.
+    pub loop_planes: Vec<LoopPlane>,
+}
+
+/// A scaffold loop plane: its plane, and its loop's edges, each as the two facets either side of it.
+#[derive(Clone, Debug)]
+pub struct LoopPlane {
+    pub surface: Surface,
+    pub edges: Vec<(usize, usize)>,
 }
 
 impl Sketch {
@@ -742,6 +751,7 @@ impl Sketch {
             + watch.watched(&self.profiles).map(|p| size_of::<Profile>() + p.tris.len() * w).sum::<usize>()
             + watch.watched(&self.fillets).map(|f| size_of::<Fillet>() + f.tris.len() * w).sum::<usize>()
             + watch.watched(&self.face_planes).map(|f| size_of::<Face>() + f.tris.len() * w).sum::<usize>()
+            + watch.watched(&self.loop_planes).map(|l| size_of::<LoopPlane>() + l.edges.len() * 2 * w).sum::<usize>()
     }
 }
 
@@ -2093,7 +2103,19 @@ fn trees(
         if keys.iter().all(|k| loop_edge.contains_key(k)) {
             continue;
         }
-        let points: Vec<V3> = watch.watched(&ring).filter_map(|&i| pool.get(i).map(|x| x.1)).collect();
+        // its vertices in walking order: each edge from the end the one before it reached (an edge keeps its ends
+        // either way round), the first from the end its key starts with, as edge_loops walks it
+        let mut at = ring.first().and_then(|&i| pool.get(i)).map(|x| x.0.0);
+        let points: Vec<V3> = watch
+            .watched(&ring)
+            .filter_map(|&i| {
+                let x = pool.get(i)?;
+                let here = at?;
+                let (p, next) = if weld_key(x.1, quant) == here { (x.1, weld_key(x.2, quant)) } else { (x.2, weld_key(x.1, quant)) };
+                at = Some(next);
+                Some(p)
+            })
+            .collect();
         let Some((origin, n)) = plane_through(&points, tol, watch) else { continue };
         if watch.watched(&points).any(|&q| dot(sub(q, origin), n).abs() > tol) {
             continue;
