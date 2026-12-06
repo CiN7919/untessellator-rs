@@ -468,6 +468,11 @@ fn loop_planes(
         // each edge's facet, for the axes and the drawing (the first of its facets); a closed loop's edges start at
         // its first vertex
         let along: Vec<usize> = watch.watched(&chain).filter_map(|&e| facets[e].first().copied()).collect();
+        // its plane by its edges' own tolerance: the facets along the edges kept
+        let ((p, n), kept) = edges_mapped(&points, (p, n), LOOP_FLOOR * tol, watch);
+        let mut on_plane: Vec<usize> = watch.watched(along.iter().zip(&kept)).filter(|x| *x.1).map(|x| *x.0).collect();
+        on_plane.sort_unstable();
+        on_plane.dedup();
         let read_as: Vec<(Figure, Vec<usize>)> = watch.map(&pieces(&points, closed, n, tol, (None, None), watch), |(figure, edges_of)| {
             (figure.clone(), watch.watched(edges_of).filter_map(|&k| along.get(k).copied()).collect())
         });
@@ -485,7 +490,7 @@ fn loop_planes(
         let id = loops;
         loops += 1;
         if trace.is_on() {
-            levels.push(loop_level(id, &points, p, n, &along, watch));
+            levels.push(loop_level(id, &points, p, n, &on_plane, watch));
         }
         trace.record(|| {
             let what = format!("scaffold loop plane {id}: {} edges of the mesh on one plane, closed", chain.len());
@@ -1332,20 +1337,112 @@ fn facing(plane: &Surface, region: &[usize], mesh: &Mesh) -> V3 {
 }
 
 /// The plane grown from facet `t` over the facets not `closed` it holds: its own plane, fitted again once it holds
-/// enough to fit. With how many distinct points (`points`) the facets have.
+/// enough to fit, then its tolerance mapped (tolerance_mapped). With how many distinct points (`points`) the facets
+/// have.
 fn plane_from(t: usize, mesh: &Mesh, closed: &[bool], tol: f64, cos_tol: f64, watch: &Watch) -> (Surface, Vec<usize>, usize) {
     let own = Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] };
     let region = grown(&[t], mesh, &own, closed, tol, cos_tol, watch);
     let n = points(&region, mesh, watch);
-    if n >= SMALL_PLANE_POINTS
+    let (plane, region) = if n >= SMALL_PLANE_POINTS
         && let Some(f) = fit_region_as(Kind::Plane, &region, mesh, watch)
         && watch.watched(&region).all(|&u| holds_facet(u, mesh, &f.surface, tol, cos_tol))
     {
-        let again = grown(&region, mesh, &f.surface, closed, tol, cos_tol, watch);
-        let n = points(&again, mesh, watch);
-        return (f.surface, again, n);
+        (f.surface, grown(&region, mesh, &f.surface, closed, tol, cos_tol, watch))
+    } else {
+        (own, region)
+    };
+    let n = points(&region, mesh, watch);
+    if n < SMALL_PLANE_POINTS {
+        return (plane, region, n);
     }
-    (own, region, n)
+    let (plane, region) = tolerance_mapped(plane, region, mesh, watch);
+    let n = points(&region, mesh, watch);
+    (plane, region, n)
+}
+
+/// The share of a plane's facets (by their perimeters) or of its loop's edges (by their lengths), the nearest to it,
+/// its own tolerance is read from (tolerance_mapped, edges_mapped).
+const MAPPED_SHARE: f64 = 0.5;
+/// The least a loop plane's own tolerance is: this share of the mesh's (`Mesh::exact`). A mesher leaves a loop's
+/// vertices a micrometre or so off its plane; a face plane's floor stays MAPPED_FLOOR.
+const LOOP_FLOOR: f64 = 0.5;
+/// The fewest of a face plane's facets, and of a loop plane's edges, that share is.
+const MAPPED_FACETS: usize = 2;
+const MAPPED_EDGES: usize = 3;
+/// The plane's own tolerance: this many times the farthest of those nearest facets.
+const MAPPED_MARGIN: f64 = 1.2;
+/// The least a plane's own tolerance is, x the diagonal: a plane its facets lie on exactly still holds them through
+/// the floats' rounding.
+const MAPPED_FLOOR: f64 = 1e-9;
+
+/// How many of `by` (each its distance from a plane and its weight, the nearest first) are the nearest share: the
+/// fewest whose weights reach MAPPED_SHARE of all of them, `least` at least (all, when there are fewer).
+fn nearest_share(by: &[(f64, f64)], least: usize, watch: &Watch) -> usize {
+    let total: f64 = watch.watched(by).map(|x| x.1).sum();
+    let (mut sum, mut keep) = (0.0, 0);
+    for x in watch.watched(by) {
+        if keep >= least && sum >= MAPPED_SHARE * total {
+            break;
+        }
+        sum += x.1;
+        keep += 1;
+    }
+    keep.min(by.len())
+}
+
+/// A plane's facets (`region`, on `plane`) by their own tolerance: each one's farthest corner from the plane; the
+/// nearest half (MAPPED_SHARE of their perimeters, MAPPED_FACETS at least) kept and the plane fitted again on them; the farthest of those from it, x MAPPED_MARGIN,
+/// the plane's tolerance; the facets of the other half within it taken back, the rest no part of the plane. Returns
+/// the plane and its facets (sorted).
+fn tolerance_mapped(plane: Surface, region: Vec<usize>, mesh: &Mesh, watch: &Watch) -> (Surface, Vec<usize>) {
+    let off = |s: &Surface, u: usize| (0..3).map(|k| s.distance(mesh.corner(u, k)).abs()).fold(0.0, f64::max);
+    let mut by: Vec<(f64, usize)> = watch.watched(&region).map(|&u| (off(&plane, u), u)).collect();
+    by.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let perimeter = |u: usize| (0..3).map(|k| norm(sub(mesh.corner(u, (k + 1) % 3), mesh.corner(u, k)))).sum::<f64>();
+    let weighed: Vec<(f64, f64)> = watch.watched(&by).map(|x| (x.0, perimeter(x.1))).collect();
+    let keep = nearest_share(&weighed, MAPPED_FACETS, watch);
+    let near: Vec<usize> = watch.watched(by.iter().take(keep)).map(|x| x.1).collect();
+    // stopped: the facets may be short
+    if watch.stopped() || near.is_empty() {
+        return (plane, region);
+    }
+    let mut sorted = near.clone();
+    sorted.sort_unstable();
+    let plane = fit_region_as(Kind::Plane, &sorted, mesh, watch).map_or(plane, |f| f.surface);
+    let own = watch.watched(&near).map(|&u| off(&plane, u)).fold(0.0, f64::max) * MAPPED_MARGIN;
+    let own = own.max(MAPPED_FLOOR * mesh.diagonal);
+    let rest = watch.watched(by.iter().skip(keep)).map(|x| x.1).filter(|&u| off(&plane, u) <= own);
+    let mut out: Vec<usize> = near.iter().copied().chain(rest).collect();
+    out.sort_unstable();
+    (plane, out)
+}
+
+/// A loop plane's edges by their own tolerance, as a face plane's facets are (tolerance_mapped): each edge (from a
+/// point of `points` to the next, round the loop) by its farther end from the plane through `origin` square to `normal`;
+/// the nearest half (MAPPED_SHARE of their lengths, MAPPED_EDGES at least) kept and the plane fitted again through
+/// their ends; the farthest of those from it, x MAPPED_MARGIN, the plane's tolerance; the edges of the other half
+/// within it taken back, the rest no part of the plane. Returns the plane and whether each edge is part of it.
+fn edges_mapped(points: &[V3], (origin, normal): (V3, V3), floor: f64, watch: &Watch) -> ((V3, V3), Vec<bool>) {
+    let n = points.len();
+    let ends = |k: usize| (points[k], points[(k + 1) % n]);
+    let off = |(o, m): (V3, V3), k: usize| {
+        let (a, b) = ends(k);
+        dot(sub(a, o), m).abs().max(dot(sub(b, o), m).abs())
+    };
+    let mut by: Vec<(f64, usize)> = watch.indices(n).map(|k| (off((origin, normal), k), k)).collect();
+    by.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let weighed: Vec<(f64, f64)> = watch.watched(&by).map(|x| (x.0, norm(sub(ends(x.1).1, ends(x.1).0)))).collect();
+    let keep = nearest_share(&weighed, MAPPED_EDGES, watch);
+    // stopped: the edges may be short
+    if watch.stopped() || keep == 0 {
+        return ((origin, normal), vec![true; n]);
+    }
+    let near: Vec<usize> = watch.watched(by.iter().take(keep)).map(|x| x.1).collect();
+    let through: Vec<V3> = watch.watched(&near).flat_map(|&k| [ends(k).0, ends(k).1]).collect();
+    let plane = plane_through(&through, 0.0, watch).map_or((origin, normal), |(o, m)| (o, if dot(m, normal) < 0.0 { neg(m) } else { m }));
+    let own = (watch.watched(&near).map(|&k| off(plane, k)).fold(0.0, f64::max) * MAPPED_MARGIN).max(floor);
+    let kept = watch.indices(n).map(|k| off(plane, k) <= own).collect();
+    (plane, kept)
 }
 
 /// A plane no wider across than this many of the chords the curved surface beyond it is meshed in is a band of it.
