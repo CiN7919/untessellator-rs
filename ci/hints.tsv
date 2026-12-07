@@ -19,3 +19,4 @@ gears/stlhardwareparts_pinion	skip	# too slow for now: still painting after 30 m
 gears/stlhardwareparts_worm	skip	# too slow for now: not run: the extended set stopped at pinion (28 s with auto-paint); skipped until the votes' work is bounded (the user's call, 2026-12-03)
 gears/stlhardwareparts_gear90	skip	# too slow for now: not run: the extended set stopped at pinion (84 s with auto-paint); skipped until the votes' work is bounded (the user's call, 2026-12-03)
 00001149_004	skip	# over its memory quota: 21288 triangles painted as 4651 groups (4644 planes), 1148 s of CPU and 434 MB held (20 KB a triangle, the quota 16 KB); skipped (the user's call)
+00000099_000	skip	# the mesh is a soup, not its 17 closed bodies: 2000 disconnected pieces (1487 of them single quads), 12390 open facet sides; scored as 4377 faces for its STEP's 358; skipped (the user's call, 2026-12-07)
