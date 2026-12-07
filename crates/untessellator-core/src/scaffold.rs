@@ -6,13 +6,10 @@ use super::fit::Fit;
 use super::geom::*;
 use super::mesh::Mesh;
 use super::surface::Surface;
-use super::watch::Watch;
 use std::sync::{Mutex, PoisonError};
 
 /// The certainty (1 - e^-evidence) a helper needs to be shown as one that painted.
 pub const THRESHOLD: f64 = 0.5;
-/// The most a facet may tilt from a curved surface it lies on (degrees).
-const MAX_CHORD_TILT: f64 = 45.0;
 
 /// The coarse paint: groups of facets, each with the surface it was flooded with (None: a facet no ring fitted).
 #[derive(Clone, Debug, Default)]
@@ -422,40 +419,6 @@ pub(crate) fn drawn(step: Step, figure: Figure, tris: &[usize], what: String, ou
     tris.sort_unstable();
     tris.dedup();
     Built { step, figure, tris, what, outcome }
-}
-
-/// A facet faces along curved `s` as a chord of it may: within growth's angle, or the widest angle between the
-/// surface's normals at its corners, up to MAX_CHORD_TILT.
-pub(crate) fn faces_along(t: usize, mesh: &Mesh, s: &Surface, cos_tol: f64) -> bool {
-    if mesh.degenerate[t] {
-        return true;
-    }
-    let along = dot(mesh.normals[t], s.normal(mesh.centroids[t])).abs();
-    if along >= cos_tol {
-        return true;
-    }
-    if !s.kind().curved() {
-        return false;
-    }
-    let n = [0, 1, 2].map(|k| s.normal(mesh.corner(t, k)));
-    let spread = (0..3).map(|k| dot(n[k], n[(k + 1) % 3]).clamp(-1.0, 1.0).acos()).fold(0.0, f64::max);
-    let tilt = cos_tol.clamp(-1.0, 1.0).acos().max(spread).min(MAX_CHORD_TILT.to_radians());
-    along >= tilt.cos()
-}
-
-/// `s` holds facet `t`: its corners within `tol`, facing along it.
-pub fn holds_facet(t: usize, mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64) -> bool {
-    (0..3).all(|k| s.distance(mesh.corner(t, k)).abs() <= tol) && faces_along(t, mesh, s, cos_tol)
-}
-
-/// `s` is of a plausible size (surface_plausible) and holds every facet of `tris` (holds_facet).
-pub(crate) fn holds_all(s: &Surface, tris: &[usize], mesh: &Mesh, tol: f64, cos_tol: f64, watch: &Watch) -> bool {
-    surface_plausible(s, mesh) && watch.watched(tris).all(|&t| holds_facet(t, mesh, s, tol, cos_tol))
-}
-
-/// The distance of facet `t`'s farthest corner from `s` (corners at no number, NaN, left out).
-pub(crate) fn corner_dist(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
-    (0..3).map(|k| s.distance(mesh.corner(t, k)).abs()).fold(0.0, f64::max)
 }
 
 /// A surface of a plausible size: no radius past a thousand diagonals, nothing that is not finite.

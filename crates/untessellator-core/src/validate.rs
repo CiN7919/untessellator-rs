@@ -16,9 +16,9 @@
 //! - `likely-wrong`: a group further than DOUBT_DEV x the diagonal from its surface, or twice the tolerance when
 //!   that is more (deviation::doubt_rel).
 
+use super::deviation::holds;
 use super::deviation::{Deviation, Verdict};
 use super::mesh::Mesh;
-use super::on_surface::holds;
 use super::paint::Painted;
 use super::watch::Watch;
 use std::collections::BTreeMap;

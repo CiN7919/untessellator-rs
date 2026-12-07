@@ -18,7 +18,7 @@ const CANCELLED: u8 = 130;
 const OVER_QUOTA: u8 = 3;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--scaffold] [--passes <n>] [--no-html] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--scaffold] [--passes <n>] [--max-face-angle <deg>] [--no-html] [-q]
 
 Paints the mesh into face groups by the surfaces its facets vote for (planes, cylinders, cones, spheres, tori;
 the rest no surface), each vote widening its own tolerance up to 2.5x --tol where its face goes on just past it,
@@ -50,6 +50,10 @@ Options:
                     either way)
   --passes <n>      at most n votes passes: the first fill, then passes reclaiming neighbours while one makes
                     the outlines shorter or the deviation lower (default 8; 1: the fill alone)
+  --max-face-angle <deg>
+                    the most a facet may lean from the surface holding it: its normal against the surface's at
+                    its centre, in degrees (default 15); a chord of a curved surface may lean as far as the
+                    surface's normals at its corners spread
   --no-html         skip the HTML viewer
   -q, --quiet       no progress or summary on stderr
 ";
@@ -122,6 +126,16 @@ fn main() -> ExitCode {
                     Some(n) if n > 0 => settings.passes = n,
                     _ => {
                         eprint!("--passes needs a positive whole number\n\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--max-face-angle" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<f64>().ok()) {
+                    Some(a) if a > 0.0 && a <= 90.0 => settings.max_face_angle = Some(a),
+                    _ => {
+                        eprint!("--max-face-angle needs an angle in degrees, above 0 and at most 90\n\n{USAGE}");
                         return ExitCode::from(2);
                     }
                 }

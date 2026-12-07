@@ -3,11 +3,11 @@
 //! that repeat round an axis (a gear's teeth: such copies often lie on one surface of revolution about it), and the
 //! fit of a sliver with its neighbour. A group lies on a surface when it fits it about as well as its own fit.
 
+use super::deviation::{all_face_along, faces_along_coarse, fit_on, worst_distance};
 use super::fit::fit_region_as;
 use super::geom::*;
 use super::grow::tolerances;
 use super::mesh::Mesh;
-use super::on_surface::{faces_along, fit_on, worst_distance};
 use super::paint::Group;
 use super::par::par_map;
 use super::scaffold::{Outcome, Step, Trace, built};
@@ -28,34 +28,10 @@ pub const COPIES_MIN: usize = 3;
 /// Axes tried for copies: those of this many of the part's largest coaxial families of cylinders, cones and tori.
 pub const COPY_AXES: usize = 5;
 
-/// faces_along, allowing for a coarse mesh of a small radius: a facet with its corners on a curved surface faces
-/// within the surface's normals at its corners, so it tilts from the normal at its centroid by up to the widest angle
-/// between them, which on a small hole a few facets round (or a facet skewed along the axis) is past growth's
-/// angle; each facet may
-/// tilt that far, up to MAX_CHORD_TILT (a flat cap triangulated from its rim faces 90 degrees off and stays out).
-/// Only for a group painted as the surface's type, or exactly on it (lies_on): elsewhere, on coarse gears, it lets
-/// wrong surfaces through (a coarse gear's flanks). `base` is growth's angle (radians: grow_angle).
-pub(crate) fn faces_along_coarse(tris: &[usize], mesh: &Mesh, s: &Surface, base: f64, watch: &Watch) -> bool {
-    watch.watched(tris).all(|&t| {
-        if mesh.degenerate[t] {
-            return true;
-        }
-        let c = mesh.centroids[t];
-        // the widest angle between the surface's normals at the corners
-        let n = [0, 1, 2].map(|k| s.normal(mesh.corner(t, k)));
-        let spread = (0..3).map(|k| dot(n[k], n[(k + 1) % 3]).clamp(-1.0, 1.0).acos()).fold(0.0, f64::max);
-        let tilt = base.max(spread).min(MAX_CHORD_TILT.to_radians());
-        dot(mesh.normals[t], s.normal(c)).abs() >= tilt.cos()
-    })
-}
-
 /// Growth's angle (radians; grow::tolerances), the least faces_along_coarse lets a facet tilt.
 fn grow_angle(mesh: &Mesh) -> f64 {
     tolerances(mesh).1.acos()
 }
-
-/// The most a facet may tilt from a curved surface it lies on (faces_along), in degrees.
-const MAX_CHORD_TILT: f64 = 45.0;
 
 /// The tolerance for a group whose own fit is off by `own` (NaN: no fit).
 fn on_tol(own: f64, mesh: &Mesh) -> f64 {
@@ -200,14 +176,14 @@ fn joint_fit(tris: &[usize], mesh: &Mesh, own: f64, watch: &Watch) -> Option<(Su
     Kind::ALL.into_iter().find_map(|k| {
         if step > 1 {
             let f = fit_region_as(k, &sample, mesh, watch)?;
-            let held = worst_distance(&sample, mesh, &f.surface, tol, watch) <= tol && faces_along(&sample, mesh, &f.surface, watch);
+            let held = worst_distance(&sample, mesh, &f.surface, tol, watch) <= tol && all_face_along(&sample, mesh, &f.surface, watch);
             if !held {
                 return None;
             }
         }
         let f = fit_region_as(k, tris, mesh, watch)?;
         let d = worst_distance(tris, mesh, &f.surface, tol, watch);
-        (d <= tol && faces_along(tris, mesh, &f.surface, watch)).then_some((f.surface, d))
+        (d <= tol && all_face_along(tris, mesh, &f.surface, watch)).then_some((f.surface, d))
     })
 }
 
@@ -320,7 +296,7 @@ fn lies_on(g: &Group, s: &Surface, mesh: &Mesh, base: f64, watch: &Watch) -> boo
     // within the exact tolerance already when that is the tolerance
     !g.tris.is_empty()
         && worst_distance(&g.tris, mesh, s, tol, watch) <= tol
-        && (faces_along(&g.tris, mesh, s, watch)
+        && (all_face_along(&g.tris, mesh, s, watch)
             || ((g.kind == Some(s.kind()) || tol == exact || worst_distance(&g.tris, mesh, s, exact, watch) <= exact)
                 && faces_along_coarse(&g.tris, mesh, s, base, watch)))
 }

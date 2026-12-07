@@ -265,7 +265,7 @@ impl Topo {
 /// boundary edges), and the group it leaves stays connected and not empty. Repeats until no
 /// move helps. The groups' deviations are refitted on their own surfaces; returns how many facets moved.
 pub fn smooth_outlines(mesh: &Mesh, groups: &mut [super::paint::Group], owner: &mut [i64], watch: &Watch) -> usize {
-    use super::on_surface::{fit_on, holds};
+    use super::deviation::{fit_on, holds};
     let topo = Topo::new(mesh, watch);
     // over the quota, or stopped: nothing moves (the watch stops the work)
     if watch.hold(Holder::Outlines, topo.bytes).is_err() || watch.stopped() {

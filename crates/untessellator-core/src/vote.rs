@@ -11,14 +11,12 @@
 //! (two triangles of a quad on a cylinder are a plane too, but the cylinder through many quads has more), and each
 //! surface's evidence is counted again on the facets it kept; again, by that evidence, until nothing moves.
 
+use super::deviation::{corner_dist, faces_along, holds_all, holds_facet, worst_distance};
 use super::fit::{Fit, fit_region_as};
 use super::geom::*;
 use super::mesh::{Mesh, exact_key};
-use super::on_surface::worst_distance;
 use super::paint::{Group, Painted};
-use super::scaffold::{
-    Claim, Claimed, Contender, Contest, Hold, Outcome, Step, Trace, built, corner_dist, holds_all, holds_facet, surface_plausible,
-};
+use super::scaffold::{Claim, Claimed, Contender, Contest, Hold, Outcome, Step, Trace, built, surface_plausible};
 use super::sketch::{Axis, Face, about, axes_near, axis_described};
 use super::surface::{Kind, Surface};
 use super::watch::{Error, Holder, Stage, Watch};
@@ -144,6 +142,22 @@ pub struct Settings {
     /// The most votes passes ([`PASSES`]): the first fill, then reclaiming passes while one makes the outlines
     /// shorter or the deviation lower (1: the fill alone).
     pub passes: usize,
+    /// The most a facet may lean from the surface that holds it (degrees, deviation::face_angle: its normal against
+    /// the surface's at its centre), in the votes and every pass after them; none: [`MAX_FACE_ANGLE`]. A chord of a
+    /// curved surface may lean further, as far as the surface's normals at its corners spread (deviation::faces_along).
+    pub max_face_angle: Option<f64>,
+}
+
+/// The most a facet may lean from its surface, by default (Settings::max_face_angle), in degrees.
+pub const MAX_FACE_ANGLE: f64 = 15.0;
+
+impl Settings {
+    /// The cosine of the most a facet may lean from its surface: max_face_angle, or MAX_FACE_ANGLE when it is none
+    /// or not an angle (not finite, not above 0); at most 90 degrees.
+    pub fn face_cos(&self) -> f64 {
+        let deg = self.max_face_angle.filter(|a| a.is_finite() && *a > 0.0).unwrap_or(MAX_FACE_ANGLE).min(90.0);
+        deg.to_radians().cos()
+    }
 }
 
 /// The most votes passes, by default (Settings::passes).
@@ -151,7 +165,7 @@ pub const PASSES: usize = 8;
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { scaffold: false, passes: PASSES }
+        Settings { scaffold: false, passes: PASSES, max_face_angle: None }
     }
 }
 
@@ -232,7 +246,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     let bar = barriers(&part, &walls, &outline, tol, watch);
     drop((walls, outline));
     let aside = trace.aside();
-    let (voted, work) = voted_on(&part, on_it, &bar, watch, work_per_facet, settings.passes, &aside)?;
+    let (voted, work) = voted_on(&part, on_it, &bar, watch, work_per_facet, settings, &aside)?;
     watch.hold(Holder::Mesh, mesh.bytes() + part.bytes())?;
     // its facets by their numbers in the whole mesh (`rest` is sorted, so each vote's stay sorted)
     let whole = |i: usize| rest.get(i).copied().unwrap_or(usize::MAX);
@@ -283,16 +297,16 @@ fn voted_on(
     bar: &Barriers,
     watch: &Watch,
     work_per_facet: f64,
-    passes: usize,
+    settings: &Settings,
     trace: &Trace,
 ) -> Result<(Vec<Vote>, f64), Error> {
+    let (passes, cos_tol) = (settings.passes, settings.face_cos());
     watch.hold(Holder::Mesh, mesh.bytes())?;
     watch.hold(Holder::Sketch, sketched.bytes(watch) + bar.bytes())?;
     let axes = sketched.axes;
     let budget = work_per_facet * mesh.count as f64;
     let mut work = 0usize;
     let tol = mesh.exact();
-    let cos_tol = super::grow::tolerances(mesh).1;
     let mut order: Vec<usize> = watch.indices(mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
     // the largest facet first
     order.sort_by(|&a, &b| mesh.areas[b].total_cmp(&mesh.areas[a]).then(a.cmp(&b)));
@@ -374,7 +388,7 @@ fn voted_on(
     // THE GAME, PLAYED (Game::play): the votes above fill first; then each facet no vote has, the largest first,
     // seeds a vote by exploring, and the votes fill until none can go on; then each vote overfills, its neighbours
     // merged whole where one fit holds both, facets claimed past it
-    let mut game = Game::playing(mesh, axes, bar.clone());
+    let mut game = Game::playing(mesh, axes, bar.clone(), cos_tol);
     for (v, seed) in watch.watched(votes.into_iter().zip(&seeds)) {
         game.fill.add(v, seed, seed.len(), mesh, bar, watch);
     }
@@ -396,7 +410,7 @@ fn voted_on(
     }
     watch.check()?;
     watch.progress(Stage::Painting, order.len(), order.len());
-    let votes = after_fill(votes, mesh, &axes, &sketched.face_planes, bar, trace, watch)?;
+    let votes = after_fill(votes, mesh, &axes, &sketched.face_planes, bar, cos_tol, trace, watch)?;
     Ok((votes, work as f64 / mesh.count.max(1) as f64))
 }
 
@@ -408,11 +422,11 @@ fn after_fill(
     axes: &[Axis],
     face_planes: &[Face],
     bar: &Barriers,
+    cos_tol: f64,
     trace: &Trace,
     watch: &Watch,
 ) -> Result<Vec<Vote>, Error> {
     let tol = mesh.exact();
-    let cos_tol = super::grow::tolerances(mesh).1;
     let mut votes = votes;
     for v in watch.watched(votes.iter_mut()) {
         v.evidence = evidence_given(&v.support, mesh, &v.surface, tol, axes, watch);
@@ -454,7 +468,7 @@ fn after_fill(
         Ok(())
     };
     step(0, &votes)?;
-    let votes = compete(votes, mesh, axes, face_planes, trace, watch)?;
+    let votes = compete(votes, mesh, axes, face_planes, cos_tol, trace, watch)?;
     step(1, &votes)?;
     let votes = undetermined_pieces(votes, mesh, axes, watch);
     step(2, &votes)?;
@@ -952,9 +966,8 @@ fn shorten_joints(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], tol: f64, co
 /// a chord of its surface, meshed flat, its surface going on past the outline). When `trace`
 /// is on, the competition is recorded in it (scaffold::Contest), and each vote as construction geometry over what it
 /// kept.
-fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], faces: &[Face], trace: &Trace, watch: &Watch) -> Result<Vec<Vote>, Error> {
+fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], faces: &[Face], cos_tol: f64, trace: &Trace, watch: &Watch) -> Result<Vec<Vote>, Error> {
     let tol = mesh.exact();
-    let cos_tol = super::grow::tolerances(mesh).1;
     // each facet's sketched face, and whether a vote is that face's plane on it: a plane facing as the face does,
     // holding the facet within the mesh's tolerance
     let mut face_of = vec![usize::MAX; mesh.count];
@@ -1602,12 +1615,12 @@ struct Game {
 }
 
 impl Game {
-    /// A game on `mesh` with `axes` and its walls `bar`.
-    fn playing(mesh: &Mesh, axes: Vec<Axis>, bar: Barriers) -> Game {
+    /// A game on `mesh` with `axes` and its walls `bar`, facets leaning up to `cos_tol` (cosine) from their surface.
+    fn playing(mesh: &Mesh, axes: Vec<Axis>, bar: Barriers, cos_tol: f64) -> Game {
         Game {
             axes,
             bar,
-            fill: Fill { refits: true, ..Fill::new(mesh, super::grow::tolerances(mesh).1) },
+            fill: Fill { refits: true, ..Fill::new(mesh, cos_tol) },
             claims: Default::default(),
             compacted: 0,
             moved: HashSet::new(),
@@ -1837,7 +1850,7 @@ impl Game {
                 // curved face, finely faceted: each held by a plane, the curve showing only across both). Farther, a
                 // fit of both is a flexible kind spanning two faces (a torus over a plane and the fillet beside it)
                 let reaches = |s: &Surface, set: &[usize]| {
-                    watch.watched(set).all(|&t| corner_dist(t, mesh, s) <= SHORT_REACH * tol && super::scaffold::faces_along(t, mesh, s, cos_tol))
+                    watch.watched(set).all(|&t| corner_dist(t, mesh, s) <= SHORT_REACH * tol && faces_along(t, mesh, s, cos_tol))
                 };
                 let strips = matches!((va.surface, vb.surface), (Surface::Plane { normal: na, .. }, Surface::Plane { normal: nb, .. })
                     if dot(na, nb) >= STRIP_BEND_MAX.to_radians().cos());
@@ -1975,7 +1988,7 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
             .filter(|(s, _)| super::scaffold::surface_plausible(s, mesh))
             .map(|(s, _)| {
                 let far = watch.watched(tris).map(|&u| corner_dist(u, mesh, &s)).fold(0.0, f64::max);
-                let away = watch.watched(tris).filter(|&&u| !super::scaffold::faces_along(u, mesh, &s, cos_tol)).count();
+                let away = watch.watched(tris).filter(|&&u| !faces_along(u, mesh, &s, cos_tol)).count();
                 (s, far, away)
             })
             .min_by(|a, b| a.2.cmp(&b.2).then(a.1.total_cmp(&b.1)))

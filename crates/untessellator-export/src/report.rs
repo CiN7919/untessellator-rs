@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Write as _};
-use untessellator_core::deviation::Deviation;
+use untessellator_core::deviation::{Deviation, face_angle, face_distances};
 use untessellator_core::geom::*;
 use untessellator_core::mesh::Mesh;
 use untessellator_core::paint::Painted;
@@ -269,21 +269,11 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
             if mesh.degenerate[t] {
                 continue;
             }
-            let n = fit.surface.normal(mesh.centroids[t]);
-            let c = mesh.normals[t];
-            let d = (n[0] * c[0] + n[1] * c[1] + n[2] * c[2]).abs().min(1.0);
             if let Some(a) = angle.get_mut(t) {
-                *a = d.acos().to_degrees() as f32;
+                *a = face_angle(t, mesh, &fit.surface) as f32;
             }
-            // each corner, then the midpoint of the edge from it to the next
-            let p = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
-            let mid = |a: [f64; 3], b: [f64; 3]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0];
             if let Some(f) = face.get_mut(t) {
-                for k in 0..3 {
-                    // the surface's distance is signed (outside positive): its size here
-                    f[2 * k] = fit.surface.distance(p[k]).abs() as f32;
-                    f[2 * k + 1] = fit.surface.distance(mid(p[k], p[(k + 1) % 3])).abs() as f32;
-                }
+                *f = face_distances(t, mesh, &fit.surface).map(|d| d as f32);
             }
         }
     }
