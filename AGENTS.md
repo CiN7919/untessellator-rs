@@ -41,7 +41,7 @@ A workspace (see README, Crates); keep each to its part:
 - `crates/untessellator-solidcraft`: running `solidcraft-cli` and reading what it prints. It depends on neither.
 - The painter is the votes, the only one: `vote.rs` in the core reads surfaces straight from the facets (a patch
   round each facet no vote holds yet, each kind fitted and grown, each vote widening its own tolerance up to 2.5x where
-  its face goes on just past it, then a competition for the facets and the passes after it), and `vote::painted`
+  its face goes on just past it, then the passes: filled, neighbours merged, facets claimed), and `vote::painted`
   makes them a painting (`paint.rs`: its types): neighbours one surface holds joined (`join.rs`), outlines smoothed. `scaffold.rs` holds
   the facet tests and the helper types the viewer draws the votes with (`scaffold_viewer.rs` in the export crate), and
   the construction geometry every stage fits (`Trace`, recorded by `vote::surfaces_traced` and `painted_traced` when

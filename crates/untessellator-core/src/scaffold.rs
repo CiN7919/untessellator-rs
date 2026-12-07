@@ -92,79 +92,6 @@ pub struct Scaffold {
     pub threshold: f64,
     /// The construction geometry of every stage, in the order it was fitted (none unless traced).
     pub construction: Vec<Built>,
-    /// The competition for the facets (none unless traced).
-    pub contest: Option<Contest>,
-}
-
-/// The competition for the facets (vote.rs, compete), as the viewer shows it: the votes that competed, each facet's
-/// owner after each round that moved one, and every facet two votes or more claimed, with its claims.
-#[derive(Clone, Debug, Default)]
-pub struct Contest {
-    /// In the competition's own order (its numbering below).
-    pub votes: Vec<Contender>,
-    /// After each round that moved a facet, each facet's vote (u32::MAX: none).
-    pub rounds: Vec<Vec<u32>>,
-    /// The facets claimed by two votes or more, by facet.
-    pub facets: Vec<Claimed>,
-}
-
-/// A vote in the competition: its surface and tolerance, the facets it claimed (sorted), the evidence it came with,
-/// and how many facets it kept with the evidence they give.
-#[derive(Clone, Debug)]
-pub struct Contender {
-    pub surface: Surface,
-    pub tol: f64,
-    pub claimed: Vec<usize>,
-    pub evidence: f64,
-    pub kept: usize,
-    pub kept_evidence: f64,
-}
-
-/// A facet two votes or more claimed: each claim, the vote that won it (None: none), and the round (from 0) after
-/// which it stayed with that vote.
-#[derive(Clone, Debug)]
-pub struct Claimed {
-    pub facet: usize,
-    pub claims: Vec<Claim>,
-    pub winner: Option<usize>,
-    pub settled: usize,
-}
-
-/// A vote's claim on a facet: the vote, its farthest corner's distance from the vote's surface, how it holds the
-/// facet, and the vote's evidence in the last round (what it competed with).
-#[derive(Clone, Debug)]
-pub struct Claim {
-    pub vote: usize,
-    pub distance: f64,
-    pub hold: Hold,
-    pub evidence: f64,
-}
-
-/// How a vote holds a facet it claims.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Hold {
-    /// Every corner on its surface to the mesher's precision (vote.rs, EXACT_SHARE of the tolerance).
-    Exact,
-    /// Within the mesh's tolerance.
-    Within,
-    /// Only within the vote's own, widened tolerance.
-    Widened,
-    /// Only widened while another vote has it exactly: no claim in the competition.
-    Barred,
-    /// Inside a sketched plane's outline that a vote for that plane claims, and not that plane: no claim.
-    Outlined,
-}
-
-impl Hold {
-    pub fn name(self) -> &'static str {
-        match self {
-            Hold::Exact => "exact",
-            Hold::Within => "within",
-            Hold::Widened => "widened",
-            Hold::Barred => "barred",
-            Hold::Outlined => "outlined",
-        }
-    }
 }
 
 /// The stage that fitted a piece of construction geometry, in the order they run.
@@ -188,23 +115,13 @@ pub enum Step {
     Widening,
     /// The votes filling from their seeds, the best-joined facet first (vote.rs, Game::play).
     Fill,
-    /// A vote filled a few rings past the walls its first fill stopped at (vote.rs, overfill).
-    Overfill,
-    /// A vote in the competition for the facets, over the facets it kept (vote.rs, compete).
-    Competition,
-    /// A plane strip and the torus or sphere beside it, fitted as one (vote.rs, shorten_joints).
-    JointsShortened,
-    /// A curved vote and the small votes round it, fitted as one (vote.rs, pieces_refitted).
-    PiecesRefitted,
-    /// A curved vote fitted again as each simpler kind (vote.rs, simplest_kinds).
-    SimplestKinds,
     /// A surface neighbouring groups might share: copies round an axis, a sliver with its neighbour, and each join
     /// made (join.rs).
     Joining,
 }
 
 impl Step {
-    pub const ALL: [Step; 14] = [
+    pub const ALL: [Step; 9] = [
         Step::ScaffoldFacePlanes,
         Step::ScaffoldLoopPlanes,
         Step::Axes,
@@ -213,11 +130,6 @@ impl Step {
         Step::Seeding,
         Step::Widening,
         Step::Fill,
-        Step::Overfill,
-        Step::Competition,
-        Step::JointsShortened,
-        Step::PiecesRefitted,
-        Step::SimplestKinds,
         Step::Joining,
     ];
 
@@ -231,11 +143,6 @@ impl Step {
             Step::Seeding => "seeding",
             Step::Widening => "widening",
             Step::Fill => "fill",
-            Step::Overfill => "overfill",
-            Step::Competition => "competition",
-            Step::JointsShortened => "joints shortened",
-            Step::PiecesRefitted => "pieces refitted",
-            Step::SimplestKinds => "simplest kinds",
             Step::Joining => "joining",
         }
     }
@@ -337,18 +244,17 @@ pub struct Built {
 pub struct Trace {
     on: bool,
     built: Mutex<Vec<Built>>,
-    contest: Mutex<Option<Contest>>,
 }
 
 impl Trace {
     /// Records nothing.
     pub fn off() -> Self {
-        Trace { on: false, built: Mutex::new(Vec::new()), contest: Mutex::new(None) }
+        Trace { on: false, built: Mutex::new(Vec::new()) }
     }
 
     /// Records every surface fitted (with the `trace` feature; without it, nothing).
     pub fn on() -> Self {
-        Trace { on: true, built: Mutex::new(Vec::new()), contest: Mutex::new(None) }
+        Trace { on: true, built: Mutex::new(Vec::new()) }
     }
 
     /// Whether it records: asked for, and the `trace` feature built in.
@@ -382,19 +288,6 @@ impl Trace {
         if self.is_on() {
             self.built.lock().unwrap_or_else(PoisonError::into_inner).extend(built);
         }
-    }
-
-    /// Records the competition `make` describes, when on (`make` is not called when off).
-    pub(crate) fn record_contest(&self, make: impl FnOnce() -> Contest) {
-        if self.is_on() {
-            let c = make();
-            *self.contest.lock().unwrap_or_else(PoisonError::into_inner) = Some(c);
-        }
-    }
-
-    /// The competition recorded, taken out (None when off, or when none ran).
-    pub fn take_contest(&self) -> Option<Contest> {
-        self.contest.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
     /// Everything recorded so far, taken out, in order.

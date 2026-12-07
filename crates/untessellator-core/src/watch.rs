@@ -15,7 +15,7 @@
 //! constant under ASK_EVERY (a facet's corners, a surface's parameters, the kinds) needs no span.
 //!
 //! It keeps a ledger of the memory the work holds: its large structures (the mesh, the sketch, the votes, the
-//! competition's tables, the painting), each as the bytes its lengths take, set by the stage holding it
+//! painting), each as the bytes its lengths take, set by the stage holding it
 //! ([`Watch::hold`]), and the arrays a loop fills while it runs ([`Watch::charge`]: set as the loop grows them, at its
 //! spans, and let go when the loop ends): the sum now, and its peak. Counted from lengths, the ledger is the same on
 //! any machine; on a pool of one thread, the same on every run (on more, arrays filled at once on several threads
@@ -42,8 +42,6 @@ thread_local! {
 pub enum Stage {
     /// Facets seeding votes (vote.rs), of the mesh's facets.
     Painting,
-    /// The votes' competition and the passes after it, of all those passes.
-    Fitting,
     /// The votes made groups and their outlines smoothed, of those steps.
     Joining,
     /// The steps building the solid's faces, edges and vertices, of all the steps.
@@ -59,8 +57,6 @@ pub enum Holder {
     Sketch,
     /// The votes' facets.
     Votes,
-    /// The competition's and the passes' tables over the facets.
-    Competition,
     /// The groups painted.
     Painting,
     /// The mesh's vertices and edges, while the outlines are smoothed (smooth.rs).
@@ -68,14 +64,13 @@ pub enum Holder {
 }
 
 impl Holder {
-    const ALL: [Holder; 6] = [Holder::Mesh, Holder::Sketch, Holder::Votes, Holder::Competition, Holder::Painting, Holder::Outlines];
+    const ALL: [Holder; 5] = [Holder::Mesh, Holder::Sketch, Holder::Votes, Holder::Painting, Holder::Outlines];
 
     pub fn name(self) -> &'static str {
         match self {
             Holder::Mesh => "the mesh",
             Holder::Sketch => "the sketch",
             Holder::Votes => "the votes",
-            Holder::Competition => "the competition",
             Holder::Painting => "the painting",
             Holder::Outlines => "the outlines",
         }

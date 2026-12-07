@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use untessellator_core::geom::*;
 use untessellator_core::mesh::Mesh;
 use untessellator_core::paint::Painted;
-use untessellator_core::scaffold::{Built, Contest, Figure, Helper, Scaffold, Shape};
+use untessellator_core::scaffold::{Built, Figure, Helper, Scaffold, Shape};
 use untessellator_core::surface::Surface;
 use untessellator_core::vote::Vote;
 
@@ -185,64 +185,13 @@ pub fn scaffold_json(mesh: &Mesh, painted: &Painted, scaffold: &Scaffold) -> Str
         helpers.push(s);
     }
     format!(
-        "{{\"threshold\":{},\"coarse\":{{\"groups\":{},\"fitted\":[{}],\"byGroup\":{{{}}}}},\"helpers\":[{}],\"construction\":[{}],\"contest\":{}}}",
+        "{{\"threshold\":{},\"coarse\":{{\"groups\":{},\"fitted\":[{}],\"byGroup\":{{{}}}}},\"helpers\":[{}],\"construction\":[{}]}}",
         num(scaffold.threshold),
         coarse.groups.len(),
         fitted,
         by_group,
         helpers.join(","),
-        construction_json(mesh, painted, &scaffold.construction),
-        scaffold.contest.as_ref().map_or_else(|| "null".to_string(), |c| contest_json(mesh, painted, c))
-    )
-}
-
-/// The competition for the facets (scaffold::Contest) as the viewer reads it: the mesh's tolerance and the
-/// precision a corner is exact to; each vote (its kind and degrees of freedom, the facets it claimed and kept, its
-/// evidence before and after, its own tolerance); each round's owner of every facet (-1: none); each facet two votes
-/// or more claimed as [facet, winner (-1: none), the round it settled in, its claims: [vote, distance, hold,
-/// evidence]]; and each painted group's facets in the GLB's order (its triangles), the unpainted ones last.
-fn contest_json(mesh: &Mesh, painted: &Painted, c: &Contest) -> String {
-    let votes: Vec<String> = c
-        .votes
-        .iter()
-        .map(|v| {
-            format!(
-                "{{\"kind\":\"{}\",\"dof\":{},\"claimed\":{},\"kept\":{},\"evidence\":{},\"keptEvidence\":{},\"tol\":{}}}",
-                v.surface.kind().name(),
-                v.surface.kind().dof(),
-                v.claimed.len(),
-                v.kept,
-                short(v.evidence),
-                short(v.kept_evidence),
-                short(v.tol)
-            )
-        })
-        .collect();
-    let id = |o: u32| if o == u32::MAX { "-1".to_string() } else { o.to_string() };
-    let rounds = joined(c.rounds.iter().map(|r| format!("[{}]", joined(r.iter().map(|&o| id(o)), ","))), ",");
-    let facets: Vec<String> = c
-        .facets
-        .iter()
-        .map(|f| {
-            let claims: Vec<String> =
-                f.claims.iter().map(|k| format!("[{},{},\"{}\",{}]", k.vote, short(k.distance), k.hold.name(), short(k.evidence))).collect();
-            let winner = f.winner.map_or("-1".to_string(), |w| w.to_string());
-            format!("[{},{winner},{},[{}]]", f.facet, f.settled, claims.join(","))
-        })
-        .collect();
-    let by_group = by_group_json(mesh, painted, |out, tris| {
-        out.push('[');
-        join_into(out, tris, ",");
-        out.push(']');
-    });
-    format!(
-        "{{\"tol\":{},\"exact\":{},\"votes\":[{}],\"rounds\":[{}],\"facets\":[{}],\"byGroup\":{{{}}}}}",
-        short(mesh.exact()),
-        short(untessellator_core::vote::EXACT_SHARE * mesh.exact()),
-        votes.join(","),
-        rounds,
-        facets.join(","),
-        by_group
+        construction_json(mesh, painted, &scaffold.construction)
     )
 }
 
@@ -371,7 +320,7 @@ pub fn votes_scaffold(mesh: &Mesh, painted: &Painted, votes: &[Vote], notes: &[V
             }
         })
         .collect();
-    Scaffold { coarse: Default::default(), helpers, threshold: untessellator_core::scaffold::THRESHOLD, construction: Vec::new(), contest: None }
+    Scaffold { coarse: Default::default(), helpers, threshold: untessellator_core::scaffold::THRESHOLD, construction: Vec::new() }
 }
 
 /// The scaffold viewer: report.rs's viewer (with the CAD view when a reference is given) and the scaffold
@@ -379,10 +328,10 @@ pub fn votes_scaffold(mesh: &Mesh, painted: &Painted, votes: &[Vote], notes: &[V
 pub fn scaffold_html(title: &str, glb: &[u8], report: &str, reference: Option<&str>, scaffold: &str) -> String {
     let panel = fill(PANEL, &[("__SCAFFOLD__", &scaffold.replace("</", "<\\/"))]);
     let extra = ViewerExtra {
-        buttons: r#"<button data-by="coarse" aria-pressed="false">Coarse</button><button data-by="contest" aria-pressed="false">Competition</button>"#,
+        buttons: r#"<button data-by="coarse" aria-pressed="false">Coarse</button>"#,
         panel: &panel,
-        vertex_views: " || colorBy === 'coarse' || colorBy === 'contest'",
-        attr: "colorBy === 'coarse' ? o.userData.coarse : colorBy === 'contest' ? o.userData.contest : ",
+        vertex_views: " || colorBy === 'coarse'",
+        attr: "colorBy === 'coarse' ? o.userData.coarse : ",
         legend: LEGEND,
         script: SCRIPT,
     };
@@ -412,8 +361,7 @@ const PANEL: &str = r##"      <script type="application/json" id="scaffold">__SC
       </div>
 "##;
 
-const LEGEND: &str = r##"  if (colorBy === 'contest') { ctLegend(); return; }
-  if (colorBy === 'coarse') {
+const LEGEND: &str = r##"  if (colorBy === 'coarse') {
     const n = scaffold.coarse.groups, fitted = scaffold.coarse.fitted.filter((k) => k !== null).length;
     const kinds = {};
     for (const k of scaffold.coarse.fitted) if (k !== null) kinds[k] = (kinds[k] ?? 0) + 1;
@@ -528,7 +476,7 @@ const axesBuilt = (scaffold.construction ?? []).filter((b) => b.step === 'axes')
 // on it) marked to draw in their own colour
 const construction = (scaffold.construction ?? []).filter((b) => b.step !== 'axes').map((b) =>
   b.step === 'scaffold loop planes' ? { ...b, step: 'scaffold planes', loop: true } : b.step === 'scaffold face planes' ? { ...b, step: 'scaffold planes' } : b);
-const CG_STEPS = ['scaffold planes', 'profiles', 'strips', 'seeding', 'widening', 'fill', 'overfill', 'competition', 'joints shortened', 'pieces refitted', 'simplest kinds', 'joining'];
+const CG_STEPS = ['scaffold planes', 'profiles', 'strips', 'seeding', 'widening', 'fill', 'joining'];
 // a child scaffold plane (reached along a profile from its parent) and its arrow: a teal beside the taken green
 const CG_OUTCOMES = { taken: '#3cb44b', child: '#1fa59a', held: '#f2a900', missed: '#e0453a' };
 const cgRoot = new THREE.Group();
@@ -730,134 +678,4 @@ const axObjects = axesBuilt.map((b) => {
   });
 }
 
-// ── the competition for the facets (vote.rs, compete): a view colouring each facet by how many votes claimed it, by
-// how narrowly it was won, by whether it lost a claim on its surface exactly, or by its owner after each round; click
-// a facet to list its claims and why the winner won ──
-const contest = scaffold.contest;
-if (!contest) document.querySelector('button[data-by="contest"]')?.remove();
-const ctFacets = new Map((contest?.facets ?? []).map(([t, winner, settled, claims]) =>
-  [t, { winner, settled, claims: claims.map(([vote, distance, hold, evidence]) => ({ vote, distance, hold, evidence })) }]));
-const ctRounds = contest?.rounds ?? [];
-const ctFinal = ctRounds[ctRounds.length - 1] ?? [];
-let ctMode = 'claims', ctRound = Math.max(0, ctRounds.length - 1);
-const ctVoteName = (i) => `vote ${i} (${contest.votes[i]?.kind ?? '?'})`;
-const ctHex = (h) => new THREE.Color(h);
-const CT_COLORS = { none: ctHex('#2a2a2a'), one: ctHex('#bdbdbd'), two: ctHex('#f2d200'), three: ctHex('#f28c00'), more: ctHex('#d7191c'),
-  lost: ctHex('#d7191c'), exact: ctHex('#2ca25f'), other: ctHex('#f2d200') };
-const ctVoteColor = (i) => i < 0 ? CT_COLORS.none : new THREE.Color().setHSL((i * 0.618034 + 0.13) % 1, 0.65, 0.55, THREE.SRGBColorSpace);
-// the claims that count (a barred one has no claim), the strongest first: evidence, then fewer degrees of freedom,
-// then the vote read first (the competition's own order)
-const ctBarred = (c) => c.hold === 'barred' || c.hold === 'outlined';
-const ctRanked = (f) => f.claims.filter((c) => !ctBarred(c))
-  .sort((a, b) => b.evidence - a.evidence || contest.votes[a.vote].dof - contest.votes[b.vote].dof || a.vote - b.vote);
-// lost an exact claim: a vote has it on its surface exactly, and the winner only within a tolerance
-const ctLostExact = (f) => f.winner >= 0 && f.claims.some((c) => c.vote !== f.winner && c.hold === 'exact')
-  && f.claims.find((c) => c.vote === f.winner)?.hold !== 'exact';
-// the winner's evidence over the strongest other claim's (Infinity: no other counts)
-function ctMargin(f) {
-  const r = ctRanked(f);
-  const w = r.find((c) => c.vote === f.winner), o = r.find((c) => c.vote !== f.winner);
-  if (!w) return 0;
-  return o ? w.evidence / Math.max(o.evidence, 1e-12) : Infinity;
-}
-function ctColor(t) {
-  const f = ctFacets.get(t);
-  if (ctMode === 'round') return ctVoteColor(ctRounds[ctRound]?.[t] ?? -1);
-  if (!f) return (ctFinal[t] ?? -1) < 0 ? CT_COLORS.none : CT_COLORS.one;
-  if (ctMode === 'claims') { const n = f.claims.length; return n === 2 ? CT_COLORS.two : n === 3 ? CT_COLORS.three : CT_COLORS.more; }
-  if (ctMode === 'exact') return ctLostExact(f) ? CT_COLORS.lost : f.claims.some((c) => c.hold === 'exact') ? CT_COLORS.exact : CT_COLORS.other;
-  // margin: red when won by a hair (x1), green from x3 up, blue when no other claim counted
-  const m = ctMargin(f);
-  if (m === Infinity) return ctHex('#3a7bd5');
-  const k = Math.max(0, Math.min(1, Math.log(Math.max(m, 1)) / Math.log(3)));
-  return new THREE.Color().setHSL(0.33 * k, 0.85, 0.5, THREE.SRGBColorSpace);
-}
-function ctColors() {
-  if (!contest) return;
-  root.traverse((o) => {
-    if (!o.isMesh) return;
-    const ids = contest.byGroup[o.userData.group ?? 'unpainted'];
-    if (!ids) return;
-    let attr = o.userData.contest;
-    if (!attr) attr = o.userData.contest = new THREE.BufferAttribute(new Float32Array(ids.length * 9), 3);
-    const col = attr.array;
-    for (let i = 0; i < ids.length; i++) {
-      const c = ctColor(ids[i]);
-      for (let k = 0; k < 3; k++) { col[i * 9 + k * 3] = c.r; col[i * 9 + k * 3 + 1] = c.g; col[i * 9 + k * 3 + 2] = c.b; }
-    }
-    attr.needsUpdate = true;
-  });
-}
-ctColors();
-const ctFmt = (x) => x === 0 ? '0' : Math.abs(x) < 1e-3 || Math.abs(x) >= 1e4 ? x.toExponential(2) : x.toPrecision(3);
-let ctPicked = null;
-// a facet's claims and why the winner won
-function ctExplain(t) {
-  const f = ctFacets.get(t);
-  const owner = ctFinal[t] ?? -1;
-  if (!f) return `facet ${t}: ` + (owner < 0 ? 'no vote claimed it.' : `only ${ctVoteName(owner)} claimed it.`);
-  const r = ctRanked(f);
-  const lines = [`facet ${t}: ${f.claims.length} claims; ` + (f.winner < 0 ? 'no winner.' : `won by ${ctVoteName(f.winner)}, settled after round ${f.settled + 1} of ${ctRounds.length}.`)];
-  const rows = [...f.claims].sort((a, b) => ctBarred(a) - ctBarred(b) || b.evidence - a.evidence);
-  for (const c of rows) {
-    const v = contest.votes[c.vote];
-    lines.push(`${c.vote === f.winner ? '★' : '·'} ${ctVoteName(c.vote)}: ${c.hold}, farthest corner ${ctFmt(c.distance)} mm (${ctFmt(c.distance / contest.tol)} x tol, its own ${ctFmt(v.tol / contest.tol)} x); ` +
-      `evidence ${ctFmt(c.evidence)} (came with ${ctFmt(v.evidence)}); claimed ${v.claimed}, kept ${v.kept}`);
-  }
-  const w = r.find((c) => c.vote === f.winner), o = r.find((c) => c.vote !== f.winner);
-  let why;
-  if (f.winner < 0) why = 'every claim barred.';
-  else if (!o) why = f.claims.length === 1 ? 'no other claim.'
-    : f.claims.some((c) => c.hold === 'outlined') ? 'it is inside the outline of a plane the sketch took as a face, and the winner is that plane: the other claims do not count.'
-    : 'the other claims are barred: they hold it only with their widened tolerance while a vote of more than a seed\'s patch has it exactly.';
-  else if (w.evidence > o.evidence) why = `the most evidence: ${ctFmt(w.evidence)} over ${ctFmt(o.evidence)} (x${ctFmt(w.evidence / Math.max(o.evidence, 1e-12))}).`;
-  else if (contest.votes[w.vote].dof < contest.votes[o.vote].dof) why = `evidence tied (${ctFmt(w.evidence)}): fewer degrees of freedom (${contest.votes[w.vote].dof} against ${contest.votes[o.vote].dof}).`;
-  else why = `evidence and degrees of freedom tied: read first.`;
-  lines.push('why: ' + why);
-  if (ctLostExact(f)) lines.push(`lost an exact claim: ${f.claims.filter((c) => c.hold === 'exact' && c.vote !== f.winner).map((c) => ctVoteName(c.vote)).join(', ')} has it exactly, the winner only ${f.claims.find((c) => c.vote === f.winner)?.hold}.`);
-  return lines.join('\n');
-}
-// the picked facet outlined
-const ctMark = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xff00ff, depthTest: false }));
-ctMark.renderOrder = 20; ctMark.visible = false; ctMark.raycast = () => {};
-scene.add(ctMark);
-function ctLegend() {
-  if (!contest) return;
-  let lost = 0, contested = ctFacets.size;
-  for (const f of ctFacets.values()) if (ctLostExact(f)) lost++;
-  const sw = (c) => `<span class="sw" style="background:#${c.getHexString(THREE.SRGBColorSpace)}"></span>`;
-  const KEYS = {
-    claims: `${sw(CT_COLORS.one)} one vote ${sw(CT_COLORS.two)} two ${sw(CT_COLORS.three)} three ${sw(CT_COLORS.more)} four or more ${sw(CT_COLORS.none)} none`,
-    margin: `won on evidence by ${sw(new THREE.Color().setHSL(0, 0.85, 0.5, THREE.SRGBColorSpace))} a hair … ${sw(new THREE.Color().setHSL(0.33, 0.85, 0.5, THREE.SRGBColorSpace))} x3 or more, ${sw(ctHex('#3a7bd5'))} the others barred; ${sw(CT_COLORS.one)} uncontested`,
-    exact: `${sw(CT_COLORS.lost)} lost an exact claim (${lost}) ${sw(CT_COLORS.exact)} an exact claim won ${sw(CT_COLORS.other)} no exact claim; ${sw(CT_COLORS.one)} uncontested`,
-    round: `each vote its own colour, ${sw(CT_COLORS.none)} none`,
-  };
-  const mode = (k, name) => `<button class="ctMode" data-mode="${k}"${ctMode === k ? ' style="font-weight:bold"' : ''}>${name}</button>`;
-  legend.innerHTML = `<div>The competition for the facets: ${contest.votes.length} votes, ${contested} facets claimed by two or more, ${lost} of them lost an exact claim; ${ctRounds.length} rounds.</div>` +
-    `<div class="nav">${mode('claims', 'Claims')} ${mode('margin', 'Margin')} ${mode('exact', 'Lost exact')} ${mode('round', 'Owner by round')}</div>` +
-    (ctMode === 'round' ? `<label class="guide">after round <input type="range" id="ctRound" min="0" max="${Math.max(0, ctRounds.length - 1)}" step="1" value="${ctRound}"> <span class="num" id="ctRoundV">${ctRound + 1}</span></label>` : '') +
-    `<div>${KEYS[ctMode]}</div><div>Click a facet for its claims.</div><div class="now" id="ctNow" style="white-space:pre-line"></div>`;
-  for (const b of legend.querySelectorAll('.ctMode')) b.addEventListener('click', () => { ctMode = b.dataset.mode; ctColors(); ctLegend(); });
-  const rs = legend.querySelector('#ctRound');
-  rs?.addEventListener('input', () => { ctRound = Number(rs.value); legend.querySelector('#ctRoundV').textContent = ctRound + 1; ctColors(); });
-  if (ctPicked !== null) legend.querySelector('#ctNow').textContent = ctExplain(ctPicked);
-}
-renderer.domElement.addEventListener('pointerup', (e) => {
-  if (colorBy !== 'contest' || !contest || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
-  const r = renderer.domElement.getBoundingClientRect();
-  ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
-  ray.setFromCamera(ptr, camera);
-  const hit = ray.intersectObject(root, true).find((h) => h.object.isMesh);
-  const ids = hit && contest.byGroup[hit.object.userData.group ?? 'unpainted'];
-  const t = ids?.[hit.faceIndex];
-  ctPicked = t ?? null;
-  ctMark.visible = t !== undefined;
-  if (t !== undefined) {
-    const pos = hit.object.geometry.getAttribute('position');
-    const pts = [0, 1, 2].map((k) => new THREE.Vector3().fromBufferAttribute(pos, hit.faceIndex * 3 + k).applyMatrix4(hit.object.matrixWorld));
-    ctMark.geometry.setFromPoints(pts);
-  }
-  const now = legend.querySelector('#ctNow');
-  if (now) now.textContent = t === undefined ? '' : ctExplain(t);
-});
 "##;

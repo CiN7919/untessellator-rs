@@ -6,7 +6,7 @@
 //! - `faces`, `<kind>_faces`: the true faces, all and by kind (the STEP's; a change means the labelling changed).
 //! - `recalled`, `<kind>_recalled`: the faces a vote recalls: a vote of the face's kind holding RECALL_SHARE of its
 //!   triangles (all three corners within the tolerance); `recalled_area`: their share of the labelled area.
-//! - `partition`: the share of the labelled area whose facet the competition gave to a vote recalling its true face:
+//! - `partition`: the share of the labelled area whose facet went to a vote recalling its true face:
 //!   what a solid built straight from the votes would get right.
 //! - `noise`: votes at least scaffold::THRESHOLD certain that recall no face; `votes`, `certain`: all votes and those.
 //! - `radius_err`: the largest radius error (cylinder, sphere, torus tube and ring) of a recalled face against its
@@ -153,7 +153,7 @@ fn score_votes(mesh: &Mesh, truth: &Truth, votes: &[Vote]) -> Row {
         row.insert(*COLUMNS.iter().find(|c| **c == format!("{name}_faces")).unwrap(), of_kind.len() as f64);
         row.insert(*COLUMNS.iter().find(|c| **c == format!("{name}_recalled")).unwrap(), of_kind.iter().filter(|&&f| recalled[f]).count() as f64);
     }
-    // the partition: each facet's vote after the competition (their supports are apart)
+    // the partition: each facet's vote as the passes leave it (their supports are apart)
     let mut owner = vec![usize::MAX; mesh.count];
     for (h, (_, support, _)) in helpers.iter().enumerate() {
         for &t in support {

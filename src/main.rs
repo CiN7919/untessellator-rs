@@ -229,7 +229,6 @@ fn run(
         if !quiet && tty && (last.elapsed().as_millis() > 500 || done == of) {
             let what = match stage {
                 Stage::Painting => "painting",
-                Stage::Fitting => "fitting",
                 Stage::Joining => "joining",
                 Stage::Building => "building the solid",
             };
@@ -282,7 +281,6 @@ fn run(
     let mut written = vec![write("glb", &glb)?, write("json", report.as_bytes())?];
     if html {
         let mut helpers = scaffold_viewer::votes_scaffold(&mesh, &painted, &votes, &[]);
-        helpers.contest = trace.take_contest();
         helpers.construction = trace.into_built();
         let sc = scaffold_viewer::scaffold_json(&mesh, &painted, &helpers);
         written.push(write("html", scaffold_viewer::scaffold_html(name, &glb, &report, None, &sc).as_bytes())?);
