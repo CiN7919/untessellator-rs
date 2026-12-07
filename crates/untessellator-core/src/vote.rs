@@ -8,7 +8,7 @@
 //! The evidence for a surface is the corners it passes through beyond its degrees of freedom, each worth more the
 //! wider it is against the tolerance: (distinct corners - dof) x ln(extent / tol) / ln(1e5).
 
-use super::deviation::{corner_dist, faces_along, holds_all, holds_facet, worst_distance};
+use super::deviation::{corner_dist, face_angle, faces_along, holds_all, holds_facet, worst_distance};
 use super::fit::{Fit, fit_region_as};
 use super::geom::*;
 use super::mesh::{Mesh, exact_key};
@@ -797,12 +797,23 @@ struct Score {
     perimeter: f64,
     rms: f64,
     worst: f64,
+    /// The facets' face angles (deviation::face_angle, degrees) against their votes' surfaces: the RMS, by area, and
+    /// the worst.
+    angle_rms: f64,
+    angle_worst: f64,
 }
 
 impl Score {
     fn say(&self, mesh: &Mesh) -> String {
         let tol = mesh.exact().max(f64::MIN_POSITIVE);
-        format!("perimeter {:.6}, rms {:.3}x the tolerance, worst {:.2}x", self.perimeter, self.rms / tol, self.worst / tol)
+        format!(
+            "perimeter {:.6}, rms {:.3}x the tolerance, worst {:.2}x, face angle rms {:.3} deg, worst {:.2} deg",
+            self.perimeter,
+            self.rms / tol,
+            self.worst / tol,
+            self.angle_rms,
+            self.angle_worst
+        )
     }
 }
 
@@ -926,8 +937,8 @@ impl Game {
     /// again from it alone, knowing its kind) and the votes fill until none can go on; past `budget` facets explored
     /// in all, a facet seeds its own plane instead: the first pass. Then, up to `passes` in all, passes reclaiming:
     /// each vote in turn overfills ([`Game::overfill`]: its neighbours merged whole where one fit holds both, then
-    /// facets claimed past it) and the fill goes on, while a pass makes the outlines shorter or the deviation lower
-    /// (Game::score; each pass told to the watch's debug). Returns the facets explored.
+    /// facets claimed past it) and the fill goes on, while a pass makes the outlines shorter, the deviation or the
+    /// face angles lower (Game::score; each pass told to the watch's debug). Returns the facets explored.
     fn play(&mut self, mesh: &Mesh, order: &[usize], budget: f64, passes: usize, watch: &Watch) -> usize {
         let mut work = 0usize;
         let mut charge = watch.charge("the game's fill");
@@ -952,7 +963,8 @@ impl Game {
             self.run(mesh, &mut charge, watch);
         }
         // the passes: the first, the fill above; then, up to `passes` in all, reclaiming each vote's neighbours (each
-        // vote in turn overfilling, then the fill), while one makes the outlines shorter or the deviation lower
+        // vote in turn overfilling, then the fill), while one makes the outlines shorter, the deviation or the face
+        // angles lower
         let mut was = self.score(mesh, watch);
         watch.note(|| format!("votes pass 1 (the fill): {} votes; {}", self.fill.count.iter().filter(|&&c| c > 0).count(), was.say(mesh)));
         for pass in 2..=passes {
@@ -969,10 +981,10 @@ impl Game {
                 break;
             }
             let now = self.score(mesh, watch);
-            let better = now.perimeter < was.perimeter || now.rms < was.rms;
+            let better = now.perimeter < was.perimeter || now.rms < was.rms || now.angle_rms < was.angle_rms;
             watch.note(|| {
                 format!(
-                    "votes pass {pass} (reclaiming): {} votes, {} merged, {} facets to claim, {} for compactness, {} refits, {} facets more filled; {} (perimeter {:+.2}%, rms {:+.2}%){}",
+                    "votes pass {pass} (reclaiming): {} votes, {} merged, {} facets to claim, {} for compactness, {} refits, {} facets more filled; {} (perimeter {:+.2}%, rms {:+.2}%, face angle rms {:+.2}%){}",
                     self.fill.count.iter().filter(|&&c| c > 0).count(),
                     self.merged - merged,
                     moved,
@@ -982,7 +994,8 @@ impl Game {
                     now.say(mesh),
                     change(now.perimeter, was.perimeter),
                     change(now.rms, was.rms),
-                    if better { "" } else { ": neither lower, the last pass" }
+                    change(now.angle_rms, was.angle_rms),
+                    if better { "" } else { ": none lower, the last pass" }
                 )
             });
             was = now;
@@ -994,10 +1007,11 @@ impl Game {
     }
 
     /// The painting as the fill has it: the outlines' length (each edge between two votes, or a vote and a facet
-    /// none has, once) and the facets' deviation from their votes' surfaces (each facet's farthest corner: the RMS,
-    /// by area, and the worst).
+    /// none has, once), the facets' deviation from their votes' surfaces (each facet's farthest corner: the RMS, by
+    /// area, and the worst), and their face angles against them (the RMS, by area, and the worst).
     fn score(&self, mesh: &Mesh, watch: &Watch) -> Score {
         let (mut perimeter, mut sq, mut area, mut worst) = (0.0, 0.0, 0.0, 0.0f64);
+        let (mut angle_sq, mut angle_worst) = (0.0, 0.0f64);
         for t in watch.indices(mesh.count) {
             let o = self.fill.owner[t];
             for e in &mesh.adjacency[t] {
@@ -1010,9 +1024,13 @@ impl Game {
                 sq += mesh.areas[t] * d * d;
                 area += mesh.areas[t];
                 worst = worst.max(d);
+                let a = face_angle(t, mesh, &v.surface);
+                angle_sq += mesh.areas[t] * a * a;
+                angle_worst = angle_worst.max(a);
             }
         }
-        Score { perimeter, rms: if area > 0.0 { (sq / area).sqrt() } else { 0.0 }, worst }
+        let rms = |sq: f64| if area > 0.0 { (sq / area).sqrt() } else { 0.0 };
+        Score { perimeter, rms: rms(sq), worst, angle_rms: rms(angle_sq), angle_worst }
     }
 
     /// The fill (and an overfill's claims) run until no vote can go on, the fill's arrays in the ledger.
