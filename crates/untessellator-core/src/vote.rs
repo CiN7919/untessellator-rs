@@ -1134,14 +1134,14 @@ impl Game {
     }
 
     /// Whether facet `u` going from vote `j` to vote `i` leaves both within the mesh's tolerance (the one asked for:
-    /// the worst corner of each one's facets after it) and makes the two more compact (the sum of their perimeters
-    /// over their areas goes down).
+    /// the worst corner of each one's facets after it), `u` facing along `i`'s surface (faces_along, the votes' face
+    /// angle), and makes the two more compact (the sum of their perimeters over their areas goes down).
     fn transfer_compacts(&self, u: usize, i: usize, j: usize, mesh: &Mesh, watch: &Watch) -> bool {
         let limit = mesh.exact();
         let (Some(a), Some(b)) = (self.fill.votes.get(i), self.fill.votes.get(j)) else { return false };
         let worst =
             |k: usize, s: &Surface| self.fill.facets(k, watch).into_iter().filter(|&t| t != u).map(|t| corner_dist(t, mesh, s)).fold(0.0, f64::max);
-        if corner_dist(u, mesh, &a.surface) > limit || worst(i, &a.surface) > limit || worst(j, &b.surface) > limit {
+        if !holds_facet(u, mesh, &a.surface, limit, self.fill.cos_tol) || worst(i, &a.surface) > limit || worst(j, &b.surface) > limit {
             return false;
         }
         let (Some(&oi), Some(&oj)) = (self.fill.outline.get(i), self.fill.outline.get(j)) else { return false };
