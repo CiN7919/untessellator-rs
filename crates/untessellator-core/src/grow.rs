@@ -1,4 +1,4 @@
-//! Growth's tolerances and crease barriers (js/regionGrow.js), which the votes use.
+//! Growth's tolerances and crease barriers (js/regionGrow.js), which the regions use.
 
 use super::mesh::Mesh;
 use super::surface::Kind;

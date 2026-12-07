@@ -1,9 +1,9 @@
-//! The first pass, before the votes. The planes: from the largest facet down, each facet no plane holds yet grows
+//! The first pass, before the regions. The planes: from the largest facet down, each facet no plane holds yet grows
 //! over the facets joined to it that its own plane holds, and the plane fitted on them grows again. Then each plane's
 //! outline: its boundary edges followed into loops, and each loop read as lines, arcs and circles through its
 //! vertices, which lie on the part's edges. Then the axes: each circle or arc turns round the line through its centre
 //! along its plane's normal, and the curves round one line (a hole's two rims, a boss's rounded corners) share it.
-//! The votes fit the surfaces of revolution about these axes too (vote.rs, explore; [`about`]).
+//! The regions fit the surfaces of revolution about these axes too (painting.rs, explore; [`about`]).
 
 use super::fit::fit_region_as;
 use super::geom::*;
@@ -14,9 +14,9 @@ use super::surface::{Kind, Surface};
 use super::watch::{Error, Watch};
 use std::collections::{HashMap, HashSet};
 
-/// The planes' own tolerance, x the diagonal, whatever the votes' (`Mesh::exact`, `--tol`): a plane is grown over the
+/// The planes' own tolerance, x the diagonal, whatever the regions' (`Mesh::exact`, `--tol`): a plane is grown over the
 /// facets within it, strictly, so no chord of a curved face joins a face. Its outline is read as lines, arcs and
-/// circles at the votes' tolerance, and the axes are found at it too. Fixed for now.
+/// circles at the regions' tolerance, and the axes are found at it too. Fixed for now.
 const SKETCH_TOL: f64 = 1e-5;
 /// A plane through more than this many distinct points is a face whatever is beside it: the big planes, taken the
 /// most points first, their outlines followed.
@@ -486,7 +486,7 @@ fn loop_planes(
         }
         let id = loops;
         loops += 1;
-        // its edges as the facets either side of each (the votes' first fill stops there)
+        // its edges as the facets either side of each (the regions' first fill stops there)
         let edges: Vec<(usize, usize)> = watch.watched(&chain).filter_map(|&e| Some((*facets[e].first()?, *facets[e].get(1)?))).collect();
         found.push(LoopPlane { surface: Surface::Plane { origin: p, normal: n }, edges });
         if trace.is_on() {
@@ -586,9 +586,9 @@ fn algebraic_circle(points: &[(f64, f64)], watch: &Watch) -> Option<([f64; 3], f
 /// A profile's piece read as a line again as an arc through its rings and the vertices bridging them (`bridged`, by
 /// edge: a surface meshed in no rows has its curve there, its rings only at its ends), when those vertices stray off
 /// the line by more than `tol` and an arc holds them: the circle through them all (circle_fit), holding the rings
-/// within `tol` and the bridging vertices within the votes' widest tolerance (vote.rs, SHORT_REACH times `tol`: a
+/// within `tol` and the bridging vertices within the regions' widest tolerance (painting.rs, SHORT_REACH times `tol`: a
 /// mesher leaves vertices a little off a face), with the tolerance it holds them within (WIDEN_MARGIN above the
-/// farthest, `tol` at least, as a vote widens its own). The vertices must show an arc, as any three points lie on a
+/// farthest, `tol` at least, as a region widens its own). The vertices must show an arc, as any three points lie on a
 /// circle: spread along it (three heights and three radii at least: an extrusion's vertices lie at its two ends'
 /// heights only), or, too few for that, the arc tangent to the way the profile goes before and after it (`ends`, in
 /// height and radius), as a chamfer's chord is not. A vertex far off an arc the others agree on (a mesher's misplaced
@@ -637,7 +637,7 @@ fn bridged_arc(
     if !spread_out && (before.is_none() || after.is_none()) {
         return (figure, tol);
     }
-    let widest = super::vote::SHORT_REACH * tol;
+    let widest = super::painting::SHORT_REACH * tol;
     let mut rings_of: Vec<(f64, f64)> = watch.watched(edges_of).filter_map(|&e| rings.get(e)).copied().collect();
     rings_of.push(b);
     let fit = |bridge: &[(f64, f64)]| {
@@ -701,7 +701,7 @@ fn bridged_arc(
             *p = at(onto(o));
         }
     }
-    arc_on(&pts, widest, watch).map_or((figure, tol), |(f, worst)| (f, (super::vote::WIDEN_MARGIN * worst).clamp(tol, widest)))
+    arc_on(&pts, widest, watch).map_or((figure, tol), |(f, worst)| (f, (super::painting::WIDEN_MARGIN * worst).clamp(tol, widest)))
 }
 
 /// The turns round an axis through `center` of `points` (from `u` toward `n`, both across it), sorted (the same
@@ -1074,7 +1074,7 @@ struct Chain {
 /// within `tol`; PROFILE_RING_POINTS corners at least round an axis, BESIDE_RING_POINTS beside a piece), the rings
 /// chained along the facets' edges into paths, and each path read as lines and arcs (pieces) in a half-plane through
 /// the axis, or square to the piece. Round an axis, each piece is the surface it sweeps (a line a cylinder, a cone or a
-/// flat ring, an arc a torus or a sphere): the votes' (Profile). When recording, each path's rings where its pieces
+/// flat ring, an arc a torus or a sphere): the regions' (Profile). When recording, each path's rings where its pieces
 /// meet and its ends are its joints (Chain): the scaffold planes are read from them (trees). Each path, piece and ring
 /// between pieces recorded.
 ///
@@ -1709,29 +1709,6 @@ impl Turning {
         }
         trace.extend(records);
         (axes, found, chains)
-    }
-}
-
-/// How many of `s`'s parameters a known axis describes: a cylinder's, cone's or torus's own axis on one (its
-/// direction and its place across it: 4), a sphere's centre on one (its place across it: 2); else none. On one: parallel
-/// and within AXIS_SLACK tolerances of it across the part, as the curves round one axis are.
-pub(crate) fn axis_described(s: &Surface, mesh: &Mesh, axes: &[Axis], watch: &Watch) -> usize {
-    if axes.is_empty() {
-        return 0;
-    }
-    let (slack, angle) = axis_slack(mesh);
-    match *s {
-        Surface::Cylinder { axis, point, .. } | Surface::Cone { axis, apex: point, .. } | Surface::Torus { axis, center: point, .. } => {
-            if watch.watched(axes).any(|a| a.holds_line(point, axis, slack, angle)) { 4 } else { 0 }
-        }
-        Surface::Sphere { center, .. } => {
-            if watch.watched(axes).any(|a| axial(center, a.point, a.direction).1 <= slack) {
-                2
-            } else {
-                0
-            }
-        }
-        Surface::Plane { .. } => 0,
     }
 }
 

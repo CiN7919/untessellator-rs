@@ -2,7 +2,7 @@
 //! number of threads ever changes an answer.
 //!
 //! With the `parallel` feature (the default) the work runs on rayon, in whatever pool the caller runs it in:
-//! `pool.install(|| vote::surfaces(..))` paints on that pool, else on rayon's global one (RAYON_NUM_THREADS, or every
+//! `pool.install(|| painting::surfaces(..))` paints on that pool, else on rayon's global one (RAYON_NUM_THREADS, or every
 //! core). The library builds no pool and reads no setting: choosing them is the application's. A pool of one thread,
 //! or a platform that can start none (WebAssembly without threads), runs it all on the calling thread. Without the
 //! feature everything runs on the calling thread, and the crate depends on nothing.

@@ -1,5 +1,5 @@
 //! Untessellator's geometry in Rust, math only (no files, no processes): paint a triangle mesh into face groups by
-//! the surfaces its facets vote for (vote.rs), each group on an analytic surface (plane, cylinder, cone, sphere,
+//! the surfaces its facets lie on (painting.rs), each group on an analytic surface (plane, cylinder, cone, sphere,
 //! torus), and rebuild the part as a solid ([`reconstruct`] does all of it for a mesh given as points and triangles).
 //! Its fitters and mesh model are a port of the studio's JavaScript (js/meshCore.js, js/gaussMap.js, js/regionGrow.js).
 //!
@@ -32,12 +32,12 @@ pub mod measurements;
 pub mod mesh;
 pub mod on_surface;
 pub mod paint;
+pub mod painting;
 mod par;
 pub mod scaffold;
 pub mod sketch;
 pub mod surface;
 pub mod validate;
-pub mod vote;
 pub mod watch;
 
 /// What [`reconstruct`] made of a mesh: the part as faces on fitted surfaces, with their edges and
@@ -48,8 +48,8 @@ pub struct Reconstruction {
     pub tolerance: f64,
 }
 
-/// `triangles` over `positions` (mm) painted into face groups by the votes (vote.rs), each on a plane, cylinder,
-/// cone, sphere or torus that holds its vertices within `tolerance` (or a vote's own, up to 2.5 times it) (or, for a fit that is only
+/// `triangles` over `positions` (mm) painted into face groups by the regions (painting.rs), each on a plane, cylinder,
+/// cone, sphere or torus that holds its vertices within `tolerance` (or a region's own, up to 2.5 times it) (or, for a fit that is only
 /// doubtful, within the doubt band of [`deviation`]), and described as one closed solid on those
 /// surfaces. Freeform forms are not fitted: a face no primitive holds stays the mesh's planar
 /// facets. The tolerance is kept at most 1e-2 of the mesh's diagonal (beyond that a surface holds
@@ -106,8 +106,8 @@ pub fn reconstruct_watched(
     if solidity.bodies != 1 {
         return Err(format!("the mesh is {} separate bodies: reconstruct rebuilds one", solidity.bodies).into());
     }
-    let votes = vote::surfaces(&mesh, watch)?;
-    let painted = vote::painted(&mesh, &votes, watch)?;
+    let regions = painting::surfaces(&mesh, watch)?;
+    let painted = painting::painted(&mesh, &regions, watch)?;
     let brep = brep::build_watched(&mesh, &painted, watch)?;
     if brep.bodies != 1 {
         return Err(format!("the mesh is {} separate bodies: reconstruct rebuilds one", brep.bodies).into());

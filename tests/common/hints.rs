@@ -77,14 +77,14 @@ pub fn ci_file(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("ci").join(name)
 }
 
-/// The mesh painted by the votes at its tolerance (vote::surfaces, vote::painted).
+/// The mesh painted by the regions at its tolerance (painting::surfaces, painting::painted).
 pub fn painted(mesh: &Mesh) -> untessellator::paint::Painted {
     use untessellator::watch::Watch;
-    let votes = untessellator::vote::surfaces(mesh, &Watch::none()).expect("never cancelled");
-    untessellator::vote::painted(mesh, &votes, &Watch::none()).expect("never cancelled")
+    let regions = untessellator::painting::surfaces(mesh, &Watch::none()).expect("never cancelled");
+    untessellator::painting::painted(mesh, &regions, &Watch::none()).expect("never cancelled")
 }
 
-/// Paints a part as CI does, after its hints: by the votes, at the tolerance recorded (`recorded`, x the diagonal)
+/// Paints a part as CI does, after its hints: by the regions, at the tolerance recorded (`recorded`, x the diagonal)
 /// when there is one, else at the mesh's; within the default memory quota (watch::default_quota). With the most
 /// memory it held at once (bytes, the watch's ledger). Err past the memory quota or the CPU budget (paint_full).
 pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> Result<(untessellator::paint::Painted, usize), String> {
@@ -92,7 +92,7 @@ pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> Result<(untessellator::p
     Ok((painted, memory))
 }
 
-/// paint, with the votes as the viewer's helpers (scaffold_viewer::votes_scaffold); Err past the memory quota or the
+/// paint, with the regions as the viewer's helpers (scaffold_viewer::regions_scaffold); Err past the memory quota or the
 /// part's CPU budget (timing::budget: run it on the thread it is charged to, as timing::on_one_thread does).
 #[allow(clippy::type_complexity)] // reason: the painting, its helpers and its memory, used once each
 pub fn paint_full(
@@ -131,11 +131,15 @@ pub fn paint_full(
         ),
         _ => e.to_string(),
     };
-    let votes =
-        untessellator::vote::surfaces_set(mesh, &watch, &untessellator::vote::Settings { scaffold: scaffolded(), ..Default::default() }, &trace)
-            .map_err(&why)?;
-    let painted = untessellator::vote::painted_traced(mesh, &votes, &watch, &trace).map_err(&why)?;
-    let mut helpers = untessellator::scaffold_viewer::votes_scaffold(mesh, &painted, &votes, &[]);
+    let regions = untessellator::painting::surfaces_set(
+        mesh,
+        &watch,
+        &untessellator::painting::Settings { scaffold: scaffolded(), ..Default::default() },
+        &trace,
+    )
+    .map_err(&why)?;
+    let painted = untessellator::painting::painted_traced(mesh, &regions, &watch, &trace).map_err(&why)?;
+    let mut helpers = untessellator::scaffold_viewer::regions_scaffold(mesh, &painted, &regions, &[]);
     helpers.construction = trace.into_built();
     Ok((painted, Some(helpers), watch.peak()))
 }

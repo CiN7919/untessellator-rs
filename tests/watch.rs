@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use untessellator::watch::{Error, Progress, Stage, Watch};
-use untessellator::{brep, mesh::Mesh, reconstruct, reconstruct_watched, step, stl, vote};
+use untessellator::{brep, mesh::Mesh, painting, reconstruct, reconstruct_watched, step, stl};
 
 /// A closed part as reconstruct's input, with its tolerance (1e-5 x its diagonal).
 fn part(name: &str) -> (Vec<[f64; 3]>, Vec<[u32; 3]>, f64) {
@@ -131,8 +131,8 @@ fn probe_longest_stretch_between_asks() {
         let watch = Watch::new(&ask, &tell);
         let started = Instant::now();
         pool.install(|| {
-            let votes = vote::surfaces(&mesh, &watch).unwrap();
-            let painted = vote::painted(&mesh, &votes, &watch).unwrap();
+            let regions = painting::surfaces(&mesh, &watch).unwrap();
+            let painted = painting::painted(&mesh, &regions, &watch).unwrap();
             let _ = brep::build_watched(&mesh, &painted, &watch);
         });
         let mut s = state.into_inner().unwrap();

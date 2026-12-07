@@ -8,7 +8,7 @@ use common::testdata;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use untessellator::watch::{Error, Watch, default_quota};
-use untessellator::{mesh::Mesh, paint::Painted, stl, vote};
+use untessellator::{mesh::Mesh, paint::Painted, painting, stl};
 
 /// The heap now and at its peak (since last reset), as allocated through this binary.
 struct Counting;
@@ -61,8 +61,8 @@ fn mesh(name: &str) -> Mesh {
 
 /// The painting under `watch`.
 fn paint(mesh: &Mesh, watch: &Watch) -> Result<Painted, Error> {
-    let votes = vote::surfaces(mesh, watch)?;
-    vote::painted(mesh, &votes, watch)
+    let regions = painting::surfaces(mesh, watch)?;
+    painting::painted(mesh, &regions, watch)
 }
 
 /// The ledger's peak painting `name` on a pool of `threads`.

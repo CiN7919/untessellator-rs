@@ -235,7 +235,7 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
     s
 }
 
-/// `tol`: the group's own tolerance (a vote's), written as "tol" only when it has one.
+/// `tol`: the group's own tolerance (a region's), written as "tol" only when it has one.
 fn group_deviation_json(d: &untessellator_core::measurements::GroupDeviation, tol: Option<f64>) -> String {
     format!(
         "{{\"verdict\":\"{}\",\"max\":{},\"rms\":{},\"p95\":{},\"mean\":{},\"maxRel\":{}{}}}",

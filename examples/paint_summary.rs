@@ -1,4 +1,4 @@
-//! Paints testdata/SampleBracket.stl with the votes (built in, so it runs where there are no files, as under WASI) and prints its
+//! Paints testdata/SampleBracket.stl with the regions (built in, so it runs where there are no files, as under WASI) and prints its
 //! groups and a hash of every facet's group. ci/check.sh runs it natively and as WebAssembly (wasm32-wasip1, under
 //! Node, with threads asked for that WASI cannot start) and requires the same lines from both.
 
@@ -6,8 +6,8 @@ fn main() {
     let data = include_bytes!("../testdata/SampleBracket.stl");
     let mesh = untessellator::mesh::Mesh::new(untessellator::stl::parse(data).expect("SampleBracket.stl")).expect("whole facets");
     let watch = untessellator::watch::Watch::none();
-    let votes = untessellator::vote::surfaces(&mesh, &watch).expect("never cancelled");
-    let painted = untessellator::vote::painted(&mesh, &votes, &watch).expect("never cancelled");
+    let regions = untessellator::painting::surfaces(&mesh, &watch).expect("never cancelled");
+    let painted = untessellator::painting::painted(&mesh, &regions, &watch).expect("never cancelled");
     // FNV-1a over the owners
     let hash = painted
         .owner

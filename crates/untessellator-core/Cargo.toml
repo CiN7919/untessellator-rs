@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/romanjumper/untessellator-rs"
-description = "Untessellator's geometry, math only: paint a triangle mesh into face groups by the surfaces its facets vote for (planes, cylinders, cones, spheres, tori), and rebuild the part as a B-rep solid."
+description = "Untessellator's geometry, math only: paint a triangle mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori), and rebuild the part as a B-rep solid."
 keywords = ["mesh", "cad", "brep", "surface-fitting", "reverse-engineering"]
 categories = ["graphics", "science", "mathematics"]
 

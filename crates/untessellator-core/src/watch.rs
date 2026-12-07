@@ -7,14 +7,14 @@
 //! count only rises; a report behind the furthest one is dropped, so reports from several threads arrive in order.
 //! The work reads no clock: how often to ask, and when to give up, are the caller's.
 //!
-//! How often it asks: a loop whose length grows with the input (facets, vertices, edges, groups, votes, points of an
+//! How often it asks: a loop whose length grows with the input (facets, vertices, edges, groups, regions, points of an
 //! outline) runs in spans of at most [`ASK_EVERY`] iterations ([`Watch::spans`], or [`Watch::ticks`] for the
 //! iterations it is about to run), and each thread counts the iterations it runs, nested loops' together: it asks
 //! `cancelled` whenever its count passes ASK_EVERY. Once stopped, every span and tick says so at once: the loops end,
 //! a fit returns none (and is not kept), and the stage's [`Watch::check`] returns the error. A loop whose length is a
 //! constant under ASK_EVERY (a facet's corners, a surface's parameters, the kinds) needs no span.
 //!
-//! It keeps a ledger of the memory the work holds: its large structures (the mesh, the sketch, the votes, the
+//! It keeps a ledger of the memory the work holds: its large structures (the mesh, the sketch, the regions, the
 //! painting), each as the bytes its lengths take, set by the stage holding it
 //! ([`Watch::hold`]), and the arrays a loop fills while it runs ([`Watch::charge`]: set as the loop grows them, at its
 //! spans, and let go when the loop ends): the sum now, and its peak. Counted from lengths, the ledger is the same on
@@ -40,9 +40,9 @@ thread_local! {
 /// What the work is doing, in the order it does it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stage {
-    /// Facets seeding votes (vote.rs), of the mesh's facets.
+    /// Facets seeding regions (painting.rs), of the mesh's facets.
     Painting,
-    /// The votes made groups (each vote's connected parts), of that one step.
+    /// The regions made groups (each region's connected parts), of that one step.
     Grouping,
     /// The steps building the solid's faces, edges and vertices, of all the steps.
     Building,
@@ -55,20 +55,20 @@ pub enum Holder {
     Mesh,
     /// The first pass's planes, axes, profiles and fillets (sketch.rs).
     Sketch,
-    /// The votes' facets.
-    Votes,
+    /// The regions' facets.
+    Regions,
     /// The groups painted.
     Painting,
 }
 
 impl Holder {
-    const ALL: [Holder; 4] = [Holder::Mesh, Holder::Sketch, Holder::Votes, Holder::Painting];
+    const ALL: [Holder; 4] = [Holder::Mesh, Holder::Sketch, Holder::Regions, Holder::Painting];
 
     pub fn name(self) -> &'static str {
         match self {
             Holder::Mesh => "the mesh",
             Holder::Sketch => "the sketch",
-            Holder::Votes => "the votes",
+            Holder::Regions => "the regions",
             Holder::Painting => "the painting",
         }
     }

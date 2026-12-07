@@ -1,4 +1,4 @@
-//! A painting: the mesh's facets in face groups, each with its surface (vote.rs paints it).
+//! A painting: the mesh's facets in face groups, each with its surface (painting.rs paints it).
 
 use super::fit::Fit;
 use super::surface::Kind;
@@ -15,7 +15,7 @@ pub struct Group {
     /// Largest distance of its vertices from its surface.
     pub max_deviation: f64,
     pub typed_by: &'static str,
-    /// The tolerance (model units) its surface holds it within when it has one of its own (a vote's, vote.rs), else
+    /// The tolerance (model units) its surface holds it within when it has one of its own (a region's, painting.rs), else
     /// None: the mesh's. The deviation verdicts judge it against this.
     pub tol: Option<f64>,
 }

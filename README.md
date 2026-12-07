@@ -1,7 +1,7 @@
 # untessellator-rs
 
 Untessellator's geometry in Rust, as a command-line tool and a library. It loads an STL (or an OpenCTM file) and paints it into face
-groups by the surfaces its facets vote for, each group on an analytic surface: plane, cylinder, cone, sphere or
+groups by the surfaces its facets lie on, each group on an analytic surface: plane, cylinder, cone, sphere or
 torus. A group that no surface holds has no surface. It can also write the painted part as a STEP solid.
 
 It is a port of the geometry in the [Untessellator studio](https://github.com/h0witzer/Untessellator)'s JavaScript,
@@ -14,7 +14,7 @@ A Cargo workspace of four crates:
 
 | Crate | What it holds |
 |---|---|
-| `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the sketch, the votes, fitting, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its features: `parallel` (default: rayon's threads) and `trace` (the construction geometry recorded for a viewer; off unless asked for). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
+| `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the sketch, the regions, fitting, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its features: `parallel` (default: rayon's threads) and `trace` (the construction geometry recorded for a viewer; off unless asked for). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
 | `untessellator-export` (`crates/untessellator-export`) | The file formats: STL and OpenCTM in (`stl`, `ctm`: MG1, the lossless method, through the `openctm` crate); out the JSON report, GLB and HTML viewer (`report`, with the construction geometry drawn by `scaffold_viewer`) and the solid as STEP AP214 (`step`). Builds for WebAssembly. |
 | `untessellator-solidcraft` (`crates/untessellator-solidcraft`) | `solidcraft-cli`: builds a STEP solid in SolidCraft and reads back its measure. |
 | `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate` (its default feature `trace` turns on the core's, for the viewer), and a library re-exporting the other three (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
@@ -24,8 +24,8 @@ A program that only paints and fits depends on `untessellator-core` alone:
 ```rust
 let mesh = untessellator_core::mesh::Mesh::new(positions)?; // 9 numbers per triangle
 let watch = untessellator_core::watch::Watch::none();       // or Watch::new(cancelled, progress)
-let votes = untessellator_core::vote::surfaces(&mesh, &watch)?;
-let painted = untessellator_core::vote::painted(&mesh, &votes, &watch)?;
+let regions = untessellator_core::painting::surfaces(&mesh, &watch)?;
+let painted = untessellator_core::painting::painted(&mesh, &regions, &watch)?;
 let solid = untessellator_core::brep::build(&mesh, &painted)?; // and untessellator_export::step::write(&solid, name)
 ```
 
@@ -48,7 +48,7 @@ This writes three files to `out/`:
 |---|---|
 | `SampleBracket.glb` | The part as glTF binary, one coloured node per face group, named by type and number from 1 (`Cylinder 3`). Its `extras` hold the group id (from 0, as in the JSON) and type, and each corner carries `_LEVEL`, its deviation level. Any glTF viewer opens it. |
 | `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`), memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle) and the fillet guide's spines (`spines`). |
-| `SampleBracket.html` | A self-contained viewer embedding both. Orbit the part, colour it by group, type, fit verdict, deviation heat map or surface (open with `#type`, `#fit`, `#deviation` or `#surface` to start there), and click a face or a list row to see the group's surface (the Surface view draws it whole). Under **Construction geometry** (all of it off until turned on): the votes with the evidence each gathered, and every surface and curve each stage built on the way to them, stage by stage, each taken, child, held or missed (the sketch's scaffold face planes and scaffold loop planes, axes, profiles, fillet strips, then seeding, widening, fill, merges), and the fillet guide. A scaffold face plane has facets lying on it; a scaffold loop plane only a closed loop of the mesh's edges. They form trees read from the profiles: each section (round an axis, or beside a straight piece of an outline) runs from plane to plane through the rings where it turns; those rings joined into closed loops on one plane are scaffold loop planes, and a path's end on a scaffold face plane reaches that plane. Along each path its planes are neighbours, and from a root (the largest scaffold face plane in no tree yet) each one's neighbours in no tree are its children (teal, not green, with an arrow to the parent; a scaffold loop plane lime and thicker, a paler lime as a child, under the same checkbox). The **Competition** view colours each facet by the votes that claimed it, how narrowly it was won, whether it lost a claim on its surface exactly, or its owner after each round; click a facet for its claims and why the winner won. It loads three.js from jsDelivr. |
+| `SampleBracket.html` | A self-contained viewer embedding both. Orbit the part, colour it by group, type, fit verdict, deviation heat map or surface (open with `#type`, `#fit`, `#deviation` or `#surface` to start there), and click a face or a list row to see the group's surface (the Surface view draws it whole). Under **Construction geometry** (all of it off until turned on): the regions, each in a colour of its own, and every surface and curve each stage built on the way to them, stage by stage, each taken, child, held or missed (the sketch's scaffold face planes and scaffold loop planes, axes, profiles, fillet strips, then seeding, widening, fill, merges), and the fillet guide. A scaffold face plane has facets lying on it; a scaffold loop plane only a closed loop of the mesh's edges. They form trees read from the profiles: each section (round an axis, or beside a straight piece of an outline) runs from plane to plane through the rings where it turns; those rings joined into closed loops on one plane are scaffold loop planes, and a path's end on a scaffold face plane reaches that plane. Along each path its planes are neighbours, and from a root (the largest scaffold face plane in no tree yet) each one's neighbours in no tree are its children (teal, not green, with an arrow to the parent; a scaffold loop plane lime and thicker, a paler lime as a child, under the same checkbox). The **Competition** view colours each facet by the regions that claimed it, how narrowly it was won, whether it lost a claim on its surface exactly, or its owner after each round; click a facet for its claims and why the winner won. It loads three.js from jsDelivr. |
 
 Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`, `--threads <n>`,
 `--no-html`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled (the
@@ -59,7 +59,7 @@ the part's diagonal, at most 1e-2 ×; a smaller value is taken as the default (b
 decides). Raise it only for a part whose mesh you know is that coarse: groups within it join and count as on their
 surface. A group is likely wrong past 1e-3 × the diagonal, or past twice the tolerance when that is more (from
 5e-4 ×, for a scan or a very coarse mesh), so a doubtful band stays above it. A mesher leaves vertices a little off
-a face along its seams, so each vote widens its own tolerance, up to 2.5 times this one, where its face goes on just
+a face along its seams, so each region widens its own tolerance, up to 2.5 times this one, where its face goes on just
 past it, and its group is judged against that.
 
 `--memory` stops the painting, with exit code 3, once the structures it counts hold more than that much (default
@@ -69,7 +69,7 @@ past it, and its group is judged against that.
 see [Solid output](#solid-output). It checks the mesh first (`brep::check`) and refuses one that is no solid before
 painting it, writing nothing.
 
-## The votes
+## The painting
 
 The painter, in `crates/untessellator-core/src/`:
 
@@ -84,28 +84,28 @@ The painter, in `crates/untessellator-core/src/`:
      rings: a misplaced vertex is left out, and a single vertex is accepted where the arc is tangent at both ends.
    - **Fillet strips.** Narrow planes between two others are read as a fillet meshed in one chord where the mesh
      shows the curve, else as a chamfer.
-2. **The seeding** (`vote.rs`). The fillets and the profiles' surfaces are votes. Then, from the largest facet
-   down, each facet no vote holds yet seeds a patch round it. Each kind is fitted to it, also about the axes near
-   it, and grown, and the fit with the most evidence becomes a vote. Evidence is corners held against the
-   parameters a fit costs; a surface on a known axis does not pay for what the axis describes.
-3. **Widening.** Each vote widens its own tolerance, up to 2.5 times the mesh's, where its face goes on just past
+2. **The seeding** (`painting.rs`). The fillets and the profiles' surfaces are regions. Then, from the largest facet
+   down, each facet no region holds yet seeds a patch round it. Each kind is fitted to it, also about the axes near
+   it, and grown as it doubles, and the simplest kind that still holds all of it at the last size any did becomes
+   a region.
+3. **Widening.** Each region widens its own tolerance, up to 2.5 times the mesh's, where its face goes on just past
    it.
-4. **The passes.** The votes fill until none can go on; then each vote overfills, its neighbours no larger than it
+4. **The passes.** The regions fill until none can go on; then each region overfills, its neighbours no larger than it
    are merged whole where one fit holds both (the simplest kind that does, unless a more complex one is 1.2 times
-   closer), and facets are claimed past it where they fit it better or make the two more compact. The votes go to
+   closer), and facets are claimed past it where they fit it better or make the two more compact. The regions go to
    the painting as these passes leave them.
 
-`vote::painted` then makes each vote's connected pieces groups (`paint.rs`: the painting's types); nothing is
-joined or smoothed after the votes.
+`painting::painted` then makes each region's connected pieces groups (`paint.rs`: the painting's types); nothing is
+joined or smoothed after the regions.
 
-No freeform surface is fitted: `freeform.rs` is kept as a library of fitters, used by nothing yet. `vote::surfaces_traced`
+No freeform surface is fitted: `freeform.rs` is kept as a library of fitters, used by nothing yet. `painting::surfaces_traced`
 and `painted_traced` record the construction geometry the viewer draws (`scaffold.rs`), with the core's `trace` feature;
 off, or without it, they record nothing and the painting is the same. Progress, stopping and the memory quota go
 through the watch, with or without it.
 
-`ci/vote-check.sh` (not in the gate) scores the votes themselves against every gallery part's STEP faces
-(`tests/gallery/votes.rs`): faces recalled, area partitioned right, noise and parameter errors, against
-`ci/vote/gallery-baseline.tsv`.
+`ci/region-check.sh` (not in the gate) scores the regions themselves against every gallery part's STEP faces
+(`tests/gallery/regions.rs`): faces recalled, area partitioned right, noise and parameter errors, against
+`ci/region/gallery-baseline.tsv`.
 
 ## Solid output
 
@@ -202,7 +202,7 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 
 - **Per corner:** log10 of that distance, the heat map's level (one colour stop per decade from 1e-7).
 - **Per group:** max, RMS, 95th percentile and mean over its distinct vertices, and a verdict from its farthest one
-  against its tolerance (the mesh's, or its vote's widened one):
+  against its tolerance (the mesh's, or its region's widened one):
   - *on its surface* (`on` in the JSON) up to that tolerance;
   - *doubtful* (`maybe`) up to 1e-3 of the diagonal, or twice the tolerance when that is more;
   - *likely wrong* (`off`) past that (the export check's bars);
@@ -223,8 +223,8 @@ In `crates/untessellator-core/src/` unless said:
 | `grow.rs`: crease barriers, low-poly tolerances | `regionGrow.js` (`paintFrom`) |
 | `measurements.rs`: corner levels, group verdicts, facet angles and distances, outlines (perimeter, turning) | `studio/studio.js` |
 | `sketch.rs`: the first pass: scaffold face planes and their outlines, axes, the sections (profiles and the rings where they turn), scaffold loop planes, fillet strips, scaffold plane trees | (not in the studio) |
-| `vote.rs`: the votes, the painter; `paint.rs`: the painting's types | (not in the studio) |
-| `scaffold.rs`: the facet tests, and the construction geometry and votes the viewer draws; `scaffold_viewer.rs` (untessellator-export) draws them | (not in the studio) |
+| `painting.rs`: the regions, the painter; `paint.rs`: the painting's types | (not in the studio) |
+| `scaffold.rs`: the facet tests, and the construction geometry and regions the viewer draws; `scaffold_viewer.rs` (untessellator-export) draws them | (not in the studio) |
 | `on_surface.rs`: a pointer to `measurements.rs` | (not in the studio) |
 | `freeform.rs`: B-spline forms (extrusion, ruled, patch) as a library, used by nothing yet | (not in the studio) |
 | `guide.rs`: the fillet guide, each round's spine | (not in the studio) |
@@ -239,15 +239,15 @@ In `crates/untessellator-core/src/` unless said:
 
 ## Differences from the studio
 
-- **No learned models, no seed fills.** The studio's auto-paint loop and its models are not ported: the facets vote
-  for surfaces instead (see [The votes](#the-votes)).
+- **No learned models, no seed fills.** The studio's auto-paint loop and its models are not ported: the facets are
+  painted by the surfaces they lie on instead (see [The painting](#the-painting)).
 - **Short, smooth outlines.** Groups should have outlines as short and smooth as their tolerance allows, and that
   outranks deviation under a micrometre.
   - `measurements.rs` measures both: the *perimeter* (the length of the boundary between groups, each edge once) and the
     *turns* (its total turning, in turns: a circular edge is 1; corners where three groups meet don't count).
   - The report has them as `outline`, the CLI prints them, and every baseline has them as `perimeter` and `turns`
     (lower is better), with the true faces' `*_truth` as the target.
-  - The votes' passes keep them short: merges and claims while the outlines get shorter (no separate smoothing
+  - The regions' passes keep them short: merges and claims while the outlines get shorter (no separate smoothing
     pass).
 - **Stopping and memory.** A caller can stop the core at any moment through its `watch::Watch`.
   - No loop runs more than 1000 iterations without asking the watch, so `Error::Cancelled` comes back within
@@ -255,11 +255,11 @@ In `crates/untessellator-core/src/` unless said:
   - Every array that grows with the input is counted in a ledger as it fills, from lengths, so the count is the same
     on every machine. Past the quota the run stops with `Error::OverQuota`.
   - The watch is told each stage's progress.
-- **Threads.** `par.rs` spreads the independent work over rayon's threads: the fits of each vote's kinds, the six
+- **Threads.** `par.rs` spreads the independent work over rayon's threads: the fits of each region's kinds, the six
   axis searches of a cylinder or cone fit, the refits after the competition.
   - Results are gathered in serial order, so the output is the same on any number of threads.
   - The core builds no pool and reads no setting. It runs on the pool it is called in, which the application
-    chooses (`pool.install(|| vote::surfaces(..))`), else on rayon's global one (`RAYON_NUM_THREADS`, or every
+    chooses (`pool.install(|| painting::surfaces(..))`), else on rayon's global one (`RAYON_NUM_THREADS`, or every
     core). The CLI's `--threads <n>` paints on a pool of n.
   - A pool of one thread, or a platform that can start none (WebAssembly without threads), runs it all on the
     calling thread. Built without its `parallel` feature (`default-features = false`), the core always does, and
@@ -273,7 +273,7 @@ In `crates/untessellator-core/src/` unless said:
   a mesher puts a plane's vertices on it exactly (residuals of 0 to a few µm), while a curved face's lie on it only
   as well as its source allows.
   - Estimate a plane tolerance and a curve tolerance from the mesh: the sketch's big planes' residuals, and its
-    confident curved votes'. Keep each between a float floor and today's tolerance as a ceiling.
+    confident curved regions'. Keep each between a float floor and today's tolerance as a ceiling.
   - Use each for its kind everywhere a tolerance is used: growing, holding, widening, the passes' merges and
     claims, and each group's verdict. Report both, and keep `--tol` and the `tol=` hints as the ceiling.
   - A widened plane would then no longer reach a seam facet that lies on the cylinder beside it.
@@ -282,7 +282,7 @@ In `crates/untessellator-core/src/` unless said:
   - Measure the ledger's peak per triangle (`memory.perTriangle` in each report) on every test, extended and
     gallery part with no quota, leaving out the hint-skipped parts.
   - Set the base and per-triangle constants with a margin above the largest, and update the usage text with them.
-- **Bound the votes' work on large gears.** Seven gears of the extended set are skipped as too slow for the votes
+- **Bound the regions' work on large gears.** Seven gears of the extended set are skipped as too slow for the painting
   (`ci/hints.tsv`).
 
 ## CI
@@ -331,7 +331,7 @@ On your own machine every part's painting time is checked too (`tests/common/tim
 set skips it too), the watchdog only stopping a part that hangs for half an hour.
 
 Outside the gate:
-- `ci/vote-check.sh`: the votes against the gallery's STEP faces.
+- `ci/region-check.sh`: the regions against the gallery's STEP faces.
 - `ci/equivalence.sh <commit>`: a change meant to change no output, checked. It paints every part as built from
   that commit and from the working tree, and compares the files and the CPU each took.
 
@@ -347,7 +347,7 @@ paint it with that tolerance, as `--tol` does. Each line says why.
 - **Skipped:**
   - gallery parts whose STEP has freeform faces, or whose mesh is too coarse to paint automatically;
   - the Galaxy watch stand, whose ruled and other freeform faces are no longer fitted;
-  - eight gears: seven too slow for the votes for now, and the worm gear, whose helical flanks are patches.
+  - eight gears: seven too slow for the painting for now, and the worm gear, whose helical flanks are patches.
 
 ## The gallery, the private set and the extended set
 

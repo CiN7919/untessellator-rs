@@ -1,4 +1,4 @@
-//! Deep CI: the votes' painting against the Untessellator Gallery's parts library (the `gallery` submodule), and the
+//! Deep CI: the regions' painting against the Untessellator Gallery's parts library (the `gallery` submodule), and the
 //! private collection's annotated parts (stls_collection_private/annotated/, where it is checked out), each part
 //! scored face by face against its original CAD. Run it with `ci/check.sh`, which extracts the gallery's parts first
 //! and takes them by size group (tests/common/groups.rs); ignored by a plain `cargo test`.
@@ -22,12 +22,12 @@
 mod groups;
 #[path = "../common/hints.rs"]
 mod hints;
+mod regions;
 #[path = "../common/shared.rs"]
 mod shared;
 mod step;
 #[path = "../common/timing.rs"]
 mod timing;
-mod votes;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;

@@ -1,4 +1,4 @@
-//! untessellator: paint an STL (or OpenCTM) mesh into face groups by the surfaces its facets vote for, each on an analytic surface.
+//! untessellator: paint an STL (or OpenCTM) mesh into face groups by the surfaces its facets lie on, each on an analytic surface.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,7 +8,7 @@ use std::time::Instant;
 use untessellator::scaffold::Trace;
 use untessellator::solidcraft::bodies;
 use untessellator::watch::{Error, Progress, Stage, Watch, default_quota};
-use untessellator::{export, measurements, mesh::Mesh, scaffold_viewer, solidcraft, stl, vote};
+use untessellator::{export, measurements, mesh::Mesh, painting, scaffold_viewer, solidcraft, stl};
 
 /// SIGINT, SIGTERM and SIGHUP received: the first cancels the painting (it stops at its next check and the run ends
 /// with CANCELLED), a second ends the process at once.
@@ -20,8 +20,8 @@ const OVER_QUOTA: u8 = 3;
 const USAGE: &str = "\
 Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--scaffold] [--passes <n>] [--max-face-angle <deg>] [--no-html] [-q]
 
-Paints the mesh into face groups by the surfaces its facets vote for (planes, cylinders, cones, spheres, tori;
-the rest no surface), each vote widening its own tolerance up to 2.5x --tol where its face goes on just past it,
+Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
+the rest no surface), each region widening its own tolerance up to 2.5x --tol where its face goes on just past it,
 and writes:
   <dir>/<name>.glb    the part, one coloured node per face group (any glTF viewer)
   <dir>/<name>.json   every group's type, surface parameters and fit quality
@@ -36,7 +36,7 @@ Options:
                     within it join, and are counted on their surface. At most 1e-2 x the diagonal; past 1e-3
                     (a scan, a very coarse mesh) a group is likely wrong only past twice the tolerance.
   --memory <MB>     stop, with exit code 3, once the painting holds more than this much memory (as it counts its
-                    own structures: the mesh, the sketch, the votes, the painting); default 64 MB + 16 KB a
+                    own structures: the mesh, the sketch, the regions, the painting); default 64 MB + 16 KB a
                     triangle. The memory grows with the triangles, not the tolerance: try again with a
                     larger --memory, or a mesh of fewer triangles
   --solid           also write <dir>/<name>.step, the part as a solid: each group on its surface a face, its edges
@@ -45,10 +45,10 @@ Options:
                     and report the solid. A mesh that is no solid (open, not manifold, a body enclosing no
                     volume) is refused first, before painting, its defects counted, and nothing is written
   --threads <n>     paint on n threads (default: $RAYON_NUM_THREADS, else every core); the result is the same
-  --scaffold        paint with the scaffold planes: each face plane set aside as a vote of its own, and walls for
-                    the fill (by default without them; the sketch's axes, profiles and fillet strips seed votes
+  --scaffold        paint with the scaffold planes: each face plane set aside as a region of its own, and walls for
+                    the fill (by default without them; the sketch's axes, profiles and fillet strips seed regions
                     either way)
-  --passes <n>      at most n votes passes: the first fill, then passes reclaiming neighbours while one makes
+  --passes <n>      at most n regions passes: the first fill, then passes reclaiming neighbours while one makes
                     the outlines shorter or the deviation lower (default 8; 1: the fill alone)
   --max-face-angle <deg>
                     the most a facet may lean from the surface holding it: its normal against the surface's at
@@ -71,7 +71,7 @@ fn main() -> ExitCode {
     let mut tol: Option<f64> = None;
     let mut threads: Option<usize> = None;
     let mut memory: Option<usize> = None;
-    let mut settings = vote::Settings::default();
+    let mut settings = painting::Settings::default();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -202,7 +202,7 @@ fn run(
     memory: Option<usize>,
     html: bool,
     solid: bool,
-    settings: &vote::Settings,
+    settings: &painting::Settings,
     quiet: bool,
 ) -> Result<(), Error> {
     let started = Instant::now();
@@ -232,7 +232,7 @@ fn run(
                 Stage::Grouping => "grouping",
                 Stage::Building => "building the solid",
             };
-            eprint!("\r\x1b[Kvotes: {what} {:>5.1}% ({done} of {of})", 100.0 * done as f64 / of.max(1) as f64);
+            eprint!("\r\x1b[Kpainting: {what} {:>5.1}% ({done} of {of})", 100.0 * done as f64 / of.max(1) as f64);
             *last = Instant::now();
         }
     };
@@ -258,8 +258,8 @@ fn run(
     }
     // the viewer's construction geometry: every surface each stage fits, recorded only when there is a viewer
     let trace = if html { Trace::on() } else { Trace::off() };
-    let votes = vote::surfaces_set(&mesh, &watch, settings, &trace)?;
-    let painted = vote::painted_traced(&mesh, &votes, &watch, &trace)?;
+    let regions = painting::surfaces_set(&mesh, &watch, settings, &trace)?;
+    let painted = painting::painted_traced(&mesh, &regions, &watch, &trace)?;
     let secs = started.elapsed().as_secs_f64();
     if !quiet && tty {
         eprint!("\r\x1b[K");
@@ -280,7 +280,7 @@ fn run(
     };
     let mut written = vec![write("glb", &glb)?, write("json", report.as_bytes())?];
     if html {
-        let mut helpers = scaffold_viewer::votes_scaffold(&mesh, &painted, &votes, &[]);
+        let mut helpers = scaffold_viewer::regions_scaffold(&mesh, &painted, &regions, &[]);
         helpers.construction = trace.into_built();
         let sc = scaffold_viewer::scaffold_json(&mesh, &painted, &helpers);
         written.push(write("html", scaffold_viewer::scaffold_html(name, &glb, &report, None, &sc).as_bytes())?);
@@ -307,10 +307,10 @@ fn run(
     if !quiet {
         let counts = untessellator::paint::type_counts(&painted.groups);
         eprintln!(
-            "{} groups in {:.2} s from {} votes: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} with no surface{}",
+            "{} groups in {:.2} s from {} regions: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} with no surface{}",
             painted.groups.len(),
             secs,
-            votes.len(),
+            regions.len(),
             counts[0],
             counts[1],
             counts[2],
@@ -336,7 +336,7 @@ fn run(
             watch.peak() as f64 / mesh.count.max(1) as f64,
             watch.quota().unwrap_or(0) as f64 / 1e6
         );
-        // a non-planar group of one facet: no face, a sign of a vote gone astray (validate.rs, single-facet)
+        // a non-planar group of one facet: no face, a sign of a region gone astray (validate.rs, single-facet)
         for i in untessellator::validate::validate(&mesh, &painted, &dev, &watch).iter().filter(|i| i.check == "single-facet") {
             eprintln!("warning: {}", i.message);
         }

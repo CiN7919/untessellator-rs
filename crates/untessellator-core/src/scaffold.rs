@@ -1,5 +1,5 @@
-//! Helper geometry the viewer draws over the part (scaffold_viewer.rs): the votes (vote.rs) as surfaces, each with
-//! its evidence and certainty; the construction geometry every stage fits on the way to them ([`Trace`]); and the
+//! Helper geometry the viewer draws over the part (scaffold_viewer.rs): the regions (painting.rs) as surfaces; the
+//! construction geometry every stage fits on the way to them ([`Trace`]); and the
 //! tests a surface holding a facet passes.
 
 use super::fit::Fit;
@@ -7,9 +7,6 @@ use super::geom::*;
 use super::mesh::Mesh;
 use super::surface::Surface;
 use std::sync::{Mutex, PoisonError};
-
-/// The certainty (1 - e^-evidence) a helper needs to be shown as one that painted.
-pub const THRESHOLD: f64 = 0.5;
 
 /// The coarse paint: groups of facets, each with the surface it was flooded with (None: a facet no ring fitted).
 #[derive(Clone, Debug, Default)]
@@ -52,16 +49,13 @@ impl Shape {
     }
 }
 
-/// A piece of helper geometry and how certain it is.
+/// A piece of helper geometry.
 #[derive(Clone, Debug)]
 pub struct Helper {
     pub id: usize,
     pub shape: Shape,
-    /// The evidence for it, which only grows, and its certainty, 1 - e^-evidence.
-    pub evidence: f64,
-    pub certainty: f64,
-    /// Each piece of evidence: what it was and how much.
-    pub log: Vec<(String, f64)>,
+    /// What is known of it, a line each.
+    pub log: Vec<String>,
     /// The coarse groups it was read from.
     pub groups: Vec<usize>,
     /// A surface's facets it holds exactly (sorted), and their area.
@@ -83,13 +77,11 @@ impl Helper {
     }
 }
 
-/// What the viewer draws over the part: helpers (the votes, vote.rs) and a coarse paint (none for the votes).
+/// What the viewer draws over the part: helpers (the regions, painting.rs) and a coarse paint (none for the regions).
 #[derive(Clone, Debug, Default)]
 pub struct Scaffold {
     pub coarse: Coarse,
     pub helpers: Vec<Helper>,
-    /// The certainty a helper needs to be shown as one that painted (THRESHOLD).
-    pub threshold: f64,
     /// The construction geometry of every stage, in the order it was fitted (none unless traced).
     pub construction: Vec<Built>,
 }
@@ -109,11 +101,11 @@ pub enum Step {
     Profiles,
     /// A narrow plane between two others read as a fillet's chord or a chamfer (sketch.rs, strips).
     Strips,
-    /// A seed: the sketch's fillets and profiles, or a facet no vote holds explored (vote.rs, explore).
+    /// A seed: the sketch's fillets and profiles, or a facet no region holds explored (painting.rs, explore).
     Seeding,
-    /// A vote fitted again at its own, wider tolerance (vote.rs, widen).
+    /// A region fitted again at its own, wider tolerance (painting.rs, widen).
     Widening,
-    /// The votes filling from their seeds, the best-joined facet first (vote.rs, Game::play).
+    /// The regions filling from their seeds, the best-joined facet first (painting.rs, Game::play).
     Fill,
 }
 
@@ -214,7 +206,7 @@ impl Figure {
     }
 }
 
-/// What a stage built on the way to the votes: the figure, the facets it was fitted on, tried on or runs along
+/// What a stage built on the way to the regions: the figure, the facets it was fitted on, tried on or runs along
 /// (sorted), what it was for, and what became of it.
 #[derive(Clone, Debug)]
 pub struct Built {

@@ -1,29 +1,29 @@
-//! The votes' quality (crates/untessellator-core/src/vote.rs; experimental): the surfaces the facets vote for,
+//! The regions' quality (crates/untessellator-core/src/painting.rs; experimental): the surfaces the facets lie on,
 //! nothing painted, scored against each gallery part's original STEP faces (labelled as in main.rs). Run it with
-//! `ci/vote-check.sh`, against ci/vote/gallery-baseline.tsv; not part of ci/check.sh.
+//! `ci/region-check.sh`, against ci/region/gallery-baseline.tsv; not part of ci/check.sh.
 //!
 //! Per part:
 //! - `faces`, `<kind>_faces`: the true faces, all and by kind (the STEP's; a change means the labelling changed).
-//! - `recalled`, `<kind>_recalled`: the faces a vote recalls: a vote of the face's kind holding RECALL_SHARE of its
+//! - `recalled`, `<kind>_recalled`: the faces a region recalls: a region of the face's kind holding RECALL_SHARE of its
 //!   triangles (all three corners within the tolerance); `recalled_area`: their share of the labelled area.
-//! - `partition`: the share of the labelled area whose facet went to a vote recalling its true face:
-//!   what a solid built straight from the votes would get right.
-//! - `noise`: votes at least scaffold::THRESHOLD certain that recall no face; `votes`, `certain`: all votes and those.
+//! - `partition`: the share of the labelled area whose facet went to a region recalling its true face:
+//!   what a solid built straight from the regions would get right.
+//! - `regions`: how many regions.
 //! - `radius_err`: the largest radius error (cylinder, sphere, torus tube and ring) of a recalled face against its
 //!   STEP surface, in tolerances; `axis_err`: the largest axis error (cylinder, cone, torus), in degrees; `angle_err`:
 //!   the largest cone half-angle error, in degrees.
 //!
 //! Anything worse than the baseline fails: fewer faces recalled (in all or of a kind), less area recalled or
-//! partitioned, more noise, a parameter error more than ERR_FACTOR times its baseline and above its floor, a changed
-//! face count; and a part slower than its recorded time (tests/common/timing.rs; ci/vote/gallery-timing.tsv).
-//! Regenerate only for an intended change: `ci/vote-check.sh --update`.
+//! partitioned, a parameter error more than ERR_FACTOR times its baseline and above its floor, a changed
+//! face count; and a part slower than its recorded time (tests/common/timing.rs; ci/region/gallery-timing.tsv).
+//! Regenerate only for an intended change: `ci/region-check.sh --update`.
 
 use super::*;
-use untessellator::vote::{Vote, surfaces};
+use untessellator::painting::{Region, surfaces};
 
 use untessellator::watch::Watch;
 
-/// A vote recalls a true face when it holds this share of the face's triangles.
+/// A region recalls a true face when it holds this share of the face's triangles.
 const RECALL_SHARE: f64 = 0.9;
 /// A parameter error is worse when it grows past this factor of its baseline and its floor.
 const ERR_FACTOR: f64 = 2.0;
@@ -33,15 +33,13 @@ const DEGREE_FLOOR: f64 = 0.01;
 const KINDS: [(Kind, &str); 5] =
     [(Kind::Plane, "plane"), (Kind::Cylinder, "cylinder"), (Kind::Cone, "cone"), (Kind::Sphere, "sphere"), (Kind::Torus, "torus")];
 
-const COLUMNS: [&str; 24] = [
+const COLUMNS: [&str; 22] = [
     "triangles",
     "faces",
     "recalled",
     "recalled_area",
     "partition",
-    "votes",
-    "certain",
-    "noise",
+    "regions",
     "plane_faces",
     "plane_recalled",
     "cylinder_faces",
@@ -63,12 +61,12 @@ const COLUMNS: [&str; 24] = [
 /// The columns that are not compared: the time (checked against the timing file) and what only describes the part.
 const NOT_COMPARED: [&str; 3] = ["seconds", "triangles", "tol_rel"];
 
-fn vote_baseline_path() -> PathBuf {
-    root().join("ci/vote/gallery-baseline.tsv")
+fn region_baseline_path() -> PathBuf {
+    root().join("ci/region/gallery-baseline.tsv")
 }
 
-fn vote_timing_path() -> PathBuf {
-    root().join("ci/vote/gallery-timing.tsv")
+fn region_timing_path() -> PathBuf {
+    root().join("ci/region/gallery-timing.tsv")
 }
 
 /// The axis of a rotational surface (None for a plane or a sphere).
@@ -89,19 +87,17 @@ fn radius_errors(a: &Surface, b: &Surface) -> Vec<f64> {
     }
 }
 
-/// How a set of surfaces (each with the facets it holds and its certainty) recalls a part's true faces: per face,
-/// the surfaces that recall it; per surface, whether it recalls one. `own`: each surface's own tolerance (model units,
-/// a vote's `tol`), when it has one; a face's triangles are held within it, or within the part's when larger.
+/// How a set of surfaces (each with the facets it holds) recalls a part's true faces: per face, the surfaces that
+/// recall it. `own`: each surface's own tolerance (model units,
+/// a region's `tol`), when it has one; a face's triangles are held within it, or within the part's when larger.
 struct Matched {
     by_face: Vec<Vec<usize>>,
-    real: Vec<bool>,
 }
 
-fn matched(mesh: &Mesh, truth: &Truth, tris_of: &[Vec<usize>], helpers: &[(Surface, Vec<usize>, f64)], own: &[f64]) -> Matched {
+fn matched(mesh: &Mesh, truth: &Truth, tris_of: &[Vec<usize>], helpers: &[(Surface, Vec<usize>)], own: &[f64]) -> Matched {
     let part = (ON_FACE * mesh.diagonal).max(mesh.exact());
     let mut by_face = vec![Vec::new(); truth.kind.len()];
-    let mut real = vec![false; helpers.len()];
-    for (h, (s, support, _)) in helpers.iter().enumerate() {
+    for (h, (s, support)) in helpers.iter().enumerate() {
         let tol = own.get(h).map_or(part, |&o| o.max(part));
         let holds = |s: &Surface, t: usize| (0..3).all(|c| s.distance(mesh.corner(t, c)).abs() <= tol);
         let mut faces: Vec<usize> = support.iter().map(|&t| truth.label[t]).filter(|&f| f != usize::MAX).collect();
@@ -111,11 +107,10 @@ fn matched(mesh: &Mesh, truth: &Truth, tris_of: &[Vec<usize>], helpers: &[(Surfa
             let n = tris_of[f].iter().filter(|&&t| holds(s, t)).count();
             if s.kind() == truth.kind[f] && n as f64 >= RECALL_SHARE * tris_of[f].len() as f64 {
                 by_face[f].push(h);
-                real[h] = true;
             }
         }
     }
-    Matched { by_face, real }
+    Matched { by_face }
 }
 
 /// Each true face's triangles.
@@ -130,12 +125,11 @@ fn face_tris(truth: &Truth) -> Vec<Vec<usize>> {
 }
 
 /// One part's row.
-fn score_votes(mesh: &Mesh, truth: &Truth, votes: &[Vote]) -> Row {
-    let threshold = untessellator::scaffold::THRESHOLD;
+fn score_regions(mesh: &Mesh, truth: &Truth, regions: &[Region]) -> Row {
     let tol = mesh.exact();
-    let helpers: Vec<(Surface, Vec<usize>, f64)> = votes.iter().map(|v| (v.surface, v.support.clone(), v.certainty())).collect();
+    let helpers: Vec<(Surface, Vec<usize>)> = regions.iter().map(|v| (v.surface, v.support.clone())).collect();
     let tris_of = face_tris(truth);
-    let own: Vec<f64> = votes.iter().map(|v| v.tol).collect();
+    let own: Vec<f64> = regions.iter().map(|v| v.tol).collect();
     let m = matched(mesh, truth, &tris_of, &helpers, &own);
     let area = |tris: &[usize]| tris.iter().map(|&t| mesh.areas[t]).sum::<f64>();
     let labelled: f64 = tris_of.iter().map(|t| area(t)).sum();
@@ -153,9 +147,9 @@ fn score_votes(mesh: &Mesh, truth: &Truth, votes: &[Vote]) -> Row {
         row.insert(*COLUMNS.iter().find(|c| **c == format!("{name}_faces")).unwrap(), of_kind.len() as f64);
         row.insert(*COLUMNS.iter().find(|c| **c == format!("{name}_recalled")).unwrap(), of_kind.iter().filter(|&&f| recalled[f]).count() as f64);
     }
-    // the partition: each facet's vote as the passes leave it (their supports are apart)
+    // the partition: each facet's region as the passes leave it (their supports are apart)
     let mut owner = vec![usize::MAX; mesh.count];
-    for (h, (_, support, _)) in helpers.iter().enumerate() {
+    for (h, (_, support)) in helpers.iter().enumerate() {
         for &t in support {
             owner[t] = h;
         }
@@ -165,10 +159,7 @@ fn score_votes(mesh: &Mesh, truth: &Truth, votes: &[Vote]) -> Row {
         .map(|t| mesh.areas[t])
         .sum();
     row.insert("partition", if labelled > 0.0 { right / labelled } else { 0.0 });
-    let certain: Vec<usize> = (0..helpers.len()).filter(|&h| helpers[h].2 >= threshold).collect();
-    row.insert("votes", helpers.len() as f64);
-    row.insert("certain", certain.len() as f64);
-    row.insert("noise", certain.iter().filter(|&&h| !m.real[h]).count() as f64);
+    row.insert("regions", helpers.len() as f64);
     // parameter errors of the recalled faces against their STEP surfaces
     let (mut radius_err, mut axis_err, mut angle_err) = (0.0f64, 0.0f64, 0.0f64);
     for (f, hs) in m.by_face.iter().enumerate() {
@@ -192,54 +183,47 @@ fn score_votes(mesh: &Mesh, truth: &Truth, votes: &[Vote]) -> Row {
     row
 }
 
-/// The part's votes and their scores, at the default tolerance (or the part's tol= hint): each vote widens its own.
-fn vote_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<(Row, f64), String> {
+/// The part's regions and their scores, at the default tolerance (or the part's tol= hint): each region widens its own.
+fn region_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<(Row, f64), String> {
     let mut mesh = Mesh::new(stl::load(&step::mesh_path(dir).ok_or("no input.stl or input.ctm")?)?)?;
     let name = dir.file_name().unwrap().to_string_lossy();
     hints::apply(hints, &name, &mut mesh);
     let text = step::read_original(dir)?;
     let truth = label(&mesh, &step::parse(&text)?)?;
-    let (votes, seconds) = timing::on_one_thread(|| surfaces(&mesh, &Watch::none()));
-    let votes = votes.map_err(|e| e.to_string())?;
-    // VOTE_PAGES=<dir>: each part's page, the votes' painting with the votes as helpers, each saying which true face
+    let (regions, seconds) = timing::on_one_thread(|| surfaces(&mesh, &Watch::none()));
+    let regions = regions.map_err(|e| e.to_string())?;
+    // REGION_PAGES=<dir>: each part's page, the regions' painting with the regions as helpers, each saying which true face
     // it recalls, beside the CAD view
-    if let Some(pages) = std::env::var_os("VOTE_PAGES") {
-        let painted = untessellator::vote::painted(&mesh, &votes, &Watch::none()).unwrap();
+    if let Some(pages) = std::env::var_os("REGION_PAGES") {
+        let painted = untessellator::painting::painted(&mesh, &regions, &Watch::none()).unwrap();
         let dev = untessellator::measurements::measure(&mesh, &painted, &untessellator::watch::Watch::none());
-        let helpers: Vec<(Surface, Vec<usize>, f64)> = votes.iter().map(|v| (v.surface, v.support.clone(), v.certainty())).collect();
+        let helpers: Vec<(Surface, Vec<usize>)> = regions.iter().map(|v| (v.surface, v.support.clone())).collect();
         let tris_of = face_tris(&truth);
-        let own: Vec<f64> = votes.iter().map(|v| v.tol).collect();
+        let own: Vec<f64> = regions.iter().map(|v| v.tol).collect();
         let m = matched(&mesh, &truth, &tris_of, &helpers, &own);
-        let mut notes: Vec<Vec<String>> = vec![Vec::new(); votes.len()];
+        let mut notes: Vec<Vec<String>> = vec![Vec::new(); regions.len()];
         for (f, hs) in m.by_face.iter().enumerate() {
             for &h in hs {
                 notes[h].push(format!("recalls true face {f} ({:?}, {} facets)", truth.kind[f], tris_of[f].len()));
             }
         }
-        for (h, n) in notes.iter_mut().enumerate() {
+        for n in notes.iter_mut() {
             if n.is_empty() {
-                n.push(
-                    if helpers[h].2 >= untessellator::scaffold::THRESHOLD {
-                        "NOISE: recalls no true face"
-                    } else {
-                        "recalls no true face (uncertain)"
-                    }
-                    .into(),
-                );
+                n.push("recalls no true face".into());
             }
         }
-        let scaffold = untessellator::scaffold_viewer::votes_scaffold(&mesh, &painted, &votes, &notes);
+        let scaffold = untessellator::scaffold_viewer::regions_scaffold(&mesh, &painted, &regions, &notes);
         write_page(Path::new(&pages), &name, &mesh, &painted, Some(&scaffold), &dev, &truth, &text)?;
     }
-    let mut row = score_votes(&mesh, &truth, &votes);
+    let mut row = score_regions(&mesh, &truth, &regions);
     row.insert("seconds", seconds);
     Ok((row, seconds))
 }
 
-fn vote_table(rows: &BTreeMap<String, Result<Row, String>>) -> String {
+fn region_table(rows: &BTreeMap<String, Result<Row, String>>) -> String {
     let mut s = String::from(
-        "# The votes' quality per gallery part (tests/gallery/votes.rs: what the columns are). Regenerate only for an\n\
-         # intended change: ci/vote-check.sh --update\n",
+        "# The regions' quality per gallery part (tests/gallery/regions.rs: what the columns are). Regenerate only for an\n\
+         # intended change: ci/region-check.sh --update\n",
     );
     s.push_str("part");
     for c in COLUMNS.iter().filter(|c| **c != "seconds") {
@@ -257,8 +241,8 @@ fn vote_table(rows: &BTreeMap<String, Result<Row, String>>) -> String {
     s
 }
 
-fn read_vote_baseline() -> BTreeMap<String, Row> {
-    let Ok(text) = std::fs::read_to_string(vote_baseline_path()) else {
+fn read_region_baseline() -> BTreeMap<String, Row> {
+    let Ok(text) = std::fs::read_to_string(region_baseline_path()) else {
         return BTreeMap::new();
     };
     let mut lines = text.lines().filter(|l| !l.starts_with('#'));
@@ -274,7 +258,7 @@ fn read_vote_baseline() -> BTreeMap<String, Row> {
         .collect()
 }
 
-fn compare_votes(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &mut Vec<String>) {
+fn compare_regions(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &mut Vec<String>) {
     for c in COLUMNS.iter().filter(|c| !NOT_COMPARED.contains(c)) {
         let (Some(&b), Some(&v)) = (base.get(c), cur.get(c)) else { continue };
         if b == v || (b.is_nan() && v.is_nan()) {
@@ -286,7 +270,6 @@ fn compare_votes(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, not
             c if c.ends_with("_faces") => true,
             c if c == "recalled" || c.ends_with("_recalled") => v < b,
             "recalled_area" | "partition" => v < b - SHARE_SLACK,
-            "noise" => v > b,
             "radius_err" => v > ERR_FACTOR * b && v > RADIUS_FLOOR,
             "axis_err" | "angle_err" => v > ERR_FACTOR * b && v > DEGREE_FLOOR,
             _ => false,
@@ -330,19 +313,19 @@ fn each_part<T: Send>(parts: &[String], work: impl Fn(&str) -> T + Sync) -> BTre
 }
 
 #[test]
-#[ignore = "the votes' check: run ci/vote-check.sh"]
-fn votes_against_the_baseline() {
+#[ignore = "the regions' check: run ci/region-check.sh"]
+fn regions_against_the_baseline() {
     let only = std::env::var("GALLERY_ONLY").ok();
     let hints = hints::read(&root().join("ci/hints.tsv"));
     let parts = gallery_parts(only.as_deref(), &hints);
     assert!(!parts.is_empty(), "no parts in {} (run ci/gallery-extract.sh)", cache().display());
-    let recorded = timing::read(&vote_timing_path());
+    let recorded = timing::read(&region_timing_path());
     let updating = std::env::var_os("UPDATE_BASELINE").is_some();
     let dir = cache();
     let started = std::time::Instant::now();
     let results = each_part(&parts, |name| {
         let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
-        let r = vote_part(&dir.join(name), &hints);
+        let r = region_part(&dir.join(name), &hints);
         drop(watchdog);
         r
     });
@@ -370,35 +353,35 @@ fn votes_against_the_baseline() {
         let (f, r) = (sum(&format!("{name}_faces")), sum(&format!("{name}_recalled")));
         println!("  {name:<9} {r:>6} of {f:>6} recalled ({:.1}%)", 100.0 * r / f.max(1.0));
     }
-    let report = root().join("target/vote-report.tsv");
-    let _ = std::fs::write(&report, vote_table(&results));
+    let report = root().join("target/region-report.tsv");
+    let _ = std::fs::write(&report, region_table(&results));
     println!("this run: {}", report.display());
 
     let errors: Vec<String> = results.iter().filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}"))).collect();
     let (slow, time_notes) = if only.is_none() && !timing::updating() {
-        timing::compare("votes", &recorded, &times)
+        timing::compare("regions", &recorded, &times)
     } else {
-        let (w, n) = timing::compare("votes subset", &recorded, &times);
-        (w.into_iter().filter(|x| !x.starts_with("votes subset")).collect(), n)
+        let (w, n) = timing::compare("regions subset", &recorded, &times);
+        (w.into_iter().filter(|x| !x.starts_with("regions subset")).collect(), n)
     };
     if timing::updating() && only.is_none() {
-        timing::write(&vote_timing_path(), &times);
-        println!("wrote {}", vote_timing_path().display());
+        timing::write(&region_timing_path(), &times);
+        println!("wrote {}", region_timing_path().display());
     }
     if updating {
         assert!(only.is_none(), "not writing a baseline from a GALLERY_ONLY run");
         assert!(errors.is_empty(), "parts failed, not writing a baseline:\n{}", errors.join("\n"));
-        std::fs::write(vote_baseline_path(), vote_table(&results)).unwrap();
-        println!("wrote {}", vote_baseline_path().display());
+        std::fs::write(region_baseline_path(), region_table(&results)).unwrap();
+        println!("wrote {}", region_baseline_path().display());
         return;
     }
-    let base = read_vote_baseline();
+    let base = read_region_baseline();
     let (mut worse, mut notes) = (errors, time_notes);
     worse.extend(slow);
     for (name, r) in &results {
         let Ok(row) = r else { continue };
         match base.get(name) {
-            Some(b) => compare_votes(name, b, row, &mut worse, &mut notes),
+            Some(b) => compare_regions(name, b, row, &mut worse, &mut notes),
             None => worse.push(format!("{name}: not in the baseline")),
         }
     }
@@ -412,29 +395,29 @@ fn votes_against_the_baseline() {
     }
     assert!(
         worse.is_empty(),
-        "\n{} regression(s) against ci/vote/gallery-baseline.tsv:\n  {}\nIf the change is intended, regenerate with \
-         ci/vote-check.sh --update and commit the baseline diff.\n",
+        "\n{} regression(s) against ci/region/gallery-baseline.tsv:\n  {}\nIf the change is intended, regenerate with \
+         ci/region-check.sh --update and commit the baseline diff.\n",
         worse.len(),
         worse.join("\n  ")
     );
 }
 
-/// The tolerances (x the diagonal) the sweep votes each part at, beside the recorded one and the truth's.
+/// The tolerances (x the diagonal) the sweep regions each part at, beside the recorded one and the truth's.
 const SWEEP: [f64; 8] = [1e-5, 1.5e-5, 2e-5, 3e-5, 5e-5, 1e-4, 2e-4, 5e-4];
 
-/// Whether the votes' tolerance is right, against the STEP: each annotated part's real precision (each facet's
+/// Whether the regions' tolerance is right, against the STEP: each annotated part's real precision (each facet's
 /// distance to the nearest of its STEP's surfaces, the 99.9th percentile over the facets within 1e-3 x the diagonal
-/// of one: farther ones lie on freeform faces), and its votes' painting scored at each tolerance of SWEEP, at the one
-/// recorded in the vote baseline, and just above the real precision. Writes
-/// target/vote-tolerance.tsv: `cargo test --release --test gallery -- --ignored --nocapture
-/// votes::votes_tolerance_sweep` (GALLERY_ONLY as above).
+/// of one: farther ones lie on freeform faces), and its regions' painting scored at each tolerance of SWEEP, at the one
+/// recorded in the region baseline, and just above the real precision. Writes
+/// target/region-tolerance.tsv: `cargo test --release --test gallery -- --ignored --nocapture
+/// regions::regions_tolerance_sweep` (GALLERY_ONLY as above).
 #[test]
-#[ignore = "a measure: the votes' tolerance against the STEP"]
-fn votes_tolerance_sweep() {
+#[ignore = "a measure: the regions' tolerance against the STEP"]
+fn regions_tolerance_sweep() {
     let only = std::env::var("GALLERY_ONLY").ok();
     let hints = hints::read(&root().join("ci/hints.tsv"));
     let parts = gallery_parts(only.as_deref(), &hints);
-    let recorded = hints::recorded_tolerances(&vote_baseline_path());
+    let recorded = hints::recorded_tolerances(&region_baseline_path());
     let dir = cache();
     // per part: real precision (rel), recorded tol, truth tol, then (tol, whole, counts) at each
     type Sweep = (f64, f64, f64, Vec<(f64, f64, f64)>);
@@ -466,8 +449,8 @@ fn votes_tolerance_sweep() {
         let mut at = Vec::new();
         for r in SWEEP.iter().copied().chain([chosen, truth_tol]) {
             mesh.on_rel = r;
-            let votes = surfaces(&mesh, &Watch::none()).ok()?;
-            let painted = untessellator::vote::painted(&mesh, &votes, &Watch::none()).unwrap();
+            let regions = surfaces(&mesh, &Watch::none()).ok()?;
+            let painted = untessellator::painting::painted(&mesh, &regions, &Watch::none()).unwrap();
             let row = score(&mesh, &painted, &truth);
             at.push((r, row["whole"], row["counts"]));
         }
@@ -510,7 +493,7 @@ fn votes_tolerance_sweep() {
         }
         tsv.push('\n');
     }
-    std::fs::write(root().join("target/vote-tolerance.tsv"), tsv).unwrap();
+    std::fs::write(root().join("target/region-tolerance.tsv"), tsv).unwrap();
     println!("\n{parts_n} annotated parts; faces whole (parts face for face):");
     println!("  default 1e-5:          {sum_default}");
     println!("  recorded in the baseline: {sum_chosen} ({ff_chosen})");

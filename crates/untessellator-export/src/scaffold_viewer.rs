@@ -1,16 +1,15 @@
 //! The scaffold painter's viewer (untessellator-core's scaffold.rs): the viewer of report.rs with the quick coarse
-//! paint as a view of its own ("Coarse"), and the helper geometry drawn over the part, coloured by certainty (red
-//! uncertain, green certain; faint below the clean pass's threshold), with a list of the helpers and the evidence each
-//! gathered.
+//! paint as a view of its own ("Coarse"), and the helper geometry drawn over the part, each in a colour of its own,
+//! with a list of the helpers and what is known of each.
 
 use super::report::{Num3, ViewerExtra, by_group_json, esc, fill, join_into, joined, kind_json, num, surface_json, v3, viewer_html_extra};
 use std::fmt::Write as _;
 use untessellator_core::geom::*;
 use untessellator_core::mesh::Mesh;
 use untessellator_core::paint::Painted;
+use untessellator_core::painting::Region;
 use untessellator_core::scaffold::{Built, Figure, Helper, Scaffold, Shape};
 use untessellator_core::surface::Surface;
-use untessellator_core::vote::Vote;
 
 /// Points round a circle.
 const CIRCLE_STEPS: usize = 48;
@@ -155,18 +154,16 @@ pub fn scaffold_json(mesh: &Mesh, painted: &Painted, scaffold: &Scaffold) -> Str
         let mut s = String::new();
         let _ = write!(
             s,
-            "{{\"id\":{},\"kind\":\"{}\",\"type\":{},\"certainty\":{},\"evidence\":{},\"area\":{},\"support\":{},",
+            "{{\"id\":{},\"kind\":\"{}\",\"type\":{},\"area\":{},\"support\":{},",
             h.id,
             h.shape.name(),
             kind_json(h.surface().map(|s| s.kind())),
-            num(h.certainty),
-            num(h.evidence),
             num(h.area),
             h.support.len()
         );
         let ids = |v: &[usize]| joined(v, ",");
         let _ = write!(s, "\"groups\":[{}],\"links\":[{}],\"painted\":[{}],", ids(&h.groups), ids(&h.links), ids(&h.painted));
-        let _ = write!(s, "\"log\":[{}],", joined(h.log.iter().map(|(why, e)| format!("[\"{}\",{}]", esc(why), num(*e))), ","));
+        let _ = write!(s, "\"log\":[{}],", joined(h.log.iter().map(|why| format!("\"{}\"", esc(why))), ","));
         let geometry = match &h.shape {
             Shape::Surface(surface) => surface_json(surface),
             Shape::Axis { point, direction, .. } => format!("{{\"point\":{},\"axis\":{}}}", v3(*point), v3(*direction)),
@@ -185,8 +182,7 @@ pub fn scaffold_json(mesh: &Mesh, painted: &Painted, scaffold: &Scaffold) -> Str
         helpers.push(s);
     }
     format!(
-        "{{\"threshold\":{},\"coarse\":{{\"groups\":{},\"fitted\":[{}],\"byGroup\":{{{}}}}},\"helpers\":[{}],\"construction\":[{}]}}",
-        num(scaffold.threshold),
+        "{{\"coarse\":{{\"groups\":{},\"fitted\":[{}],\"byGroup\":{{{}}}}},\"helpers\":[{}],\"construction\":[{}]}}",
         coarse.groups.len(),
         fitted,
         by_group,
@@ -286,19 +282,16 @@ fn piece(b: &Built, painted: &Painted, draw: &str) -> String {
     )
 }
 
-/// The votes (untessellator-core's vote.rs) as a scaffold, to show in this viewer: each vote a surface helper, its
-/// evidence and `notes` (one list per vote, say which true face it recalls) its log, the groups of `painted` (the
-/// votes' painting, vote::painted) it painted; no coarse paint.
-pub fn votes_scaffold(mesh: &Mesh, painted: &Painted, votes: &[Vote], notes: &[Vec<String>]) -> Scaffold {
-    let helpers = votes
+/// The regions (untessellator-core's painting.rs) as a scaffold, to show in this viewer: each region a surface helper, its
+/// facets, tolerance and `notes` (one list per region, say which true face it recalls) its log, the groups of `painted` (the
+/// regions' painting, painting::painted) it painted; no coarse paint.
+pub fn regions_scaffold(mesh: &Mesh, painted: &Painted, regions: &[Region], notes: &[Vec<String>]) -> Scaffold {
+    let helpers = regions
         .iter()
         .enumerate()
         .map(|(id, v)| {
-            let mut log = vec![
-                (format!("{} facets: corners beyond its degrees of freedom", v.support.len()), v.evidence),
-                (format!("holds them within {:.3e} (its own tolerance)", v.tol), 0.0),
-            ];
-            log.extend(notes.get(id).into_iter().flatten().map(|n| (n.clone(), 0.0)));
+            let mut log = vec![format!("{} facets, held within {:.3e} (its own tolerance)", v.support.len(), v.tol)];
+            log.extend(notes.get(id).into_iter().flatten().cloned());
             let groups: Vec<usize> = v
                 .support
                 .iter()
@@ -309,8 +302,6 @@ pub fn votes_scaffold(mesh: &Mesh, painted: &Painted, votes: &[Vote], notes: &[V
             Helper {
                 id,
                 shape: Shape::Surface(v.surface),
-                evidence: v.evidence,
-                certainty: v.certainty(),
                 log,
                 groups: Vec::new(),
                 support: v.support.clone(),
@@ -320,7 +311,7 @@ pub fn votes_scaffold(mesh: &Mesh, painted: &Painted, votes: &[Vote], notes: &[V
             }
         })
         .collect();
-    Scaffold { coarse: Default::default(), helpers, threshold: untessellator_core::scaffold::THRESHOLD, construction: Vec::new() }
+    Scaffold { coarse: Default::default(), helpers, construction: Vec::new() }
 }
 
 /// The scaffold viewer: report.rs's viewer (with the CAD view when a reference is given) and the scaffold
@@ -346,10 +337,9 @@ const PANEL: &str = r##"      <script type="application/json" id="scaffold">__SC
         <div class="now" id="axNow"></div>
       </div>
       <div class="guidebox" id="scaffoldBox">
-        <label class="guide"><input type="checkbox" id="scShow"> The votes <span class="num" id="scCount"></span></label>
+        <label class="guide"><input type="checkbox" id="scShow"> The regions <span class="num" id="scCount"></span></label>
         <div class="nav" id="scKinds"></div>
-        <label class="guide">Certainty at least <input type="range" id="scMin" min="0" max="1" step="0.05" value="0"> <span class="num" id="scMinV">0</span></label>
-        <details class="runs"><summary>Votes, most certain first</summary><div id="scList"></div></details>
+        <details class="runs"><summary>Regions, largest first</summary><div id="scList"></div></details>
         <div class="now" id="scNow"></div>
       </div>
       <div class="guidebox" id="cgBox">
@@ -385,8 +375,8 @@ root.traverse((o) => {
   }
   o.userData.coarse = new THREE.BufferAttribute(col, 3);
 });
-// certainty from red (0) to green (1)
-const certColor = (c) => new THREE.Color().setHSL(0.33 * Math.max(0, Math.min(1, c)), 0.85, 0.5, THREE.SRGBColorSpace);
+// each helper in a colour of its own
+const helperColor = (id) => new THREE.Color().setHSL((id * 0.618034 + 0.13) % 1, 0.85, 0.5, THREE.SRGBColorSpace);
 const scRoot = new THREE.Group();
 scRoot.visible = false;
 scene.add(scRoot);
@@ -394,9 +384,8 @@ document.getElementById('construction').hidden = false;
 const noPick = (o) => { o.raycast = () => {}; o.renderOrder = 10; return o; };
 const scObjects = scaffold.helpers.map((h) => {
   const g = new THREE.Group();
-  const own = certColor(h.certainty);
-  const sure = h.certainty >= scaffold.threshold;
-  const mat = new THREE.LineBasicMaterial({ color: own, depthTest: false, transparent: true, opacity: sure ? 0.95 : 0.4 });
+  const own = helperColor(h.id);
+  const mat = new THREE.LineBasicMaterial({ color: own, depthTest: false, transparent: true, opacity: 0.95 });
   for (const l of h.lines) {
     const pts = l.points.map((p) => new THREE.Vector3(...p));
     g.add(noPick(new (l.closed ? THREE.LineLoop : THREE.Line)(new THREE.BufferGeometry().setFromPoints(pts), mat)));
@@ -411,55 +400,51 @@ const scObjects = scaffold.helpers.map((h) => {
     g.add(m);
   }
   scRoot.add(g);
-  return { h, g, mat, diskMat, own, sure };
+  return { h, g, mat, diskMat, own };
 });
 const KINDS = ['surface', 'axis', 'circle', 'joint', 'spine'];
 const KIND_NAME = { surface: 'surfaces', axis: 'axes', circle: 'rims', joint: 'joints', spine: 'spines' };
 const shownKinds = new Set(['axis', 'circle', 'joint', 'spine']);
-// only surfaces (the votes): those shown, and no coarse paint to view
+// only surfaces (the regions): those shown, and no coarse paint to view
 if (!scaffold.helpers.some((h) => h.kind !== 'surface')) shownKinds.add('surface');
 if (scaffold.coarse.groups === 0) document.querySelector('button[data-by="coarse"]')?.remove();
-let scMin = 0, scPicked = null;
-const scFmt = (x) => x === 0 ? '0' : Math.abs(x) < 1e-3 ? x.toExponential(1) : x.toPrecision(3);
+let scPicked = null;
 const scName = (h) => `${h.type ?? h.kind} ${h.id}`;
 function scVisible() {
   for (const o of scObjects) {
-    o.g.visible = shownKinds.has(o.h.kind) && o.h.certainty >= scMin && (scPicked === null || scPicked === o.h.id || o.h.links.includes(scPicked) || scObjects[scPicked].h.links.includes(o.h.id));
+    o.g.visible = shownKinds.has(o.h.kind) && (scPicked === null || scPicked === o.h.id || o.h.links.includes(scPicked) || scObjects[scPicked].h.links.includes(o.h.id));
     const pick = scPicked === o.h.id;
     o.mat.color.copy(pick ? pickColor : o.own);
-    o.mat.opacity = pick ? 1 : o.sure ? 0.95 : 0.4;
+    o.mat.opacity = pick ? 1 : 0.95;
   }
 }
 {
   const counts = {};
   for (const h of scaffold.helpers) counts[h.kind] = (counts[h.kind] ?? 0) + 1;
-  const sure = scaffold.helpers.filter((h) => h.kind === 'surface' && h.certainty >= scaffold.threshold).length;
-  document.getElementById('scCount').textContent = `· ${scaffold.helpers.length}, ${sure} at least ${scaffold.threshold} certain`;
+  document.getElementById('scCount').textContent = `· ${scaffold.helpers.length}`;
   const kinds = document.getElementById('scKinds');
   kinds.innerHTML = KINDS.map((k) => `<label><input type="checkbox" data-kind="${k}"${shownKinds.has(k) ? ' checked' : ''}> ${KIND_NAME[k]} ${counts[k] ?? 0}</label>`).join(' ');
   for (const c of kinds.querySelectorAll('input')) c.addEventListener('change', () => { c.checked ? shownKinds.add(c.dataset.kind) : shownKinds.delete(c.dataset.kind); scVisible(); });
   const scShow = document.getElementById('scShow');
   scShow.addEventListener('change', () => { scRoot.visible = scShow.checked; });
-  const min = document.getElementById('scMin');
-  min.addEventListener('input', () => { scMin = Number(min.value); document.getElementById('scMinV').textContent = min.value; scVisible(); });
   const rows = document.getElementById('scList'), now = document.getElementById('scNow');
-  const order = scaffold.helpers.map((h) => h.id).sort((a, b) => scaffold.helpers[b].certainty - scaffold.helpers[a].certainty || a - b);
+  const order = scaffold.helpers.map((h) => h.id).sort((a, b) => scaffold.helpers[b].support - scaffold.helpers[a].support || a - b);
   for (const id of order) {
     const h = scaffold.helpers[id];
     const div = document.createElement('div');
     div.className = 'run';
-    div.innerHTML = `<span style="color:#${certColor(h.certainty).getHexString(THREE.SRGBColorSpace)}">●</span> ${esc(scName(h))} · ${h.certainty.toFixed(2)}` +
+    div.innerHTML = `<span style="color:#${helperColor(h.id).getHexString(THREE.SRGBColorSpace)}">●</span> ${esc(scName(h))}` +
       (h.kind === 'surface' ? ` · ${h.support} facets` + (h.painted.length ? ` · painted ${h.painted.length} group${h.painted.length === 1 ? '' : 's'}` : ' · painted nothing') : '');
-    div.title = h.log.map(([why, e]) => `+${scFmt(e)} ${why}`).join('\n');
+    div.title = h.log.join('\n');
     div.addEventListener('click', () => {
       scPicked = scPicked === id ? null : id;
       rows.querySelectorAll('.run').forEach((r) => r.classList.toggle('on', r === div && scPicked === id));
       if (scPicked !== null && !scShow.checked) { scShow.checked = true; scRoot.visible = true; }
       if (scPicked !== null && !shownKinds.has(h.kind)) { shownKinds.add(h.kind); kinds.querySelector(`input[data-kind="${h.kind}"]`).checked = true; }
       scVisible();
-      now.textContent = scPicked === null ? '' : `${scName(h)}: certainty ${h.certainty.toFixed(3)}, evidence ${scFmt(h.evidence)}` +
+      now.textContent = scPicked === null ? '' : `${scName(h)}` +
         (h.links.length ? `; with ${h.links.map((l) => scName(scaffold.helpers[l])).join(', ')}` : '') +
-        (h.groups.length ? `; coarse groups ${h.groups.join(', ')}` : '') + '\n' + h.log.map(([why, e]) => `+${scFmt(e)} ${why}`).join('\n');
+        (h.groups.length ? `; coarse groups ${h.groups.join(', ')}` : '') + '\n' + h.log.join('\n');
       now.style.whiteSpace = 'pre-line';
       if (scPicked !== null && h.painted.length) select(h.painted[0]);
     });
@@ -468,7 +453,7 @@ function scVisible() {
   scVisible();
 }
 
-// ── the construction geometry: every surface each stage fitted on the way to the votes (scaffold::Built), drawn over
+// ── the construction geometry: every surface each stage fitted on the way to the regions (scaffold::Built), drawn over
 // the facets it was fitted or tried on; hidden until asked for, and built when first shown ──
 // the axes apart (their own block), the rest the stages' fits
 const axesBuilt = (scaffold.construction ?? []).filter((b) => b.step === 'axes');
@@ -588,7 +573,7 @@ function cgVisible() {
 }
 {
   document.getElementById('cgBox').hidden = !construction.length;
-  document.getElementById('cgCount').textContent = `· ${axesBuilt.length} axes, ${scaffold.helpers.length} votes` + (construction.length ? `, ${construction.length} fits` : '');
+  document.getElementById('cgCount').textContent = `· ${axesBuilt.length} axes, ${scaffold.helpers.length} regions` + (construction.length ? `, ${construction.length} fits` : '');
   const byStep = {}, byOutcome = {};
   construction.forEach((b, i) => { (byStep[b.step] ??= []).push(i); byOutcome[b.outcome] = (byOutcome[b.outcome] ?? 0) + 1; });
   document.getElementById('cgN').textContent = `· ${construction.length}`;
@@ -640,7 +625,7 @@ function cgVisible() {
 }
 
 // ── the axes (sketch.rs): each circle's and arc's line through its centre along its plane's normal, the curves round
-// one line sharing it; the votes fit the surfaces of revolution about them too ──
+// one line sharing it; the regions fit the surfaces of revolution about them too ──
 const axRoot = new THREE.Group();
 axRoot.visible = false;
 scene.add(axRoot);

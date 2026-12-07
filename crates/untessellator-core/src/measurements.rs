@@ -11,11 +11,11 @@
 //! And every other measure of a surface against facets, in one place: a corner's distance, a facet's angle to the
 //! surface and the distance of its interior, whether a facet faces along a surface (as a chord of a curved one may)
 //! and whether a surface holds a facet, a set of facets or its vertices, and a given surface as a set's fit. The
-//! votes, the validator and the viewer measure with them.
+//! regions, the validator and the viewer measure with them.
 //!
 //! And the outlines: the boundary between groups, its length (the perimeter) and its turning (outline: how smooth
 //! it is), the length of the edge two facets share, the perimeter of a painting's regions, and a region's
-//! area and perimeter as a facet joins or leaves it (the votes' fill and compactness).
+//! area and perimeter as a facet joins or leaves it (the regions' fill and compactness).
 
 use super::geom::*;
 use super::grow::tolerances;
@@ -149,7 +149,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Deviation {
             p95: d.get(((0.95 * (d.len().max(1) - 1) as f64).round()) as usize).copied().unwrap_or(0.0),
             mean: watch.watched(&d).sum::<f64>() / n,
             max_rel: max / diag,
-            // judged against the tolerance its surface holds it within (a vote's own), never below the mesh's
+            // judged against the tolerance its surface holds it within (a region's own), never below the mesh's
             verdict: Verdict::of(max / diag, g.tol.map_or(mesh.on_rel, |t| (t / diag).max(mesh.on_rel))),
         };
         worst_rel = worst_rel.max(gd.max_rel);
@@ -183,7 +183,7 @@ const MAX_CHORD_TILT: f64 = 45.0;
 
 /// The angle (degrees) between facet `t`'s normal and `s`'s normal at the facet's centre, either way round (face
 /// based: a surface may pass through every corner and still lean against the facet). The viewer's face-angle view
-/// shows it, and the votes judge facets by it (faces_along). A degenerate facet: 0.
+/// shows it, and the regions judge facets by it (faces_along). A degenerate facet: 0.
 pub fn face_angle(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
     if mesh.degenerate.get(t).copied().unwrap_or(true) {
         return 0.0;

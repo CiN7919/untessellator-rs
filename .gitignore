@@ -8,4 +8,4 @@ ci/private-timing.tsv
 ci/scaffold/timing.tsv
 ci/scaffold/extended-timing.tsv
 ci/scaffold/gallery-timing.tsv
-ci/vote/gallery-timing.tsv
+ci/region/gallery-timing.tsv

@@ -4,12 +4,12 @@ use std::path::Path;
 use std::process::ExitCode;
 use untessellator::validate::{Severity, counts, validate};
 use untessellator::watch::Watch;
-use untessellator::{measurements, mesh::Mesh, stl, vote};
+use untessellator::{measurements, mesh::Mesh, painting, stl};
 
 const USAGE: &str = "\
 Usage: untessellator-validate [-q] [--tol <mm>] <input.stl>...
 
-Paints each part with the votes and lists what is wrong besides deviation: bugs (the painting contradicts itself: a facet in two
+Paints each part with the regions and lists what is wrong besides deviation: bugs (the painting contradicts itself: a facet in two
 groups, or its owner and its group disagreeing) and warnings (slivers, groups in pieces, likely-wrong groups, ...).
 Exits 1 when any part has a bug.
 
@@ -61,7 +61,7 @@ fn main() -> ExitCode {
             eprintln!("{a}: {e}");
             return ExitCode::FAILURE;
         }
-        let painted = match vote::surfaces(&mesh, &Watch::none()).and_then(|v| vote::painted(&mesh, &v, &Watch::none())) {
+        let painted = match painting::surfaces(&mesh, &Watch::none()).and_then(|v| painting::painted(&mesh, &v, &Watch::none())) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("{a}: {e}");

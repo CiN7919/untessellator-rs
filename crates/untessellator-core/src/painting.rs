@@ -1,12 +1,9 @@
 //! Helper surfaces read straight from the facets, with nothing painted (experimental), played as the game
-//! ([`Game`]): each facet that no vote holds yet, the largest first, seeds a vote by exploring (the region round it
+//! ([`Game`]): each facet that no region holds yet, the largest first, seeds a region by exploring (the region round it
 //! grown best-joined first, each kind fitted as it doubles, the simplest kind alive at the last size any was); the
-//! votes fill from their seeds, fitted again as they double; then each vote overfills, its neighbours merged whole
-//! where one fit holds both, facets claimed past it where they fit it better or make the two more compact. The votes
+//! regions fill from their seeds, fitted again as they double; then each region overfills, its neighbours merged whole
+//! where one fit holds both, facets claimed past it where they fit it better or make the two more compact. The regions
 //! go to the painting as those passes leave them.
-//!
-//! The evidence for a surface is the corners it passes through beyond its degrees of freedom, each worth more the
-//! wider it is against the tolerance: (distinct corners - dof) x ln(extent / tol) / ln(1e5).
 
 use super::fit::{Fit, fit_region_as};
 use super::geom::*;
@@ -17,31 +14,22 @@ use super::measurements::{
 use super::mesh::{Mesh, exact_key};
 use super::paint::{Group, Painted};
 use super::scaffold::{Outcome, Step, Trace, built};
-use super::sketch::{Axis, about, axes_near, axis_described};
+use super::sketch::{Axis, about, axes_near};
 use super::surface::{Kind, Surface};
 use super::watch::{Error, Holder, Stage, Watch};
 use std::collections::{HashMap, HashSet};
 
-/// A surface the facets voted for: the facets it holds (sorted), the evidence for it (certainty 1 - e^-evidence), the
+/// A painted region: its surface, the facets it holds (sorted), the
 /// tolerance (model units) it holds them within, and whether it is kept as the sketch read it (a fillet meshed in one
 /// chord: a plane holds its corners as well, with fewer parameters, so no pass fits it again).
 #[derive(Clone, Debug)]
-pub struct Vote {
+pub struct Region {
     pub surface: Surface,
     pub support: Vec<usize>,
-    pub evidence: f64,
     pub tol: f64,
     pub kept: bool,
 }
 
-impl Vote {
-    pub fn certainty(&self) -> f64 {
-        1.0 - (-self.evidence).exp()
-    }
-}
-
-/// ln(1e5): one corner beyond a plane's three on a plane 1e5 tolerances across is evidence 1.
-const LN_SCALE: f64 = 11.512925464970229;
 /// Facets between two progress reports.
 const WATCH_EVERY: usize = 4096;
 const CURVED_SEED: usize = 6;
@@ -59,63 +47,15 @@ const SIZE_CREASE: f64 = 10.0;
 /// is taken only where a cone cannot hold the region, its curve seen in three circles or more.
 const KINDS: [Kind; 5] = [Kind::Plane, Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus];
 
-/// The evidence for surface `s` through the corners of `tris`: what describing them by it saves. Each distinct corner
-/// it holds is worth ln(extent / tol), the extent their bounding box's diagonal: where it lies, to the tolerance. Each
-/// of its parameters costs as much, but a radius (a cylinder's, a sphere's, a torus's two, a cone apex's distance from
-/// the corners) ln((radius + extent) / tol): a surface whose radius is far larger than the facets it holds says more
-/// than they show, so a torus of ring radius 100 over a patch a cylinder of radius 6 holds as well loses to the
-/// cylinder. Scaled by ln(1e5) (LN_SCALE); never below 0.
-pub fn evidence(tris: &[usize], mesh: &Mesh, s: &Surface, tol: f64, watch: &Watch) -> f64 {
-    evidence_given(tris, mesh, s, tol, &[], watch)
-}
-
-/// [`evidence`], given the axes the outlines turn round (sketch.rs): what one of them describes of the surface
-/// (axis_described) is said already, and costs nothing here.
-fn evidence_given(tris: &[usize], mesh: &Mesh, s: &Surface, tol: f64, axes: &[Axis], watch: &Watch) -> f64 {
-    let mut seen = HashSet::new();
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    let mut sum = [0.0; 3];
-    for &t in watch.watched(tris) {
-        for k in 0..3 {
-            let p = mesh.corner(t, k);
-            if seen.insert(exact_key(p)) {
-                for i in 0..3 {
-                    lo[i] = lo[i].min(p[i]);
-                    hi[i] = hi[i].max(p[i]);
-                }
-                sum = add(sum, p);
-            }
-        }
-    }
-    if seen.is_empty() || tol <= 0.0 {
-        return 0.0;
-    }
-    let extent = norm(sub(hi, lo));
-    let bits = |x: f64| (x / tol).max(std::f64::consts::E).ln();
-    let per = bits(extent);
-    let mid = scale(sum, 1.0 / seen.len() as f64);
-    // the radii, and what they cost: each ln((radius + extent) / tol); none, -0.0 (an empty sum of f64)
-    let radius = |r: f64| bits(r.abs() + extent);
-    let (radii, radii_cost) = match *s {
-        Surface::Plane { .. } => (0, -0.0),
-        Surface::Cylinder { radius: r, .. } | Surface::Sphere { radius: r, .. } => (1, radius(r)),
-        Surface::Cone { apex, .. } => (1, radius(norm(sub(apex, mid)))),
-        Surface::Torus { major, minor, .. } => (2, radius(major) + radius(minor)),
-    };
-    let dof = s.kind().dof().saturating_sub(axis_described(s, mesh, axes, watch));
-    let cost = dof.saturating_sub(radii) as f64 * per + radii_cost;
-    ((seen.len() as f64 * per - cost) / LN_SCALE).max(0.0)
-}
-
-/// The surfaces the facets vote for, as the votes' passes leave them. Each vote holds its
+/// The surfaces the facets lie on, as the regions' passes leave them. Each region holds its
 /// facets within a tolerance of its own: grown at the mesh's, then, while facets that go on from it (facing along
 /// its surface within GOES_ON) lie a little beyond (up to SHORT_REACH times the mesh's tolerance), its surface fitted on
 /// part of the face falls short of the rest: WIDEN_MARGIN past the farthest of them, grown and fitted again, up to
-/// ADAPT_ROUNDS times. Its evidence is counted at the mesh's tolerance.
+/// ADAPT_ROUNDS times.
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so.
-pub fn surfaces(mesh: &Mesh, watch: &Watch) -> Result<Vec<Vote>, Error> {
+pub fn surfaces(mesh: &Mesh, watch: &Watch) -> Result<Vec<Region>, Error> {
     surfaces_traced(mesh, watch, &Trace::off())
 }
 
@@ -123,22 +63,22 @@ pub fn surfaces(mesh: &Mesh, watch: &Watch) -> Result<Vec<Vote>, Error> {
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so.
-pub fn surfaces_traced(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Vote>, Error> {
+pub fn surfaces_traced(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Region>, Error> {
     Ok(surfaces_within(mesh, watch, WORK_PER_FACET, &Settings::default(), trace)?.0)
 }
 
-/// How the votes are read ([`surfaces_set`]).
+/// How the regions are read ([`surfaces_set`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
-    /// Whether the sketch's scaffold planes play a part (by default not): each face plane set aside as a vote of its
+    /// Whether the sketch's scaffold planes play a part (by default not): each face plane set aside as a region of its
     /// own, and walls for the fill, every scaffold plane as if it went on without end (without them, the sketch's
-    /// axes, profiles and fillet strips still seed votes).
+    /// axes, profiles and fillet strips still seed regions).
     pub scaffold: bool,
-    /// The most votes passes ([`PASSES`]): the first fill, then reclaiming passes while one makes the outlines
+    /// The most regions passes ([`PASSES`]): the first fill, then reclaiming passes while one makes the outlines
     /// shorter or the deviation lower (1: the fill alone).
     pub passes: usize,
     /// The most a facet may lean from the surface that holds it (degrees, measurements::face_angle: its normal against
-    /// the surface's at its centre), in the votes and every pass after them; none: [`MAX_FACE_ANGLE`]. A chord of a
+    /// the surface's at its centre), in the regions and every pass after them; none: [`MAX_FACE_ANGLE`]. A chord of a
     /// curved surface may lean further, as far as the surface's normals at its corners spread (measurements::faces_along).
     pub max_face_angle: Option<f64>,
 }
@@ -155,7 +95,7 @@ impl Settings {
     }
 }
 
-/// The most votes passes, by default (Settings::passes).
+/// The most regions passes, by default (Settings::passes).
 pub const PASSES: usize = 8;
 
 impl Default for Settings {
@@ -168,19 +108,19 @@ impl Default for Settings {
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so.
-pub fn surfaces_set(mesh: &Mesh, watch: &Watch, settings: &Settings, trace: &Trace) -> Result<Vec<Vote>, Error> {
+pub fn surfaces_set(mesh: &Mesh, watch: &Watch, settings: &Settings, trace: &Trace) -> Result<Vec<Region>, Error> {
     Ok(surfaces_within(mesh, watch, WORK_PER_FACET, settings, trace)?.0)
 }
 
 /// [`surfaces`] with at most `work_per_facet` x the mesh's facets fitted in all (each fit counts its facets); past it,
 /// each facet left takes its own plane, no fit tried, so a mesh that no surface holds still ends soon. Returns the
-/// votes and the work done, per facet. Every surface fitted is recorded in `trace`. Read as `settings` says.
+/// regions and the work done, per facet. Every surface fitted is recorded in `trace`. Read as `settings` says.
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so.
-pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings: &Settings, trace: &Trace) -> Result<(Vec<Vote>, f64), Error> {
+pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings: &Settings, trace: &Trace) -> Result<(Vec<Region>, f64), Error> {
     watch.hold(Holder::Mesh, mesh.bytes())?;
-    // the sketch (sketch.rs): its scaffold face planes are votes of their own, the rest is voted without them
+    // the sketch (sketch.rs): its scaffold face planes are regions of their own, the rest is painted without them
     let sketched = super::sketch::sketch(mesh, watch, trace)?;
     watch.hold(Holder::Sketch, sketched.bytes(watch))?;
     let super::sketch::Sketch { axes, profiles, fillets, face_planes: planes, loop_planes } = sketched;
@@ -199,21 +139,20 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     }
     let rest: Vec<usize> = watch.indices(mesh.count).filter(|&t| !on_plane[t]).collect();
     watch.check()?;
-    // the face planes' votes: each its plane and its facets, kept as read
-    let mut votes: Vec<Vote> = watch.map(&planes, |f| {
+    // the face planes' regions: each its plane and its facets, kept as read
+    let mut regions: Vec<Region> = watch.map(&planes, |f| {
         let mut support = f.tris.clone();
         support.sort_unstable();
-        let evidence = evidence(&support, mesh, &f.surface, tol, watch);
-        Vote { surface: f.surface, support, evidence, tol, kept: true }
+        Region { surface: f.surface, support, tol, kept: true }
     });
     drop(planes);
     watch.hold(Holder::Sketch, 0)?;
     if rest.is_empty() {
-        votes.sort_by(by_evidence);
-        return Ok((votes, 0.0));
+        regions.sort_by(by_size);
+        return Ok((regions, 0.0));
     }
-    // the rest, a mesh of its own (at the whole mesh's tolerance), voted on alone: no facet of a face plane is a
-    // neighbour any of its votes reaches, grows over or competes with
+    // the rest, a mesh of its own (at the whole mesh's tolerance), painted alone: no facet of a face plane is a
+    // neighbour any of its regions reaches, grows over or competes with
     let mut positions: Vec<f64> = Vec::with_capacity(rest.len() * 9);
     for &t in watch.watched(&rest) {
         positions.extend_from_slice(mesh.positions.get(9 * t..9 * t + 9).unwrap_or_default());
@@ -241,13 +180,13 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     let bar = barriers(&part, &walls, &outline, tol, watch);
     drop((walls, outline));
     let aside = trace.aside();
-    let (voted, work) = voted_on(&part, on_it, &bar, watch, work_per_facet, settings, &aside)?;
+    let (painted, work) = painted_on(&part, on_it, &bar, watch, work_per_facet, settings, &aside)?;
     watch.hold(Holder::Mesh, mesh.bytes() + part.bytes())?;
-    // its facets by their numbers in the whole mesh (`rest` is sorted, so each vote's stay sorted)
+    // its facets by their numbers in the whole mesh (`rest` is sorted, so each region's stay sorted)
     let whole = |i: usize| rest.get(i).copied().unwrap_or(usize::MAX);
-    for v in watch.watched(voted) {
+    for v in watch.watched(painted) {
         let support: Vec<usize> = watch.watched(&v.support).map(|&i| whole(i)).collect();
-        votes.push(Vote { support, ..v });
+        regions.push(Region { support, ..v });
     }
     if trace.is_on() {
         let mut built = aside.take_built();
@@ -259,14 +198,14 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
         trace.extend(built);
     }
     watch.check()?;
-    votes.sort_by(by_evidence);
+    regions.sort_by(by_size);
     // the work per facet of the whole mesh
-    Ok((votes, work * rest.len() as f64 / mesh.count.max(1) as f64))
+    Ok((regions, work * rest.len() as f64 / mesh.count.max(1) as f64))
 }
 
-/// The votes on `mesh` (see [`surfaces_within`]), `sketched` its sketch, with nothing set aside: each facet seeds a patch, the votes grown,
-/// widened, filled and passed over (Game::play). Returns the votes and the work done, per facet.
-fn voted_on(
+/// The regions on `mesh` (see [`surfaces_within`]), `sketched` its sketch, with nothing set aside: each facet seeds a patch, the regions grown,
+/// widened, filled and passed over (Game::play). Returns the regions and the work done, per facet.
+fn painted_on(
     mesh: &Mesh,
     sketched: super::sketch::Sketch,
     bar: &Barriers,
@@ -274,7 +213,7 @@ fn voted_on(
     work_per_facet: f64,
     settings: &Settings,
     trace: &Trace,
-) -> Result<(Vec<Vote>, f64), Error> {
+) -> Result<(Vec<Region>, f64), Error> {
     let (passes, cos_tol) = (settings.passes, settings.face_cos());
     watch.hold(Holder::Mesh, mesh.bytes())?;
     watch.hold(Holder::Sketch, sketched.bytes(watch) + bar.bytes())?;
@@ -286,25 +225,24 @@ fn voted_on(
     // the largest facet first
     order.sort_by(|&a, &b| mesh.areas[b].total_cmp(&mesh.areas[a]).then(a.cmp(&b)));
     let mut held = vec![false; mesh.count];
-    let mut votes = Vec::new();
-    // each vote's seed, the facets its fill starts from (Game::play)
+    let mut regions = Vec::new();
+    // each region's seed, the facets its fill starts from (Game::play)
     let mut seeds: Vec<Vec<usize>> = Vec::new();
-    // the votes' bytes so far, and the mesh's (its fits grow as they are made), in the ledger as each vote is taken
-    let mut votes_held = 0usize;
-    // a vote taken: its facets held, its evidence counted at the mesh's tolerance, and it in the ledger
-    let mut take = |votes: &mut Vec<Vote>, held: &mut [bool], surface: Surface, support: Vec<usize>, own: f64, kept: bool| -> Result<(), Error> {
+    // the regions' bytes so far, and the mesh's (its fits grow as they are made), in the ledger as each region is taken
+    let mut regions_held = 0usize;
+    // a region taken: its facets held, and it in the ledger
+    let mut take = |regions: &mut Vec<Region>, held: &mut [bool], surface: Surface, support: Vec<usize>, own: f64, kept: bool| -> Result<(), Error> {
         for &f in watch.watched(&support) {
             held[f] = true;
         }
-        let evidence = evidence_given(&support, mesh, &surface, tol, &axes, watch);
-        let v = Vote { surface, support, evidence, tol: own, kept };
-        votes_held += vote_bytes(&v);
-        watch.hold(Holder::Votes, votes_held)?;
+        let v = Region { surface, support, tol: own, kept };
+        regions_held += region_bytes(&v);
+        watch.hold(Holder::Regions, regions_held)?;
         watch.hold(Holder::Mesh, mesh.bytes())?;
-        votes.push(v);
+        regions.push(v);
         Ok(())
     };
-    // the fillets meshed in one chord the sketch read (a strip between two planes), each kept as read: votes before
+    // the fillets meshed in one chord the sketch read (a strip between two planes), each kept as read: regions before
     // any other, on the strip's facets and those beside them it holds
     for f in watch.watched(&sketched.fillets) {
         // and the facets beside it the cylinder holds too (a fan where two fillets meet)
@@ -324,10 +262,10 @@ fn voted_on(
             )
         });
         seeds.push(support.clone());
-        take(&mut votes, &mut held, f.surface, support, tol, true)?;
+        take(&mut regions, &mut held, f.surface, support, tol, true)?;
     }
     // the surfaces the profiles round the axes read (sketch.rs), each fitted again about its axis on the facets it holds
-    // and grown: votes before any patch, so a patch across a crease between two of them is not read as one surface
+    // and grown: regions before any patch, so a patch across a crease between two of them is not read as one surface
     watch.check()?;
     for p in watch.watched(&sketched.profiles) {
         // a piece holding fewer facets than a curved seed is left to the patches (a ring's sliver across a fillet,
@@ -356,22 +294,22 @@ fn voted_on(
         }
         let (surface, support, own) = widen(surface, support, mesh, tol, ptol, cos_tol, bar, trace, watch);
         seeds.push(p.tris.clone());
-        take(&mut votes, &mut held, surface, support, own, false)?;
+        take(&mut regions, &mut held, surface, support, own, false)?;
     }
     watch.check()?;
     drop(held);
-    // THE GAME, PLAYED (Game::play): the votes above fill first; then each facet no vote has, the largest first,
-    // seeds a vote by exploring, and the votes fill until none can go on; then each vote overfills, its neighbours
+    // THE GAME, PLAYED (Game::play): the regions above fill first; then each facet no region has, the largest first,
+    // seeds a region by exploring, and the regions fill until none can go on; then each region overfills, its neighbours
     // merged whole where one fit holds both, facets claimed past it
     let mut game = Game::playing(mesh, axes, bar.clone(), cos_tol);
-    for (v, seed) in watch.watched(votes.into_iter().zip(&seeds)) {
+    for (v, seed) in watch.watched(regions.into_iter().zip(&seeds)) {
         game.fill.add(v, seed, seed.len(), mesh, bar, watch);
     }
     drop(seeds);
     work += game.play(mesh, &order, budget - work as f64, passes, watch);
     watch.check()?;
-    let votes: Vec<Vote> = watch.watched(game.fill.into_votes(mesh, watch)).filter(|v| !v.support.is_empty()).collect();
-    for v in watch.watched(&votes) {
+    let regions: Vec<Region> = watch.watched(game.fill.into_regions(mesh, watch)).filter(|v| !v.support.is_empty()).collect();
+    for v in watch.watched(&regions) {
         trace.record(|| {
             built(
                 Step::Fill,
@@ -384,17 +322,17 @@ fn voted_on(
     }
     watch.check()?;
     watch.progress(Stage::Painting, order.len(), order.len());
-    Ok((votes, work as f64 / mesh.count.max(1) as f64))
+    Ok((regions, work as f64 / mesh.count.max(1) as f64))
 }
 
-/// The most evidence first; ties by the first facet.
-fn by_evidence(a: &Vote, b: &Vote) -> std::cmp::Ordering {
-    b.evidence.total_cmp(&a.evidence).then(a.support.first().cmp(&b.support.first()))
+/// The most facets first; ties by the first facet.
+fn by_size(a: &Region, b: &Region) -> std::cmp::Ordering {
+    b.support.len().cmp(&a.support.len()).then(a.support.first().cmp(&b.support.first()))
 }
 
-/// A vote's bytes (see watch.rs, the ledger): the vote and its facets.
-fn vote_bytes(v: &Vote) -> usize {
-    std::mem::size_of::<Vote>() + v.support.len() * std::mem::size_of::<usize>()
+/// A region's bytes (see watch.rs, the ledger): the region and its facets.
+fn region_bytes(v: &Region) -> usize {
+    std::mem::size_of::<Region>() + v.support.len() * std::mem::size_of::<usize>()
 }
 
 /// The first fill's walls (see [`surfaces_within`]): each facet's edges, in its adjacency's order, closed or not. An
@@ -514,34 +452,34 @@ fn overfill_rings(support: &[usize], mesh: &Mesh, s: &Surface, tol: f64, cos_tol
     out
 }
 
-/// The fill's state (Game::play): the votes, each facet's vote, and the border, the best score first.
+/// The fill's state (Game::play): the regions, each facet's region, and the border, the best score first.
 pub struct Fill {
-    votes: Vec<Vote>,
+    regions: Vec<Region>,
     owner: Vec<usize>,
-    /// (score, when it was reached, the vote, the facet): the best score first, then the one reached first (a
+    /// (score, when it was reached, the region, the facet): the best score first, then the one reached first (a
     /// face of equal scores fills in rings round its seed)
     border: std::collections::BinaryHeap<(u64, std::cmp::Reverse<u64>, usize, usize)>,
     /// how many facets have been put on the border
     reached: u64,
-    /// each vote's region: (its area, its perimeter), for the compactness in the score (compact_score)
+    /// each region's area and perimeter, for the compactness in the score (compact_score)
     outline: Vec<(f64, f64)>,
     cos_tol: f64,
-    /// Whether the votes are fitted again as they change (Fill::refit): each vote's facets now, and how many it had
+    /// Whether the regions are fitted again as they change (Fill::refit): each region's facets now, and how many it had
     /// when last fitted; how many fits were kept.
     refits: bool,
     count: Vec<usize>,
     fitted_at: Vec<usize>,
     refitted: usize,
-    /// Each vote's facets, as they were given it (some taken by another since: Fill::facets keeps those it has).
+    /// Each region's facets, as they were given it (some taken by another since: Fill::facets keeps those it has).
     members: Vec<Vec<usize>>,
-    /// The votes that gained or lost facets to claims since they were last fitted (Fill::settle).
+    /// The regions that gained or lost facets to claims since they were last fitted (Fill::settle).
     unsettled: std::collections::BTreeSet<usize>,
 }
 
 impl Fill {
     fn new(mesh: &Mesh, cos_tol: f64) -> Fill {
         Fill {
-            votes: Vec::new(),
+            regions: Vec::new(),
             owner: vec![usize::MAX; mesh.count],
             border: std::collections::BinaryHeap::new(),
             reached: 0,
@@ -556,11 +494,11 @@ impl Fill {
         }
     }
 
-    /// Vote `v` joins the fill from `seed`: the facets of it no vote has yet are its, the facets beside them on the
+    /// Region `v` joins the fill from `seed`: the facets of it no region has yet are its, the facets beside them on the
     /// border. Returns its number.
-    fn add(&mut self, v: Vote, seed: &[usize], fitted_on: usize, mesh: &Mesh, bar: &Barriers, watch: &Watch) -> usize {
-        let i = self.votes.len();
-        self.votes.push(v);
+    fn add(&mut self, v: Region, seed: &[usize], fitted_on: usize, mesh: &Mesh, bar: &Barriers, watch: &Watch) -> usize {
+        let i = self.regions.len();
+        self.regions.push(v);
         self.outline.push((0.0, 0.0));
         let mut mine = Vec::new();
         for &t in watch.watched(seed) {
@@ -579,10 +517,10 @@ impl Fill {
         i
     }
 
-    /// Vote `j`'s facets (`theirs`) all go to vote `i`, on `surface` (fitted on both) or its own (None): its region
+    /// Region `j`'s facets (`theirs`) all go to region `i`, on `surface` (fitted on both) or its own (None): its region
     /// the two joined, the edges between them off the perimeter; `j` left with none. Then the facets beside a facet no
-    /// vote has reach again: those it took, or all of its with a new surface.
-    #[allow(clippy::too_many_arguments)] // reason: the fill's own state, the two votes and what moves between them
+    /// region has reach again: those it took, or all of its with a new surface.
+    #[allow(clippy::too_many_arguments)] // reason: the fill's own state, the two regions and what moves between them
     fn merge(&mut self, j: usize, i: usize, surface: Option<Surface>, theirs: &[usize], mesh: &Mesh, bar: &Barriers, watch: &Watch) {
         let between: f64 = watch
             .watched(theirs)
@@ -610,7 +548,7 @@ impl Fill {
         if let Some(c) = self.count.get_mut(j) {
             *c = 0;
         }
-        let from = match (surface, self.votes.get_mut(i)) {
+        let from = match (surface, self.regions.get_mut(i)) {
             (Some(s), Some(v)) => {
                 v.surface = s;
                 self.facets(i, watch)
@@ -624,7 +562,7 @@ impl Fill {
         }
     }
 
-    /// Each vote that gained or lost facets to claims fitted again ([`Fill::refit`]), once.
+    /// Each region that gained or lost facets to claims fitted again ([`Fill::refit`]), once.
     fn settle(&mut self, mesh: &Mesh, bar: &Barriers, watch: &Watch) {
         for i in std::mem::take(&mut self.unsettled) {
             if watch.stopped() {
@@ -634,7 +572,7 @@ impl Fill {
         }
     }
 
-    /// Vote `i`'s facets now, sorted.
+    /// Region `i`'s facets now, sorted.
     fn facets(&self, i: usize, watch: &Watch) -> Vec<usize> {
         let Some(m) = self.members.get(i) else { return Vec::new() };
         let mut out: Vec<usize> = watch.watched(m).copied().filter(|&t| self.owner.get(t) == Some(&i)).collect();
@@ -643,7 +581,7 @@ impl Fill {
         out
     }
 
-    /// Facet `t` (no vote's, or another's) is vote `i`'s now.
+    /// Facet `t` (no region's, or another's) is region `i`'s now.
     fn give(&mut self, t: usize, i: usize) {
         if let Some(o) = self.owner.get_mut(t) {
             *o = i;
@@ -653,15 +591,15 @@ impl Fill {
         }
     }
 
-    /// FITTED AGAIN. Vote `i`'s kind fitted on all its facets now, kept when it holds every one of them (at the
-    /// vote's tolerance, facing along); then its facets beside a facet no vote has reach again, so the facets the new
+    /// FITTED AGAIN. Region `i`'s kind fitted on all its facets now, kept when it holds every one of them (at the
+    /// region's tolerance, facing along); then its facets beside a facet no region has reach again, so the facets the new
     /// surface holds join the border (it only grows).
     fn refit(&mut self, i: usize, mesh: &Mesh, bar: &Barriers, watch: &Watch) {
         if let Some(c) = self.count.get(i).copied() {
             self.fitted_at[i] = c.max(1);
         }
         let support = self.facets(i, watch);
-        let Some(v) = self.votes.get(i) else { return };
+        let Some(v) = self.regions.get(i) else { return };
         if support.len() < CURVED_SEED || watch.stopped() {
             return;
         }
@@ -669,7 +607,7 @@ impl Fill {
         if !holds_all(&fit.surface, &support, mesh, v.tol, self.cos_tol, watch) {
             return;
         }
-        self.votes[i].surface = fit.surface;
+        self.regions[i].surface = fit.surface;
         self.refitted += 1;
         for &t in watch.watched(&support) {
             if mesh.adjacency[t].iter().any(|e| self.owner.get(e.neighbor) == Some(&usize::MAX)) {
@@ -678,10 +616,10 @@ impl Fill {
         }
     }
 
-    /// The facets beside facet `t` (its vote's) that its vote's surface holds, onto the border.
+    /// The facets beside facet `t` (its region's) that its region's surface holds, onto the border.
     fn reach(&mut self, t: usize, mesh: &Mesh, bar: &Barriers) {
         let Some(&i) = self.owner.get(t) else { return };
-        let Some(v) = self.votes.get(i) else { return };
+        let Some(v) = self.regions.get(i) else { return };
         let Some(&outline) = self.outline.get(i) else { return };
         let curved = v.surface.kind().curved();
         for (k, e) in mesh.adjacency[t].iter().enumerate() {
@@ -700,7 +638,7 @@ impl Fill {
         }
     }
 
-    /// Facet `u` goes to vote `i` whoever has it (the overfill), and the facets beside it it holds join the border.
+    /// Facet `u` goes to region `i` whoever has it (the overfill), and the facets beside it it holds join the border.
     fn claim(&mut self, u: usize, i: usize, mesh: &Mesh, bar: &Barriers) {
         let Some(&was) = self.owner.get(u) else { return };
         if was == i {
@@ -732,12 +670,12 @@ impl Fill {
         }
     }
 
-    /// The best-scored facet on the border no vote has yet goes to the vote that reached it: (the facet, the vote).
+    /// The best-scored facet on the border no region has yet goes to the region that reached it: (the facet, the region).
     /// None once the border is empty.
-    /// With refits, the vote fitted again each time its facets double.
+    /// With refits, the region fitted again each time its facets double.
     fn step(&mut self, mesh: &Mesh, bar: &Barriers, watch: &Watch) -> Option<(usize, usize)> {
         while let Some((_, _, i, u)) = self.border.pop() {
-            // a facet taken by then, or a vote merged into another (none of its own left)
+            // a facet taken by then, or a region merged into another (none of its own left)
             if self.owner.get(u) != Some(&usize::MAX) || (self.refits && self.count.get(i) == Some(&0)) {
                 continue;
             }
@@ -763,15 +701,15 @@ impl Fill {
             + self.members.iter().map(|m| m.len() * std::mem::size_of::<usize>()).sum::<usize>()
     }
 
-    /// The votes, each on the facets it filled (sorted), in the order they joined.
-    fn into_votes(self, mesh: &Mesh, watch: &Watch) -> Vec<Vote> {
-        let mut on: Vec<Vec<usize>> = vec![Vec::new(); self.votes.len()];
+    /// The regions, each on the facets it filled (sorted), in the order they joined.
+    fn into_regions(self, mesh: &Mesh, watch: &Watch) -> Vec<Region> {
+        let mut on: Vec<Vec<usize>> = vec![Vec::new(); self.regions.len()];
         for t in watch.indices(mesh.count) {
             if let Some(list) = self.owner.get(t).and_then(|&o| on.get_mut(o)) {
                 list.push(t);
             }
         }
-        watch.watched(self.votes.into_iter().zip(on)).map(|(v, support)| Vote { support, ..v }).collect()
+        watch.watched(self.regions.into_iter().zip(on)).map(|(v, support)| Region { support, ..v }).collect()
     }
 }
 
@@ -780,7 +718,7 @@ struct Score {
     perimeter: f64,
     rms: f64,
     worst: f64,
-    /// The facets' face angles (measurements::face_angle, degrees) against their votes' surfaces: the RMS, by area, and
+    /// The facets' face angles (measurements::face_angle, degrees) against their regions' surfaces: the RMS, by area, and
     /// the worst.
     angle_rms: f64,
     angle_worst: f64,
@@ -805,15 +743,15 @@ fn change(now: f64, was: f64) -> f64 {
     if was > 0.0 { 100.0 * (now - was) / was } else { 0.0 }
 }
 
-/// THE GAME: the votes' seeding, fill and reclaiming passes ([`Game::play`]), within the walls (every scaffold plane
-/// as going on without end, the loop planes' loops): each facet no vote has seeds a vote by exploring
-/// ([`Game::seed`]), the votes fill one facet at a time ([`Game::step_watched`]), and each vote overfills in turn
+/// THE GAME: the regions' seeding, fill and reclaiming passes ([`Game::play`]), within the walls (every scaffold plane
+/// as going on without end, the loop planes' loops): each facet no region has seeds a region by exploring
+/// ([`Game::seed`]), the regions fill one facet at a time ([`Game::step_watched`]), and each region overfills in turn
 /// ([`Game::overfill`]).
 struct Game {
     axes: Vec<Axis>,
     bar: Barriers,
     fill: Fill,
-    /// Facets an overfill claims, each for its vote, the nearest ring first (taken before the fill goes on).
+    /// Facets an overfill claims, each for its region, the nearest ring first (taken before the fill goes on).
     claims: std::collections::VecDeque<(usize, usize)>,
     /// The claims made for compactness alone (Game::transfer_compacts); the facets claimed this overfill.
     compacted: usize,
@@ -822,8 +760,8 @@ struct Game {
     merged: usize,
     /// How many facets the last seed was picked on.
     explored: usize,
-    /// The votes that did not merge into a vote (Game::merge_neighbours): (it, the neighbour), the neighbour's size and
-    /// this vote's kind then.
+    /// The regions that did not merge into a region (Game::merge_neighbours): (it, the neighbour), the neighbour's size and
+    /// this region's kind then.
     unmerged: HashMap<(usize, usize), (usize, Kind)>,
 }
 
@@ -843,10 +781,10 @@ impl Game {
         }
     }
 
-    /// A vote seeded at facet `t` (one no vote has), its kind found by exploring ([`explore`]): the region grown
+    /// A region seeded at facet `t` (one no region has), its kind found by exploring ([`explore`]): the region grown
     /// from it, best-joined first, with no surface yet; at each size every kind fitted on it, alive while it holds all
     /// of it; at the last size any kind is alive, the simplest of those. Then (the rewind: the exploring took nothing)
-    /// the vote on the surface fitted on the facets it was picked on, its tolerance a little over their farthest
+    /// the region on the surface fitted on the facets it was picked on, its tolerance a little over their farthest
     /// corner (at most SHORT_REACH x the mesh's), and the fill starts again from `t` alone, knowing its surface. Returns its number, None when `t` is taken.
     fn seed(&mut self, mesh: &Mesh, t: usize, watch: &Watch) -> Option<usize> {
         if self.fill.owner.get(t) != Some(&usize::MAX) || mesh.degenerate.get(t) != Some(&false) {
@@ -861,8 +799,7 @@ impl Game {
         // crease, and fitted again there, a cone would bend onto the cylinder beside it): the fill refits it on the
         // facets it takes
         let own = start;
-        let evidence = evidence_given(&seed, mesh, &surface, tol, &self.axes, watch);
-        let v = Vote { surface, support: Vec::new(), evidence, tol: own, kept: false };
+        let v = Region { surface, support: Vec::new(), tol: own, kept: false };
         // the rewind: the fill starts again from the facet clicked alone, knowing its surface (fitted again as its
         // facets double past those it was picked on)
         Some(self.fill.add(v, &[t], seed.len(), mesh, &self.bar, watch))
@@ -874,15 +811,15 @@ impl Game {
             if watch.ticks(1) {
                 return None;
             }
-            // another vote's facet where it lies closer to this vote's surface than to its own (its deviation goes
-            // down, and the vote it leaves loses a facet it held worse), or where both votes stay within the mesh's
+            // another region's facet where it lies closer to this region's surface than to its own (its deviation goes
+            // down, and the region it leaves loses a facet it held worse), or where both regions stay within the mesh's
             // tolerance after it and the two outlines get more compact (transfer_compacts); each facet once an
             // overfill, so the claims end
             let j = self.fill.owner.get(u).copied().unwrap_or(usize::MAX);
             if j == i || !self.moved.insert(u) {
                 continue;
             }
-            if let (Some(a), Some(b)) = (self.fill.votes.get(i), self.fill.votes.get(j))
+            if let (Some(a), Some(b)) = (self.fill.regions.get(i), self.fill.regions.get(j))
                 && corner_dist(u, mesh, &a.surface) >= corner_dist(u, mesh, &b.surface)
             {
                 if !self.transfer_compacts(u, i, j, mesh, watch) {
@@ -891,8 +828,8 @@ impl Game {
                 self.compacted += 1;
             }
             self.fill.claim(u, i, mesh, &self.bar);
-            // and on: each neighbour of it another vote has that this vote's surface holds (decided as it comes up)
-            if let Some(a) = self.fill.votes.get(i) {
+            // and on: each neighbour of it another region has that this region's surface holds (decided as it comes up)
+            if let Some(a) = self.fill.regions.get(i) {
                 let curved = a.surface.kind().curved();
                 for e in &mesh.adjacency[u] {
                     let n = e.neighbor;
@@ -908,18 +845,18 @@ impl Game {
             }
             return Some((u, i));
         }
-        // the claims settled: the votes they moved facets between fitted again, then the fill goes on
+        // the claims settled: the regions they moved facets between fitted again, then the fill goes on
         if !self.fill.unsettled.is_empty() {
             self.fill.settle(mesh, &self.bar, watch);
         }
         self.fill.step(mesh, &self.bar, watch)
     }
 
-    /// The game played with no hand on it, as the painting seeds its votes ([`voted_on`]): the votes it was given
-    /// fill first; then each facet of `order` no vote has seeds a vote ([`Game::seed`]: explored, the fill started
-    /// again from it alone, knowing its kind) and the votes fill until none can go on; past `budget` facets explored
+    /// The game played with no hand on it, as the painting seeds its regions ([`painted_on`]): the regions it was given
+    /// fill first; then each facet of `order` no region has seeds a region ([`Game::seed`]: explored, the fill started
+    /// again from it alone, knowing its kind) and the regions fill until none can go on; past `budget` facets explored
     /// in all, a facet seeds its own plane instead: the first pass. Then, up to `passes` in all, passes reclaiming:
-    /// each vote in turn overfills ([`Game::overfill`]: its neighbours merged whole where one fit holds both, then
+    /// each region in turn overfills ([`Game::overfill`]: its neighbours merged whole where one fit holds both, then
     /// facets claimed past it) and the fill goes on, while a pass makes the outlines shorter, the deviation or the
     /// face angles lower (Game::score; each pass told to the watch's debug). Returns the facets explored.
     fn play(&mut self, mesh: &Mesh, order: &[usize], budget: f64, passes: usize, watch: &Watch) -> usize {
@@ -939,22 +876,21 @@ impl Game {
             } else {
                 let tol = mesh.exact();
                 let surface = Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] };
-                let evidence = evidence_given(&[t], mesh, &surface, tol, &self.axes, watch);
-                let v = Vote { surface, support: Vec::new(), evidence, tol, kept: false };
+                let v = Region { surface, support: Vec::new(), tol, kept: false };
                 self.fill.add(v, &[t], 1, mesh, &self.bar, watch);
             }
             self.run(mesh, &mut charge, watch);
         }
-        // the passes: the first, the fill above; then, up to `passes` in all, reclaiming each vote's neighbours (each
-        // vote in turn overfilling, then the fill), while one makes the outlines shorter, the deviation or the face
+        // the passes: the first, the fill above; then, up to `passes` in all, reclaiming each region's neighbours (each
+        // region in turn overfilling, then the fill), while one makes the outlines shorter, the deviation or the face
         // angles lower
         let mut was = self.score(mesh, watch);
-        watch.note(|| format!("votes pass 1 (the fill): {} votes; {}", self.fill.count.iter().filter(|&&c| c > 0).count(), was.say(mesh)));
+        watch.note(|| format!("regions pass 1 (the fill): {} regions; {}", self.fill.count.iter().filter(|&&c| c > 0).count(), was.say(mesh)));
         for pass in 2..=passes {
             let (merged, compacted, refitted) = (self.merged, self.compacted, self.fill.refitted);
             let taken: usize = self.fill.count.iter().sum();
             let mut moved = 0usize;
-            for i in watch.indices(self.fill.votes.len()) {
+            for i in watch.indices(self.fill.regions.len()) {
                 let Some(&t) = self.fill.facets(i, watch).first() else { continue };
                 self.overfill(mesh, t, watch);
                 moved += self.claims.len();
@@ -967,7 +903,7 @@ impl Game {
             let better = now.perimeter < was.perimeter || now.rms < was.rms || now.angle_rms < was.angle_rms;
             watch.note(|| {
                 format!(
-                    "votes pass {pass} (reclaiming): {} votes, {} merged, {} facets to claim, {} for compactness, {} refits, {} facets more filled; {} (perimeter {:+.2}%, rms {:+.2}%, face angle rms {:+.2}%){}",
+                    "regions pass {pass} (reclaiming): {} regions, {} merged, {} facets to claim, {} for compactness, {} refits, {} facets more filled; {} (perimeter {:+.2}%, rms {:+.2}%, face angle rms {:+.2}%){}",
                     self.fill.count.iter().filter(|&&c| c > 0).count(),
                     self.merged - merged,
                     moved,
@@ -989,8 +925,8 @@ impl Game {
         work
     }
 
-    /// The painting as the fill has it: the outlines' length (each edge between two votes, or a vote and a facet
-    /// none has, once), the facets' deviation from their votes' surfaces (each facet's farthest corner: the RMS, by
+    /// The painting as the fill has it: the outlines' length (each edge between two regions, or a region and a facet
+    /// none has, once), the facets' deviation from their regions' surfaces (each facet's farthest corner: the RMS, by
     /// area, and the worst), and their face angles against them (the RMS, by area, and the worst).
     fn score(&self, mesh: &Mesh, watch: &Watch) -> Score {
         let (mut sq, mut area, mut worst) = (0.0, 0.0, 0.0f64);
@@ -998,7 +934,7 @@ impl Game {
         let perimeter = owners_perimeter(mesh, &self.fill.owner, watch);
         for t in watch.indices(mesh.count) {
             let o = self.fill.owner[t];
-            if let Some(v) = self.fill.votes.get(o) {
+            if let Some(v) = self.fill.regions.get(o) {
                 let d = corner_dist(t, mesh, &v.surface);
                 sq += mesh.areas[t] * d * d;
                 area += mesh.areas[t];
@@ -1012,7 +948,7 @@ impl Game {
         Score { perimeter, rms: rms(sq), worst, angle_rms: rms(angle_sq), angle_worst }
     }
 
-    /// The fill (and an overfill's claims) run until no vote can go on, the fill's arrays in the ledger.
+    /// The fill (and an overfill's claims) run until no region can go on, the fill's arrays in the ledger.
     fn run(&mut self, mesh: &Mesh, charge: &mut super::watch::Charge, watch: &Watch) {
         let mut taken = 0usize;
         while self.step_watched(mesh, watch).is_some() {
@@ -1027,7 +963,7 @@ impl Game {
         charge.set(self.fill.bytes());
     }
 
-    /// MERGED WHOLE. Each group beside vote `i` and no larger, near one surface with it (either's surface reaching
+    /// MERGED WHOLE. Each group beside region `i` and no larger, near one surface with it (either's surface reaching
     /// every facet of the other, or two planes at a slight bend), fitted with it as one as every kind: of the fits that
     /// hold every facet of both within the mesh's tolerance (facing along), the simplest is kept, unless a more complex
     /// one is MERGE_DEVIATION_GAIN times closer (its worst corner; none tried past a fit within MERGE_NOISE of the
@@ -1037,7 +973,7 @@ impl Game {
         let tol = mesh.exact();
         let cos_tol = self.fill.cos_tol;
         let mut mine = self.fill.facets(i, watch);
-        // the facets to look round for neighbours: all of this vote's at first, then those each sweep merged
+        // the facets to look round for neighbours: all of this region's at first, then those each sweep merged
         let mut fresh = mine.clone();
         while !fresh.is_empty() && !watch.stopped() {
             let mut next: Vec<usize> = watch
@@ -1047,18 +983,18 @@ impl Game {
                 .collect();
             next.sort_unstable();
             next.dedup();
-            // a neighbour that did not merge is tried again only once it or this vote's kind has changed since: this
-            // vote growing on one surface does not help (no surface holds the two once none held them with less of
+            // a neighbour that did not merge is tried again only once it or this region's kind has changed since: this
+            // region growing on one surface does not help (no surface holds the two once none held them with less of
             // this one), a new kind may (two planes merged as a cylinder hold the next strip)
-            let kind = self.fill.votes.get(i).map(|v| v.surface.kind());
+            let kind = self.fill.regions.get(i).map(|v| v.surface.kind());
             next.retain(|&j| self.unmerged.get(&(i, j)).map(|&(n, k)| (n, k)) != self.fill.count.get(j).copied().zip(kind));
-            // and only a neighbour no larger than this vote: a larger one takes this one in on its own turn
+            // and only a neighbour no larger than this region: a larger one takes this one in on its own turn
             fresh.clear();
             for &j in watch.watched(&next) {
                 if self.fill.count.get(j) > self.fill.count.get(i) {
                     continue;
                 }
-                let (Some(va), Some(vb)) = (self.fill.votes.get(i), self.fill.votes.get(j)) else { continue };
+                let (Some(va), Some(vb)) = (self.fill.regions.get(i), self.fill.regions.get(j)) else { continue };
                 let a = va.surface.kind();
                 let theirs = self.fill.facets(j, watch);
                 // fitted as one only where they are already near one surface: either's surface reaching every facet of
@@ -1099,8 +1035,8 @@ impl Game {
                 self.fill.merge(j, i, surface, &theirs, mesh, &self.bar, watch);
                 self.merged += 1;
                 mine.extend_from_slice(&theirs);
-                if self.fill.votes.get(i).is_some_and(|v| v.surface.kind() != a) {
-                    // a new kind: every neighbour round the whole vote is tried again on it in the next sweep
+                if self.fill.regions.get(i).is_some_and(|v| v.surface.kind() != a) {
+                    // a new kind: every neighbour round the whole region is tried again on it in the next sweep
                     fresh.clone_from(&mine);
                 } else {
                     fresh.extend_from_slice(&theirs);
@@ -1112,12 +1048,12 @@ impl Game {
         }
     }
 
-    /// Whether facet `u` going from vote `j` to vote `i` leaves both within the mesh's tolerance (the one asked for:
-    /// the worst corner of each one's facets after it), `u` facing along `i`'s surface (faces_along, the votes' face
+    /// Whether facet `u` going from region `j` to region `i` leaves both within the mesh's tolerance (the one asked for:
+    /// the worst corner of each one's facets after it), `u` facing along `i`'s surface (faces_along, the regions' face
     /// angle), and makes the two more compact (the sum of their perimeters over their areas goes down).
     fn transfer_compacts(&self, u: usize, i: usize, j: usize, mesh: &Mesh, watch: &Watch) -> bool {
         let limit = mesh.exact();
-        let (Some(a), Some(b)) = (self.fill.votes.get(i), self.fill.votes.get(j)) else { return false };
+        let (Some(a), Some(b)) = (self.fill.regions.get(i), self.fill.regions.get(j)) else { return false };
         let worst =
             |k: usize, s: &Surface| self.fill.facets(k, watch).into_iter().filter(|&t| t != u).map(|t| corner_dist(t, mesh, s)).fold(0.0, f64::max);
         if !holds_facet(u, mesh, &a.surface, limit, self.fill.cos_tol) || worst(i, &a.surface) > limit || worst(j, &b.surface) > limit {
@@ -1129,16 +1065,16 @@ impl Game {
         outline_ratio(ni) + outline_ratio(nj) < outline_ratio(oi) + outline_ratio(oj)
     }
 
-    /// The overfill of facet `t`'s vote: first each group beside it merged whole where one fit holds both within the
+    /// The overfill of facet `t`'s region: first each group beside it merged whole where one fit holds both within the
     /// tolerance ([`Game::merge_neighbours`]); then OVERFILL_RINGS rings of facets past where it stopped, walls or not, every
-    /// one its surface holds (overfill_rings), claimed a step each ([`Game::step`]): one no vote has, or another
-    /// vote's that lies closer to this vote's surface than to its own; from each, the vote fills on, and claims on
-    /// into the other votes' facets beside it that it fits more closely, until none is left (the equilibrium). Returns how many facets it will claim, None when no vote has `t`.
+    /// one its surface holds (overfill_rings), claimed a step each ([`Game::step`]): one no region has, or another
+    /// region's that lies closer to this region's surface than to its own; from each, the region fills on, and claims on
+    /// into the other regions' facets beside it that it fits more closely, until none is left (the equilibrium). Returns how many facets it will claim, None when no region has `t`.
     fn overfill(&mut self, mesh: &Mesh, t: usize, watch: &Watch) -> Option<usize> {
         let i = *self.fill.owner.get(t).filter(|&&i| i != usize::MAX)?;
         self.merge_neighbours(i, mesh, watch);
         let support = self.fill.facets(i, watch);
-        let v = self.fill.votes.get(i)?;
+        let v = self.fill.regions.get(i)?;
         let more = overfill_rings(&support, mesh, &v.surface, v.tol, self.fill.cos_tol, watch);
         let n = more.len();
         self.moved.clear();
@@ -1147,13 +1083,13 @@ impl Game {
     }
 }
 
-/// Two votes merged are fitted as every kind: a more complex kind is taken over a simpler one that holds both only
+/// Two regions merged are fitted as every kind: a more complex kind is taken over a simpler one that holds both only
 /// when its worst corner is at least this many times closer (see `merge_neighbours`).
 const MERGE_DEVIATION_GAIN: f64 = 1.2;
 /// A merge's fit whose worst corner is within this fraction of the tolerance is as close as the facets show: no more
 /// complex kind is tried after it.
 const MERGE_NOISE: f64 = 0.3;
-/// Two plane votes side by side are fitted together when their planes bend apart by no more than this (degrees): a
+/// Two plane regions side by side are fitted together when their planes bend apart by no more than this (degrees): a
 /// curved face faceted finely enough for a plane to hold a few strips of it (see `merge_neighbours`).
 const STRIP_BEND_MAX: f64 = 20.0;
 
@@ -1161,7 +1097,7 @@ const STRIP_BEND_MAX: f64 = 20.0;
 const EXPLORE_BLIND: usize = 96;
 
 /// EXPLORING. From facet `t`, a region grown with no surface yet: the best-joined facet on its border first
-/// ([`join_score`]), across no wall, no edge bending more than BEND_MAX and no size crease, onto facets no vote has
+/// ([`join_score`]), across no wall, no edge bending more than BEND_MAX and no size crease, onto facets no region has
 /// (`owner`). At CURVED_SEED facets, then at each doubling, every kind is fitted on the region (freely, and a curved
 /// kind about each axis near it): alive while a fit holds all of it within SHORT_REACH times the tolerance. The
 /// region grows until no kind is alive after one was (none alive yet, up to EXPLORE_BLIND facets), or it can grow
@@ -1332,7 +1268,7 @@ fn other_edges(t: usize, u: usize, mesh: &Mesh) -> Option<[f64; 2]> {
     Some([a.min(b), a.max(b)])
 }
 
-/// The rings of facets a vote overfills past where it stopped (see [`Game::merge_neighbours`]).
+/// The rings of facets a region overfills past where it stopped (see [`Game::merge_neighbours`]).
 const OVERFILL_RINGS: usize = 2;
 
 /// The facets joined to `seed` (through each other) that `s` holds, `seed`'s held ones among them; a curved `s` across
@@ -1431,9 +1367,9 @@ fn outcome(taken: bool, held: bool) -> Outcome {
     }
 }
 
-/// A vote's own tolerance (see [`surfaces`]): from `start` (`tol`, or a profile's own), raised while facets going on
+/// A region's own tolerance (see [`surfaces`]): from `start` (`tol`, or a profile's own), raised while facets going on
 /// from `support` lie a little beyond it, up to SHORT_REACH times `tol`, `s` grown and fitted again at each. Returns the surface, its facets and its tolerance.
-#[allow(clippy::too_many_arguments)] // the vote and the seeding's state, passed down as it is
+#[allow(clippy::too_many_arguments)] // the region and the seeding's state, passed down as it is
 fn widen(
     mut s: Surface,
     mut support: Vec<usize>,
@@ -1487,9 +1423,9 @@ fn widen(
     (s, support, own)
 }
 
-/// See [`widen`]: a vote's tolerance is raised to this much above the farthest facet going on from it.
+/// See [`widen`]: a region's tolerance is raised to this much above the farthest facet going on from it.
 pub(crate) const WIDEN_MARGIN: f64 = 1.05;
-/// See [`widen`]: facets going on from a vote face along its surface within GOES_ON degrees and lie within SHORT_REACH
+/// See [`widen`]: facets going on from a region face along its surface within GOES_ON degrees and lie within SHORT_REACH
 /// times the mesh's tolerance; at most ADAPT_ROUNDS raises.
 const GOES_ON: f64 = 1.0;
 pub(crate) const SHORT_REACH: f64 = 2.5;
@@ -1498,23 +1434,23 @@ const ADAPT_ROUNDS: usize = 2;
 /// The facets [`surfaces`] fits in all, per facet of the mesh, before it stops fitting.
 const WORK_PER_FACET: f64 = 8.0;
 
-/// The votes as a painting, to look at and measure as one (the partition a solid built from them would have): each
-/// vote's facets, in their connected parts, a group on its surface; the facets no vote kept, in their parts, groups
+/// The regions as a painting, to look at and measure as one (the partition a solid built from them would have): each
+/// region's facets, in their connected parts, a group on its surface; the facets no region kept, in their parts, groups
 /// with no surface. Nothing is grown, joined or refined: the
-/// votes' passes did that.
-pub fn painted(mesh: &Mesh, votes: &[Vote], watch: &Watch) -> Result<Painted, Error> {
-    painted_traced(mesh, votes, watch, &Trace::off())
+/// regions' passes did that.
+pub fn painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Result<Painted, Error> {
+    painted_traced(mesh, regions, watch, &Trace::off())
 }
 
 /// [`painted`], with a trace (the painting records nothing in it now: kept for the callers that pass one).
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so.
-pub fn painted_traced(mesh: &Mesh, votes: &[Vote], watch: &Watch, trace: &Trace) -> Result<Painted, Error> {
+pub fn painted_traced(mesh: &Mesh, regions: &[Region], watch: &Watch, trace: &Trace) -> Result<Painted, Error> {
     let _ = trace;
     watch.check()?;
     watch.progress(Stage::Grouping, 0, 1);
-    let p = parts_painted(mesh, votes, watch);
+    let p = parts_painted(mesh, regions, watch);
     // the groups' facets and each facet's group, in the ledger
     let painting = |p: &Painted| {
         watch.watched(&p.groups).map(|g| std::mem::size_of_val(g) + g.tris.len() * std::mem::size_of::<usize>()).sum::<usize>()
@@ -1526,11 +1462,11 @@ pub fn painted_traced(mesh: &Mesh, votes: &[Vote], watch: &Watch, trace: &Trace)
     Ok(p)
 }
 
-/// The votes' facets, each vote's connected parts a group on its surface, the rest groups with no surface.
-fn parts_painted(mesh: &Mesh, votes: &[Vote], watch: &Watch) -> Painted {
+/// The regions' facets, each region's connected parts a group on its surface, the rest groups with no surface.
+fn parts_painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Painted {
     let mut groups: Vec<Group> = Vec::new();
     let mut owner = vec![-1i64; mesh.count];
-    for v in watch.watched(votes) {
+    for v in watch.watched(regions) {
         for part in mesh.parts(&v.support, watch) {
             let max_deviation = worst_distance(&part, mesh, &v.surface, f64::INFINITY, watch);
             let fit = Fit {
@@ -1550,7 +1486,7 @@ fn parts_painted(mesh: &Mesh, votes: &[Vote], watch: &Watch) -> Painted {
                 kind,
                 fit: Some(fit),
                 max_deviation,
-                typed_by: "vote",
+                typed_by: "painted",
             });
         }
     }
@@ -1572,12 +1508,12 @@ fn parts_painted(mesh: &Mesh, votes: &[Vote], watch: &Watch) -> Painted {
             kind: None,
             fit: None,
             max_deviation: f64::NAN,
-            typed_by: "vote: none",
+            typed_by: "painted: none",
         });
     }
-    // the facets in no group (those no vote kept are in groups with no surface)
+    // the facets in no group (those no region kept are in groups with no surface)
     let unpainted = watch.watched(&owner).filter(|&&o| o < 0).count();
-    Painted { groups, owner, fills: votes.len(), unpainted }
+    Painted { groups, owner, fills: regions.len(), unpainted }
 }
 
 #[cfg(test)]
@@ -1642,12 +1578,12 @@ mod tests {
     }
 
     #[test]
-    fn a_cube_votes_for_six_planes() {
+    fn a_cube_paints_as_six_planes() {
         let mesh = cube();
-        let votes = surfaces(&mesh, &Watch::none()).unwrap();
-        assert_eq!(votes.len(), 6);
-        assert!(votes.iter().all(|v| v.surface.kind() == Kind::Plane && v.support.len() == 2 && v.evidence > 0.0));
-        let p = painted(&mesh, &votes, &Watch::none()).unwrap();
+        let regions = surfaces(&mesh, &Watch::none()).unwrap();
+        assert_eq!(regions.len(), 6);
+        assert!(regions.iter().all(|v| v.surface.kind() == Kind::Plane && v.support.len() == 2));
+        let p = painted(&mesh, &regions, &Watch::none()).unwrap();
         assert_eq!(p.groups.len(), 6);
         assert!(p.owner.iter().all(|&o| o >= 0));
     }
