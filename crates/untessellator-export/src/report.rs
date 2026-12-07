@@ -3,11 +3,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Write as _};
+use untessellator_core::fit::every_type;
 use untessellator_core::geom::*;
-use untessellator_core::measurements::{Deviation, face_angle, face_distances};
-use untessellator_core::mesh::Mesh;
+use untessellator_core::measurements::{Deviation, GroupDeviation, Verdict, face_angle, face_distances};
+use untessellator_core::mesh::{Mesh, exact_key};
 use untessellator_core::paint::Painted;
 use untessellator_core::surface::{Kind, Surface};
+use untessellator_core::watch::Watch;
 
 /// Colour of a group: hues spread by the golden angle, so neighbours differ.
 pub fn group_rgb(id: usize) -> [f64; 3] {
@@ -236,7 +238,7 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
 }
 
 /// `tol`: the group's own tolerance (a region's), written as "tol" only when it has one.
-fn group_deviation_json(d: &untessellator_core::measurements::GroupDeviation, tol: Option<f64>) -> String {
+fn group_deviation_json(d: &GroupDeviation, tol: Option<f64>) -> String {
     format!(
         "{{\"verdict\":\"{}\",\"max\":{},\"rms\":{},\"p95\":{},\"mean\":{},\"maxRel\":{}{}}}",
         d.verdict.name(),
@@ -247,6 +249,71 @@ fn group_deviation_json(d: &untessellator_core::measurements::GroupDeviation, to
         num(d.max_rel),
         tol.map_or(String::new(), |t| format!(",\"tol\":{}", num(t)))
     )
+}
+
+/// The deviation of `tris` from `s` as measurements::measure judges a group's (its distinct corners' distances, the
+/// verdict against `tol` or the mesh's tolerance), and the group's share of the part's RMS: the sum over its facets of
+/// a third of the area times each corner's squared distance, x the diagonal.
+fn deviation_against(tris: &[usize], mesh: &Mesh, s: &Surface, tol: Option<f64>) -> (GroupDeviation, f64) {
+    let diag = if mesh.diagonal > 0.0 { mesh.diagonal } else { 1.0 };
+    let mut seen = std::collections::HashSet::new();
+    let (mut d, mut sq) = (Vec::new(), 0.0);
+    for &t in tris {
+        for k in 0..3 {
+            let q = mesh.corner(t, k);
+            let mut dist = s.distance(q).abs();
+            if dist.is_nan() {
+                dist = f64::INFINITY;
+            }
+            let rel = dist / diag;
+            if seen.insert(exact_key(q)) {
+                d.push(dist);
+            }
+            sq += mesh.areas[t] / 3.0 * rel * rel;
+        }
+    }
+    d.sort_by(|a, b| cmp_f64(*a, *b));
+    let n = d.len().max(1) as f64;
+    let max = d.last().copied().unwrap_or(0.0);
+    let gd = GroupDeviation {
+        max,
+        rms: (d.iter().map(|v| v * v).sum::<f64>() / n).sqrt(),
+        p95: d.get(((0.95 * (d.len().max(1) - 1) as f64).round()) as usize).copied().unwrap_or(0.0),
+        mean: d.iter().sum::<f64>() / n,
+        max_rel: max / diag,
+        verdict: Verdict::of(max / diag, tol.map_or(mesh.on_rel, |t| (t / diag).max(mesh.on_rel))),
+    };
+    (gd, sq)
+}
+
+/// For the viewer to retype a group by hand: every group's surface of each type (its own fit for its own type, the
+/// best fit of the type for the others; null where its facets fit none), each with its deviation and its share of
+/// the part's RMS (deviation_against), the group's degenerate facets (by their place in the group, which have no
+/// angle), and the part's area and its unpainted facets'. Stopped by `watch`, it is cut short: the caller checks the watch.
+pub fn retype_json(mesh: &Mesh, painted: &Painted, watch: &Watch) -> String {
+    let total: f64 = mesh.areas.iter().sum();
+    let left: f64 = unpainted(mesh, painted).iter().map(|&t| mesh.areas[t]).sum();
+    let mut out = format!("{{\"total\":{},\"unpainted\":{},\"groups\":{{", num(total), num(left));
+    let every = every_type(&painted.groups, mesh, watch);
+    for (i, (g, fits)) in painted.groups.iter().zip(&every).enumerate() {
+        let fits = Kind::ALL.map(|k| {
+            let row = fits[k.rank()].map_or("null".to_string(), |f| {
+                let (d, sq) = deviation_against(&g.tris, mesh, &f.surface, g.tol);
+                format!(
+                    "{{\"surface\":{},\"rms\":{},\"deviation\":{},\"sq\":{}}}",
+                    surface_json(&f.surface),
+                    num(f.residual),
+                    group_deviation_json(&d, g.tol),
+                    num(sq)
+                )
+            });
+            format!("\"{}\":{row}", k.name())
+        });
+        let degenerate = joined(g.tris.iter().enumerate().filter(|&(_, &t)| mesh.degenerate[t]).map(|(j, _)| j), ",");
+        let _ = write!(out, "{}\"{}\":{{\"degenerate\":[{degenerate}],\"fits\":{{{}}}}}", if i > 0 { "," } else { "" }, g.id, fits.join(","));
+    }
+    out.push_str("}}");
+    out
 }
 
 // ── glTF binary ─────────────────────────────────────────────────────────────
@@ -543,6 +610,20 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
         out.extend(tris.iter().map(|&t| status(t)));
         out.push('"');
     });
+    // for a group retyped in the viewer: each facet's face's type (its rank, a digit) where the facet's group is that
+    // face's best and the face is whole (its status m or t, by the group's type), else '-'
+    let best_kind = by_group_json(mesh, painted, |out, tris| {
+        out.push('"');
+        out.extend(tris.iter().map(|&t| {
+            let f = r.label[t];
+            if f != usize::MAX && whole(f) && best[f].0 == painted.owner[t] && best_group(painted.owner[t]) {
+                char::from(b'0' + kind(f).rank() as u8)
+            } else {
+                '-'
+            }
+        }));
+        out.push('"');
+    });
     let face_rows: Vec<String> = (0..faces)
         .map(|f| {
             let mut by: Vec<(i64, f64)> = cover[f].iter().map(|(&g, &a)| (g, a / area[f])).collect();
@@ -618,7 +699,7 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
     }
     let unlabelled: f64 = (0..mesh.count).filter(|&t| r.label[t] == usize::MAX).map(|t| mesh.areas[t]).sum();
     format!(
-        "{{\"faces\":[{}],\"faceBox\":[{}],\"groupBox\":[{}],\"extra\":[{}],\"loose\":[{}],\"unlabelled\":{},\"status\":{{{}}},\"step\":[{}],\"stepText\":{}}}",
+        "{{\"faces\":[{}],\"faceBox\":[{}],\"groupBox\":[{}],\"extra\":[{}],\"loose\":[{}],\"unlabelled\":{},\"status\":{{{}}},\"bestKind\":{{{}}},\"step\":[{}],\"stepText\":{}}}",
         face_rows.join(","),
         boxes(&face_box),
         boxes(&group_box),
@@ -626,6 +707,7 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
         pieces.join(","),
         num(unlabelled / total),
         groups,
+        best_kind,
         joined(r.step_types.iter().map(|(n, c)| format!("[\"{}\",{c}]", esc(n))), ","),
         r.step_text.as_deref().map_or("null".to_string(), json_string)
     )
@@ -643,9 +725,10 @@ pub fn viewer_html_with(title: &str, glb: &[u8], report: &str, reference: Option
 /// What another viewer adds to this one (scaffold_viewer.rs): HTML for the view buttons and the panel, and JavaScript
 /// run inside the viewer's module: `vertex_views`, a condition (starting `||`) for views coloured per corner; `attr`,
 /// an expression (ending `: `) choosing their colour attribute; `legend`, statements at the top of drawLegend; and
-/// `script`, before the viewer opens.
+/// `script`, before the viewer opens. And `retype`, a retype_json, for the menu that retypes a group (empty: none).
 #[derive(Default)]
 pub struct ViewerExtra<'a> {
+    pub retype: &'a str,
     pub buttons: &'a str,
     pub panel: &'a str,
     pub vertex_views: &'a str,
@@ -665,6 +748,7 @@ pub fn viewer_html_extra(title: &str, glb: &[u8], report: &str, reference: Optio
         .collect();
     let (title, glb) = (esc_html(title), base64(glb));
     let (report, reference) = (report.replace("</", "<\\/"), reference.unwrap_or("null").replace("</", "<\\/"));
+    let retype = if extra.retype.is_empty() { "null".to_string() } else { extra.retype.replace("</", "<\\/") };
     let type_colors = format!("{{{}}}", type_colors.join(","));
     fill(
         VIEWER,
@@ -680,6 +764,7 @@ pub fn viewer_html_extra(title: &str, glb: &[u8], report: &str, reference: Optio
             ("__REPORT__", &report),
             ("__TYPECOLORS__", &type_colors),
             ("__REFERENCE__", &reference),
+            ("__RETYPE__", &retype),
         ],
     )
 }
@@ -765,6 +850,12 @@ const VIEWER: &str = r##"<!doctype html>
   .run { padding: 3px 4px; border-radius: 4px; cursor: pointer; font-variant-numeric: tabular-nums; }
   .run:hover, .run.on { background: color-mix(in srgb, var(--hi) 14%, transparent); color: var(--text); }
   .run .flag { color: #e0453a; font-weight: 600; }
+  .menu { position: fixed; z-index: 20; min-width: 230px; padding: 4px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); }
+  .menu .head { padding: 4px 12px 6px; color: var(--dim); font-size: 12px; border-bottom: 1px solid var(--line); margin-bottom: 2px; }
+  .menu button { display: grid; grid-template-columns: 12px 1fr auto; gap: 8px; align-items: center; width: 100%; padding: 5px 12px; background: none; border: 0; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+  .menu button:hover:not(:disabled) { background: color-mix(in srgb, var(--hi) 14%, transparent); }
+  .menu button:disabled { opacity: 0.4; cursor: default; }
+  .menu button.cur { font-weight: 600; }
   .hint { position: absolute; left: 12px; bottom: 10px; color: var(--dim); font-size: 12px; }
   @media (max-width: 760px) { .app { grid-template-columns: 1fr; grid-template-rows: 60vh auto; } aside { border-left: 0; border-top: 1px solid var(--line); } }
 </style>
@@ -793,6 +884,7 @@ __X_PANEL__      </details>
 </div>
 <script type="application/json" id="report">__REPORT__</script>
 <script type="application/json" id="reference">__REFERENCE__</script>
+<script type="application/json" id="retype">__RETYPE__</script>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -855,31 +947,26 @@ const byGroup = new Map();
 // the selection: a group
 let selected = null, colorBy = 'group';
 const highlighted = () => colorBy === 'cad' && cadHi ? cadHi : selected === null ? new Set() : new Set([selected]);
-const gltf = await new GLTFLoader().parseAsync(glb, '');
-const root = gltf.scene;
-root.traverse((o) => {
-  if (!o.isMesh) return;
-  const node = o.userData.group !== undefined ? o : o.parent;
-  o.userData = { ...node.userData };
-  o.userData.groupColor = o.material.color.clone();
-  o.material = o.material.clone();
-  o.material.flatShading = true;
+// a group's heat colours and facet views, from its base geometry's _level, _angle and _face
+function buildViews(o) {
   // each corner's heat color, from its level
-  const lv = o.geometry.getAttribute('_level');
+  const base = o.userData.baseGeom;
+  const lv = base.getAttribute('_level');
   if (lv) {
     const col = new Float32Array(lv.count * 3), c = new THREE.Color();
     for (let i = 0; i < lv.count; i++) { heat(lv.getX(i), c); col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
     o.userData.heat = new THREE.BufferAttribute(col, 3);
-    o.geometry.setAttribute('color', o.userData.heat);
+    if (o.geometry === base) o.geometry.setAttribute('color', o.userData.heat);
   }
   // each facet view's colours, its worst facet and its mean. A one-value view: a facet's three corners carry its value.
   // A two-value view (the face distance): each corner carries its own and the next edge's midpoint's, and the view
-  // draws each facet split in four through its edges' midpoints, each point in its own colour
-  o.userData.baseGeom = o.geometry;
+  // draws each facet split in four through its edges' midpoints, each point in its own colour. Each keeps its own worst
+  // facet and sum (facetStats takes the part's)
   for (const [by, v] of Object.entries(FACET_VIEWS)) {
-    const an = o.geometry.getAttribute(v.attr);
+    const an = base.getAttribute(v.attr);
     if (!an) continue;
-    const pos = o.geometry.getAttribute('position'), nrm = o.geometry.getAttribute('normal');
+    const pos = base.getAttribute('position'), nrm = base.getAttribute('normal');
+    const st = { worst: -1, sum: 0, n: 0, at: null };
     const c = new THREE.Color();
     const facets = an.count / 3;
     const split = an.itemSize === 2;
@@ -904,16 +991,19 @@ root.traverse((o) => {
         for (let k = 0; k < 3; k++) put(q[k], n, far);
       }
       if (far >= 0) {
-        v.sum += far; v.n++;
-        if (far > v.worst) {
-          v.worst = far; v.group = o.userData.group;
-          v.at = new THREE.Vector3((q[0][0] + q[1][0] + q[2][0]) / 3, (q[0][1] + q[1][1] + q[2][1]) / 3, (q[0][2] + q[1][2] + q[2][2]) / 3);
+        st.sum += far; st.n++;
+        if (far > st.worst) {
+          st.worst = far;
+          st.at = new THREE.Vector3((q[0][0] + q[1][0] + q[2][0]) / 3, (q[0][1] + q[1][1] + q[2][1]) / 3, (q[0][2] + q[1][2] + q[2][2]) / 3);
         }
       }
     }
+    o.userData['stats_' + by] = st;
     o.userData['heat_' + by] = new THREE.BufferAttribute(new Float32Array(P.length), 3);
     o.userData['values_' + by] = V;
     if (split) {
+      if (o.geometry === o.userData['geom_' + by]) o.geometry = base;
+      o.userData['geom_' + by]?.dispose();
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(P, 3));
       g.setAttribute('normal', new THREE.BufferAttribute(N, 3));
@@ -922,6 +1012,9 @@ root.traverse((o) => {
       o.userData['geom_' + by] = g;
     }
   }
+}
+// a group's facets' colours against the CAD, from its status
+function cadColors(o) {
   // each facet's colour against the CAD (the GLB's facets are in the reference's order, three corners each)
   const st = reference?.status[o.userData.group ?? 'unpainted'];
   if (st) {
@@ -932,23 +1025,48 @@ root.traverse((o) => {
     }
     o.userData.cad = new THREE.BufferAttribute(col, 3);
   }
+}
+const gltf = await new GLTFLoader().parseAsync(glb, '');
+const root = gltf.scene;
+root.traverse((o) => {
+  if (!o.isMesh) return;
+  const node = o.userData.group !== undefined ? o : o.parent;
+  o.userData = { ...node.userData };
+  o.userData.groupColor = o.material.color.clone();
+  o.material = o.material.clone();
+  o.material.flatShading = true;
+  o.userData.baseGeom = o.geometry;
+  buildViews(o);
+  cadColors(o);
   if (o.userData.group !== null && o.userData.group !== undefined) byGroup.set(o.userData.group, o);
   // creases and the group's own boundary only: every tessellation line would stripe the curved faces
   const edges = new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry, 25), new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.6 }));
   o.add(edges);
 });
-// each facet view's colours, once every group's values are read: a view that follows the part puts its ramp's top at
-// the decade above its worst, its stops a decade apart down from there
-for (const [by, v] of Object.entries(FACET_VIEWS)) {
-  if (v.fit && v.worst > 0) v.from = Math.ceil(Math.log10(v.worst)) - (HEAT.stops.length - 1);
-  const c = new THREE.Color();
-  root.traverse((o) => {
-    const V = o.isMesh && o.userData['values_' + by], col = V && o.userData['heat_' + by];
-    if (!col) return;
-    for (let i = 0; i < V.length; i++) { facetHeat(v, V[i], c); col.setXYZ(i, c.r, c.g, c.b); }
-    col.needsUpdate = true;
-  });
+// each facet view's worst facet and mean over the part, and its colours, once every group's values are read: a view
+// that follows the part puts its ramp's top at the decade above its worst, its stops a decade apart down from there
+for (const v of Object.values(FACET_VIEWS)) v.from0 = v.from;
+function facetStats() {
+  for (const [by, v] of Object.entries(FACET_VIEWS)) {
+    Object.assign(v, { worst: -1, sum: 0, n: 0, at: null, group: null, from: v.from0 });
+    root.traverse((o) => {
+      const st = o.isMesh && o.userData['stats_' + by];
+      if (!st) return;
+      v.sum += st.sum; v.n += st.n;
+      if (st.worst > v.worst) { v.worst = st.worst; v.at = st.at; v.group = o.userData.group; }
+    });
+    if (v.fit && v.worst > 0) v.from = Math.ceil(Math.log10(v.worst)) - (HEAT.stops.length - 1);
+    const c = new THREE.Color();
+    root.traverse((o) => {
+      const V = o.isMesh && o.userData['values_' + by], col = V && o.userData['heat_' + by];
+      if (!col) return;
+      for (let i = 0; i < V.length; i++) { facetHeat(v, V[i], c); col.setXYZ(i, c.r, c.g, c.b); }
+      col.needsUpdate = true;
+    });
+    if (v.mark) { v.mark.visible = false; if (v.at) v.mark.position.copy(v.at); }
+  }
 }
+facetStats();
 scene.add(root);
 // the mesh itself: every facet's edges, drawn on demand (a large part has many)
 let meshLines = null;
@@ -972,25 +1090,32 @@ const box = new THREE.Box3().setFromObject(root);
 const size = box.getSize(new THREE.Vector3()).length() || 1;
 // the corner farthest from its group's surface (the deviation view's worst), and a marker drawn there on demand
 const worst = { level: -Infinity, at: null };
-root.updateMatrixWorld(true);
-root.traverse((o) => {
-  const lv = o.isMesh && o.geometry.getAttribute('_level');
-  if (!lv) return;
-  const pos = o.geometry.getAttribute('position');
-  for (let i = 0; i < lv.count; i++) {
-    const x = lv.getX(i);
-    if (x > -99 && x > worst.level) { worst.level = x; worst.at = o.localToWorld(new THREE.Vector3().fromBufferAttribute(pos, i)); }
-  }
-});
 const worstMark = new THREE.Mesh(new THREE.SphereGeometry(size * 0.004, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff00ff, depthTest: false, transparent: true, opacity: 0.8 }));
 worstMark.renderOrder = 10;
 worstMark.visible = false;
-if (worst.at) { worstMark.position.copy(worst.at); scene.add(worstMark); }
+scene.add(worstMark);
+root.updateMatrixWorld(true);
+function findWorst() {
+  Object.assign(worst, { level: -Infinity, at: null });
+  root.traverse((o) => {
+    const lv = o.isMesh && o.userData.baseGeom?.getAttribute('_level');
+    if (!lv) return;
+    const pos = o.userData.baseGeom.getAttribute('position');
+    for (let i = 0; i < lv.count; i++) {
+      const x = lv.getX(i);
+      if (x > -99 && x > worst.level) { worst.level = x; worst.at = o.localToWorld(new THREE.Vector3().fromBufferAttribute(pos, i)); }
+    }
+  });
+  worstMark.visible = false;
+  if (worst.at) worstMark.position.copy(worst.at);
+}
+findWorst();
 // each facet view's worst facet, marked the same way
 for (const v of Object.values(FACET_VIEWS)) {
   v.mark = worstMark.clone();
   v.mark.visible = false;
-  if (v.at) { v.mark.position.copy(v.at); scene.add(v.mark); }
+  if (v.at) v.mark.position.copy(v.at);
+  scene.add(v.mark);
 }
 const zoomFacetWorst = (v) => {
   if (!v.at) return;
@@ -1637,10 +1762,13 @@ const describe = (g) => {
 const groupById = new Map(report.groups.map((g) => [g.id, g]));
 
 const list = document.getElementById('list');
-const t = report.types;
-document.getElementById('meta').textContent =
-  `${report.triangles.toLocaleString()} triangles · ${report.groups.length} groups · ${t.plane} planes, ${t.cylinder} cylinders, ${t.cone} cones, ${t.sphere} spheres, ${t.torus} tori, ${t.freeform} freeform` +
-  (report.unpainted ? ` · ${report.unpainted} unpainted` : '');
+function drawMeta() {
+  const t = report.types, hand = report.groups.filter((g) => g.typedBy === 'hand').length;
+  document.getElementById('meta').textContent =
+    `${report.triangles.toLocaleString()} triangles · ${report.groups.length} groups · ${t.plane} planes, ${t.cylinder} cylinders, ${t.cone} cones, ${t.sphere} spheres, ${t.torus} tori, ${t.freeform} freeform` +
+    (report.unpainted ? ` · ${report.unpainted} unpainted` : '') + (hand ? ` · ${hand} retyped by hand` : '');
+}
+drawMeta();
 function groupRows() {
   for (const g of report.groups) {
     const li = document.createElement('li');
@@ -1675,6 +1803,180 @@ for (const b of document.querySelectorAll('.seg button')) {
 const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
 let down = null;
 renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+// ── retyping a group by hand: right-click it (on the part or in the list) and pick a type. Its surface of that type
+// was fitted when the page was made (retype_json, with its deviation); what follows from it is recomputed here: its
+// corners' levels, facet angles and distances, its verdict, the part's shares, worst and RMS, the type counts and,
+// against the CAD, whether its faces are of its type. The report file itself keeps the painting's types.
+const retype = JSON.parse(document.getElementById('retype').textContent);
+const TYPES = ['plane', 'cylinder', 'cone', 'sphere', 'torus'];
+const painted0 = new Map(report.groups.map((g) => [g.id, { ...g }]));
+const cap = (s) => s[0].toUpperCase() + s.slice(1);
+// a surface's distance and normal at a point (surface.rs Surface::distance, Surface::normal)
+const vsub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], vadd = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const vscale = (a, k) => [a[0] * k, a[1] * k, a[2] * k], vdot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const vlen = (a) => Math.hypot(a[0], a[1], a[2]);
+const vunit = (a) => { const n = vlen(a); return n > 1e-14 ? vscale(a, 1 / n) : [0, 0, 1]; };
+const vcross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const radial = (q, p, a) => { const d = vsub(q, p); return vsub(d, vscale(a, vdot(d, a))); };
+const perpOf = (a) => {
+  const x = a.map(Math.abs), k = x[0] < x[1] ? (x[0] < x[2] ? 0 : 2) : x[1] < x[2] ? 1 : 2, e = [0, 0, 0];
+  e[k] = 1;
+  return vunit(vcross(a, e));
+};
+const tubeCentre = (q, s) => { const r = radial(q, s.center, s.axis), rn = vlen(r); return vadd(s.center, vscale(rn > 1e-12 ? vscale(r, 1 / rn) : perpOf(s.axis), s.majorRadius)); };
+function surfaceDistance(type, s, q) {
+  if (type === 'plane') return vdot(vsub(q, s.origin), s.normal);
+  if (type === 'cylinder') return vlen(radial(q, s.point, s.axis)) - s.radius;
+  if (type === 'cone') {
+    const h = s.halfAngleDeg * Math.PI / 180, d = vsub(q, s.apex), z = vdot(d, s.axis);
+    return vlen(vsub(d, vscale(s.axis, z))) * Math.cos(h) - z * Math.sin(h);
+  }
+  if (type === 'sphere') return vlen(vsub(q, s.center)) - s.radius;
+  return vlen(vsub(q, tubeCentre(q, s))) - s.minorRadius;
+}
+function surfaceNormal(type, s, q) {
+  if (type === 'plane') return s.normal;
+  if (type === 'cylinder') return vunit(radial(q, s.point, s.axis));
+  if (type === 'cone') {
+    const h = s.halfAngleDeg * Math.PI / 180, d = vsub(q, s.apex), z = vdot(d, s.axis), r = vsub(d, vscale(s.axis, z)), rn = vlen(r);
+    return rn < 1e-12 ? s.axis : vunit(vsub(vscale(r, Math.cos(h) / rn), vscale(s.axis, Math.sin(h))));
+  }
+  if (type === 'sphere') return vunit(vsub(q, s.center));
+  const v = vsub(q, tubeCentre(q, s)), vn = vlen(v);
+  return vn > 1e-12 ? vscale(v, 1 / vn) : s.axis;
+}
+// a group's corners' levels, facets' angles and six distances against `s` (none: no surface), as glb() writes them
+function measureGroup(o, type, s, degenerate) {
+  const base = o.userData.baseGeom, pos = base.getAttribute('position'), nrm = base.getAttribute('normal');
+  const lv = base.getAttribute('_level'), an = base.getAttribute('_angle'), fa = base.getAttribute('_face');
+  const diag = report.diagonal > 0 ? report.diagonal : 1;
+  const P = (i) => [pos.getX(i), pos.getY(i), pos.getZ(i)];
+  const dist = (q) => Math.abs(surfaceDistance(type, s, q));
+  for (let f = 0; f < pos.count / 3; f++) {
+    const q = [0, 1, 2].map((k) => P(3 * f + k));
+    const off = !s || degenerate.has(f);
+    const angle = off ? -1 : Math.acos(Math.min(1, Math.abs(vdot([nrm.getX(3 * f), nrm.getY(3 * f), nrm.getZ(3 * f)], surfaceNormal(type, s, vscale(vadd(vadd(q[0], q[1]), q[2]), 1 / 3)))))) * 180 / Math.PI;
+    for (let k = 0; k < 3; k++) {
+      const i = 3 * f + k;
+      let d = s ? dist(q[k]) : NaN;
+      if (s && Number.isNaN(d)) d = Infinity;
+      lv?.setX(i, s ? Math.min(3, Math.max(-12, Math.log10(d / diag))) : -100);
+      an?.setX(i, angle);
+      fa?.setXY(i, off ? -1 : d, off ? -1 : dist(vscale(vadd(q[k], q[(k + 1) % 3]), 0.5)));
+    }
+  }
+}
+// the part's type counts and deviation from its groups'
+function partTotals() {
+  report.types = { plane: 0, cylinder: 0, cone: 0, sphere: 0, torus: 0, freeform: 0 };
+  const d = report.deviation, share = { on: 0, maybe: 0, off: 0, none: 0 };
+  let sq = 0, sqArea = 0, worstRel = 0;
+  for (const g of report.groups) {
+    report.types[g.type ?? 'freeform']++;
+    share[g.deviation.verdict] += g.area;
+    if (!g.type) continue;
+    worstRel = Math.max(worstRel, g.deviation.maxRel ?? 0);
+    sq += retype.groups[g.id].fits[g.type]?.sq ?? 0;
+    sqArea += g.area;
+  }
+  share.none += retype.unpainted;
+  for (const k in share) d[k] = retype.total > 0 ? share[k] / retype.total : share[k];
+  d.worstRel = worstRel;
+  d.rmsRel = sqArea > 0 ? Math.sqrt(sq / sqArea) : null;
+}
+function setType(id, type) {
+  const g = groupById.get(id), r = retype?.groups[id], alt = type ? r?.fits[type] : null, was = painted0.get(id);
+  if (!g || !r || (type && !alt) || type === g.type) return;
+  Object.assign(g, type === was.type ? { ...was } : { type, surface: alt?.surface ?? null, rms: alt?.rms ?? null, typedBy: 'hand',
+    deviation: alt?.deviation ?? { verdict: 'none', max: null, rms: null, p95: null, mean: null, maxRel: null }, name: `${cap(type ?? 'freeform')} ${id + 1}` });
+  verdictOf.set(id, g.deviation.verdict);
+  const o = byGroup.get(id);
+  if (o) {
+    o.userData.type = type;
+    // back to its painted type, its values as the page was made with them (measured on the mesh itself, not on the
+    // GLB's single-precision corners)
+    const base = o.userData.baseGeom;
+    o.userData.painted ??= Object.fromEntries(['_level', '_angle', '_face'].map((a) => [a, base.getAttribute(a)?.array.slice()]));
+    if (type === was.type) for (const [a, v] of Object.entries(o.userData.painted)) { if (v) base.getAttribute(a).array.set(v); }
+    else measureGroup(o, type, g.surface, new Set(r.degenerate));
+    buildViews(o);
+  }
+  facetStats();
+  findWorst();
+  partTotals();
+  // against the CAD: the faces this group is the best of are of its type or not
+  if (reference) {
+    const bk = reference.bestKind?.[id], st = reference.status[id];
+    if (bk && st) {
+      const want = type ? String(TYPES.indexOf(type)) : '';
+      reference.status[id] = Array.from(st, (c, t) => (bk[t] === '-' ? c : bk[t] === want ? 'm' : 't')).join('');
+    }
+    for (const f of reference.faces) if (f.groups[0]?.[0] === id) f.typed = f.type === type;
+    if (o) cadColors(o);
+    buildCadItems();
+    cadIndex = -1; cadHi = null;
+  }
+  const li = list.querySelector(`li[data-group="${id}"]`);
+  if (li) { li.children[1].textContent = g.name; li.querySelector('.detail').textContent = describe(g); }
+  drawMeta();
+  surfaceOf = -1;
+  drawLegend();
+  paint();
+}
+// the menu: each type with its fit's farthest corner (x the diagonal, in its verdict's colour); a type its facets fit
+// none of is greyed out
+const menu = document.createElement('div');
+menu.className = 'menu';
+menu.hidden = true;
+document.body.append(menu);
+const closeMenu = () => { menu.hidden = true; };
+function openMenu(id, x, y) {
+  const g = groupById.get(id), r = retype?.groups[id];
+  if (!g || !r) return;
+  const was = painted0.get(id).type;
+  const row = (type) => {
+    const alt = type ? r.fits[type] : null, d = alt?.deviation;
+    const sw = typeColor(type).getHexString(THREE.SRGBColorSpace);
+    const val = !type ? '<span class="num">no surface</span>' : !alt ? '<span class="num">no fit</span>'
+      : `<span class="num" style="color:${VERDICTS[d.verdict][0]}">${d.maxRel === null ? '–' : d.maxRel.toExponential(1)}</span>`;
+    const title = alt ? `${VERDICTS[d.verdict][1]}: worst ${d.max.toExponential(1)} (${d.maxRel.toExponential(1)} × diagonal), RMS ${d.rms.toExponential(1)}` : '';
+    return `<button data-type="${type ?? 'freeform'}"${type && !alt ? ' disabled' : ''}${type === g.type ? ' class="cur"' : ''} title="${title}">` +
+      `<span class="sw" style="background:#${sw}"></span><span>${cap(type ?? 'freeform')}${type === g.type ? ' ✓' : ''}${type === was && was !== g.type ? ' (painted)' : ''}</span>${val}</button>`;
+  };
+  menu.innerHTML = `<div class="head">${esc(g.name)}: type · worst × diagonal</div>` + [...TYPES, null].map(row).join('');
+  for (const b of menu.querySelectorAll('button')) b.addEventListener('click', () => { closeMenu(); setType(id, b.dataset.type === 'freeform' ? null : b.dataset.type); });
+  menu.hidden = false;
+  const w = menu.offsetWidth, h = menu.offsetHeight;
+  menu.style.left = Math.max(0, Math.min(x, innerWidth - w)) + 'px';
+  menu.style.top = Math.max(0, Math.min(y, innerHeight - h)) + 'px';
+}
+if (retype) {
+  document.querySelector('.hint').textContent += ' · Right-click a face: change its group\'s type';
+  addEventListener('pointerdown', (e) => { if (!menu.hidden && !menu.contains(e.target)) closeMenu(); }, true);
+  addEventListener('keydown', (e) => { if (!menu.hidden && e.key === 'Escape') { closeMenu(); e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+  addEventListener('blur', closeMenu);
+  renderer.domElement.addEventListener('wheel', closeMenu);
+  list.addEventListener('contextmenu', (e) => {
+    const li = e.target.closest('li[data-group]');
+    if (!li) return;
+    e.preventDefault();
+    const id = Number(li.dataset.group);
+    if (selected !== id) select(id);
+    openMenu(id, e.clientX, e.clientY);
+  });
+  // a right click on the part (a right drag pans)
+  renderer.domElement.addEventListener('pointerup', (e) => {
+    if (e.button !== 2 || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4 || colorBy === 'original') return;
+    const r = renderer.domElement.getBoundingClientRect();
+    ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ptr, camera);
+    const hits = ray.intersectObject(root, true).filter((h) => h.object.isMesh);
+    const id = (hits.find((h) => !h.object.material.transparent) ?? hits[0])?.object.userData.group;
+    if (id === undefined || id === null) return;
+    if (selected !== id) select(id);
+    openMenu(id, e.clientX, e.clientY);
+  });
+}
 
 // Orbit about the point of the part under the cursor (the nearest one the ray meets; a ghosted group only when
 // nothing solid is there), or about the view's centre over empty space. OrbitControls keeps pan and zoom; its own

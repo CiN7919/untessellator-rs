@@ -314,11 +314,12 @@ pub fn regions_scaffold(mesh: &Mesh, painted: &Painted, regions: &[Region], note
     Scaffold { coarse: Default::default(), helpers, construction: Vec::new() }
 }
 
-/// The scaffold viewer: report.rs's viewer (with the CAD view when a reference is given) and the scaffold
-/// (scaffold_json).
-pub fn scaffold_html(title: &str, glb: &[u8], report: &str, reference: Option<&str>, scaffold: &str) -> String {
+/// The scaffold viewer: report.rs's viewer (with the CAD view when a reference is given, and the menu that retypes a
+/// group when a retype_json is) and the scaffold (scaffold_json).
+pub fn scaffold_html(title: &str, glb: &[u8], report: &str, reference: Option<&str>, retype: Option<&str>, scaffold: &str) -> String {
     let panel = fill(PANEL, &[("__SCAFFOLD__", &scaffold.replace("</", "<\\/"))]);
     let extra = ViewerExtra {
+        retype: retype.unwrap_or(""),
         buttons: r#"<button data-by="coarse" aria-pressed="false">Coarse</button>"#,
         panel: &panel,
         vertex_views: " || colorBy === 'coarse'",

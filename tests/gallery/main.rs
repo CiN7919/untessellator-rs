@@ -393,12 +393,12 @@ fn write_page(
     let report = export::report_json(name, mesh, painted, dev, 0.0, 0, None);
     let glb = export::glb(mesh, painted, dev);
     let cad = export::reference_json(mesh, painted, &reference);
-    let html = match scaffold {
-        Some(s) => {
-            let sc = untessellator::scaffold_viewer::scaffold_json(mesh, painted, s);
-            untessellator::scaffold_viewer::scaffold_html(name, &glb, &report, Some(&cad), &sc)
-        }
-        None => export::viewer_html_with(name, &glb, &report, Some(&cad)),
+    let retype = export::retype_json(mesh, painted, &untessellator::watch::Watch::none());
+    let sc = scaffold.map(|s| untessellator::scaffold_viewer::scaffold_json(mesh, painted, s));
+    let extra = export::ViewerExtra { retype: &retype, ..Default::default() };
+    let html = match &sc {
+        Some(sc) => untessellator::scaffold_viewer::scaffold_html(name, &glb, &report, Some(&cad), Some(&retype), sc),
+        None => export::viewer_html_extra(name, &glb, &report, Some(&cad), &extra),
     };
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     std::fs::write(dir.join(format!("{name}.html")), html).map_err(|e| e.to_string())
@@ -422,8 +422,11 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<
         return Err(bugs.join("; "));
     }
     // GALLERY_PAGES=<dir>: each part's viewer, with its CAD view (the true faces against the painting)
+    // (on a thread of its own, the global pool's: making the page, its fits of every type among it, is no part of the
+    // painting's time)
     if let Some(pages) = std::env::var_os("GALLERY_PAGES") {
-        write_page(Path::new(&pages), &name, &mesh, &painted, scaffold.as_ref(), &dev, &truth, &text)?;
+        std::thread::scope(|s| s.spawn(|| write_page(Path::new(&pages), &name, &mesh, &painted, scaffold.as_ref(), &dev, &truth, &text)).join())
+            .map_err(|_| "writing the page panicked".to_string())??;
     }
     let mut row = score(&mesh, &painted, &truth);
     // deviation (measurements.rs): the farthest corner and RMS x the diagonal, and the area shares by verdict

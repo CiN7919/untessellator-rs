@@ -1307,6 +1307,24 @@ pub fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> 
     memo(watch, map, &mesh.fits.bytes, tris, entry, || fit_uncached(kind, tris, mesh, watch))
 }
 
+/// Each group's fit as every type, in `Kind::ALL`'s order (its own fit for its own type, the best of the type for the
+/// others; None where its facets fit none): what a viewer offers to retype a group by hand. The groups are fitted in
+/// parallel. Stopped by `watch`, some are None: the caller checks the watch.
+pub fn every_type(groups: &[super::paint::Group], mesh: &Mesh, watch: &Watch) -> Vec<[Option<Fit>; 5]> {
+    par_map(groups.len(), |i| {
+        let g = &groups[i];
+        Kind::ALL.map(|k| {
+            if g.kind == Some(k) {
+                g.fit
+            } else if watch.stopped() {
+                None
+            } else {
+                fit_region_as(k, &g.tris, mesh, watch)
+            }
+        })
+    })
+}
+
 fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
     let g = gather(tris, mesh, watch);
     if g.n < (if kind == Kind::Plane { 1 } else { 3 }) || g.wsum <= 0.0 {

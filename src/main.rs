@@ -283,7 +283,10 @@ fn run(
         let mut helpers = scaffold_viewer::regions_scaffold(&mesh, &painted, &regions, &[]);
         helpers.construction = trace.into_built();
         let sc = scaffold_viewer::scaffold_json(&mesh, &painted, &helpers);
-        written.push(write("html", scaffold_viewer::scaffold_html(name, &glb, &report, None, &sc).as_bytes())?);
+        // every group's surface of each type, for the viewer's menu that retypes a group
+        let retype = export::retype_json(&mesh, &painted, &watch);
+        watch.check()?;
+        written.push(write("html", scaffold_viewer::scaffold_html(name, &glb, &report, None, Some(&retype), &sc).as_bytes())?);
     }
     // the solid: an error (an open mesh) is reported after the rest is written, and fails the run
     let mut built = None;
