@@ -8,9 +8,12 @@
 //! The evidence for a surface is the corners it passes through beyond its degrees of freedom, each worth more the
 //! wider it is against the tolerance: (distinct corners - dof) x ln(extent / tol) / ln(1e5).
 
-use super::deviation::{corner_dist, face_angle, faces_along, holds_all, holds_facet, worst_distance};
 use super::fit::{Fit, fit_region_as};
 use super::geom::*;
+use super::measurements::{
+    corner_dist, face_angle, faces_along, grown_outline, holds_all, holds_facet, outline_ratio, owners_perimeter, shared_edge, shrunk_outline,
+    worst_distance,
+};
 use super::mesh::{Mesh, exact_key};
 use super::paint::{Group, Painted};
 use super::scaffold::{Outcome, Step, Trace, built};
@@ -39,9 +42,6 @@ impl Vote {
 
 /// ln(1e5): one corner beyond a plane's three on a plane 1e5 tolerances across is evidence 1.
 const LN_SCALE: f64 = 11.512925464970229;
-/// A facet is on a vote's surface, to the mesher's precision, with every corner within this share of
-/// the mesh's tolerance.
-pub const EXACT_SHARE: f64 = 0.01;
 /// Facets between two progress reports.
 const WATCH_EVERY: usize = 4096;
 const CURVED_SEED: usize = 6;
@@ -137,9 +137,9 @@ pub struct Settings {
     /// The most votes passes ([`PASSES`]): the first fill, then reclaiming passes while one makes the outlines
     /// shorter or the deviation lower (1: the fill alone).
     pub passes: usize,
-    /// The most a facet may lean from the surface that holds it (degrees, deviation::face_angle: its normal against
+    /// The most a facet may lean from the surface that holds it (degrees, measurements::face_angle: its normal against
     /// the surface's at its centre), in the votes and every pass after them; none: [`MAX_FACE_ANGLE`]. A chord of a
-    /// curved surface may lean further, as far as the surface's normals at its corners spread (deviation::faces_along).
+    /// curved surface may lean further, as far as the surface's normals at its corners spread (measurements::faces_along).
     pub max_face_angle: Option<f64>,
 }
 
@@ -395,23 +395,6 @@ fn by_evidence(a: &Vote, b: &Vote) -> std::cmp::Ordering {
 /// A vote's bytes (see watch.rs, the ledger): the vote and its facets.
 fn vote_bytes(v: &Vote) -> usize {
     std::mem::size_of::<Vote>() + v.support.len() * std::mem::size_of::<usize>()
-}
-
-/// The length of the edge facets `t` and `u` share (0 if none).
-fn shared_edge(mesh: &Mesh, t: usize, u: usize) -> f64 {
-    let a = [0, 1, 2].map(|k| mesh.corner(t, k));
-    let mut common = [[0.0; 3]; 2];
-    let mut n = 0;
-    for k in 0..3 {
-        let v = mesh.corner(u, k);
-        if a.contains(&v) {
-            if let Some(c) = common.get_mut(n) {
-                *c = v;
-            }
-            n += 1;
-        }
-    }
-    if n == 2 { norm(sub(common[0], common[1])) } else { 0.0 }
 }
 
 /// The first fill's walls (see [`surfaces_within`]): each facet's edges, in its adjacency's order, closed or not. An
@@ -797,7 +780,7 @@ struct Score {
     perimeter: f64,
     rms: f64,
     worst: f64,
-    /// The facets' face angles (deviation::face_angle, degrees) against their votes' surfaces: the RMS, by area, and
+    /// The facets' face angles (measurements::face_angle, degrees) against their votes' surfaces: the RMS, by area, and
     /// the worst.
     angle_rms: f64,
     angle_worst: f64,
@@ -1010,15 +993,11 @@ impl Game {
     /// none has, once), the facets' deviation from their votes' surfaces (each facet's farthest corner: the RMS, by
     /// area, and the worst), and their face angles against them (the RMS, by area, and the worst).
     fn score(&self, mesh: &Mesh, watch: &Watch) -> Score {
-        let (mut perimeter, mut sq, mut area, mut worst) = (0.0, 0.0, 0.0, 0.0f64);
+        let (mut sq, mut area, mut worst) = (0.0, 0.0, 0.0f64);
         let (mut angle_sq, mut angle_worst) = (0.0, 0.0f64);
+        let perimeter = owners_perimeter(mesh, &self.fill.owner, watch);
         for t in watch.indices(mesh.count) {
             let o = self.fill.owner[t];
-            for e in &mesh.adjacency[t] {
-                if e.neighbor > t && self.fill.owner.get(e.neighbor) != Some(&o) {
-                    perimeter += shared_edge(mesh, t, e.neighbor);
-                }
-            }
             if let Some(v) = self.fill.votes.get(o) {
                 let d = corner_dist(t, mesh, &v.surface);
                 sq += mesh.areas[t] * d * d;
@@ -1291,29 +1270,6 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
     (surface, seed)
 }
 
-/// A region's (area, perimeter) once facet `u` joins it (`inside`: whether a facet is in it): its area added, its
-/// edges along the region's facets taken off the perimeter, the others added.
-fn grown_outline((area, perimeter): (f64, f64), u: usize, mesh: &Mesh, inside: impl Fn(usize) -> bool) -> (f64, f64) {
-    let c = [mesh.corner(u, 0), mesh.corner(u, 1), mesh.corner(u, 2)];
-    let own: f64 = (0..3).map(|k| norm(sub(c[k], c[(k + 1) % 3]))).sum();
-    let along: f64 = mesh.adjacency[u].iter().filter(|e| inside(e.neighbor)).map(|e| shared_edge(mesh, u, e.neighbor)).sum();
-    (area + mesh.areas.get(u).copied().unwrap_or(0.0), (perimeter + own - 2.0 * along).max(0.0))
-}
-
-/// A region's (area, perimeter) once facet `u` leaves it (`inside`: whether a facet is in it): the inverse of
-/// [`grown_outline`].
-fn shrunk_outline((area, perimeter): (f64, f64), u: usize, mesh: &Mesh, inside: impl Fn(usize) -> bool) -> (f64, f64) {
-    let c = [mesh.corner(u, 0), mesh.corner(u, 1), mesh.corner(u, 2)];
-    let own: f64 = (0..3).map(|k| norm(sub(c[k], c[(k + 1) % 3]))).sum();
-    let along: f64 = mesh.adjacency[u].iter().filter(|e| inside(e.neighbor)).map(|e| shared_edge(mesh, u, e.neighbor)).sum();
-    ((area - mesh.areas.get(u).copied().unwrap_or(0.0)).max(0.0), (perimeter - own + 2.0 * along).max(0.0))
-}
-
-/// A region's perimeter over its area (0 for an empty one).
-fn outline_ratio((area, perimeter): (f64, f64)) -> f64 {
-    if area > 0.0 { perimeter / area } else { 0.0 }
-}
-
 /// A region's compactness as a score: its perimeter against a circle's of its area (`q`, 1 for a circle, more for
 /// anything else): 1 for a circle, 0.98 for twice a circle's perimeter, 0.98 again for each more, never below
 /// COMPACT_FLOOR.
@@ -1544,46 +1500,31 @@ const WORK_PER_FACET: f64 = 8.0;
 
 /// The votes as a painting, to look at and measure as one (the partition a solid built from them would have): each
 /// vote's facets, in their connected parts, a group on its surface; the facets no vote kept, in their parts, groups
-/// with no surface. Then neighbouring groups one surface holds are joined (join.rs), and the outlines smoothed, at
-/// the mesh's tolerance. Nothing is grown or refined.
+/// with no surface. Nothing is grown, joined or refined: the
+/// votes' passes did that.
 pub fn painted(mesh: &Mesh, votes: &[Vote], watch: &Watch) -> Result<Painted, Error> {
     painted_traced(mesh, votes, watch, &Trace::off())
 }
 
-/// [`painted`], recording the surfaces the joining fits, and each join made, in `trace`.
+/// [`painted`], with a trace (the painting records nothing in it now: kept for the callers that pass one).
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so.
 pub fn painted_traced(mesh: &Mesh, votes: &[Vote], watch: &Watch, trace: &Trace) -> Result<Painted, Error> {
-    // each step one of JOINING_STEPS
-    let step = |k: usize| -> Result<(), Error> {
-        watch.check()?;
-        watch.progress(Stage::Joining, k, JOINING_STEPS);
-        Ok(())
-    };
-    step(0)?;
-    let mut p = parts_painted(mesh, votes, watch);
+    let _ = trace;
+    watch.check()?;
+    watch.progress(Stage::Grouping, 0, 1);
+    let p = parts_painted(mesh, votes, watch);
     // the groups' facets and each facet's group, in the ledger
     let painting = |p: &Painted| {
         watch.watched(&p.groups).map(|g| std::mem::size_of_val(g) + g.tris.len() * std::mem::size_of::<usize>()).sum::<usize>()
             + p.owner.len() * std::mem::size_of::<i64>()
     };
     watch.hold(Holder::Painting, painting(&p))?;
-    step(1)?;
-    let (groups, _) = super::join::join_neighbours(mesh, p.groups, &mut p.owner, watch, trace);
-    p.groups = groups;
-    // join_neighbours stops early once cancelled: what it joined is not all
-    step(2)?;
-    super::smooth::smooth_outlines(mesh, &mut p.groups, &mut p.owner, watch);
-    // smoothing's tables let go; over the quota, the step's check says so
-    step(JOINING_STEPS)?;
-    watch.hold(Holder::Outlines, 0)?;
+    watch.check()?;
+    watch.progress(Stage::Grouping, 1, 1);
     Ok(p)
 }
-
-/// The steps of [`Stage::Joining`] in [`painted`]: the groups made, neighbours on one surface joined, the outlines
-/// smoothed.
-const JOINING_STEPS: usize = 3;
 
 /// The votes' facets, each vote's connected parts a group on its surface, the rest groups with no surface.
 fn parts_painted(mesh: &Mesh, votes: &[Vote], watch: &Watch) -> Painted {

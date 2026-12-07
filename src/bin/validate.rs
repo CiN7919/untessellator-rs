@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use untessellator::validate::{Severity, counts, validate};
 use untessellator::watch::Watch;
-use untessellator::{deviation, mesh::Mesh, stl, vote};
+use untessellator::{measurements, mesh::Mesh, stl, vote};
 
 const USAGE: &str = "\
 Usage: untessellator-validate [-q] [--tol <mm>] <input.stl>...
@@ -68,7 +68,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let dev = deviation::measure(&mesh, &painted, &Watch::none());
+        let dev = measurements::measure(&mesh, &painted, &Watch::none());
         let issues = validate(&mesh, &painted, &dev, &Watch::none());
         let (bugs, warnings) = counts(&issues);
         any_bug |= bugs > 0;

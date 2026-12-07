@@ -124,8 +124,8 @@ if [[ -z $only ]]; then
   step "clippy, every warning an error (SolidCraft's lints: [workspace.lints] in Cargo.toml)"
   cargo clippy --release --workspace --all-targets -- -D warnings
 
-  tests "unit (every crate), fitters, freeform forms, joining, validator, solids, memory, zstd STEP" 120 \
-    --workspace --lib --test fits --test freeform --test join --test validate --test brep --test memory --test gallery --
+  tests "unit (every crate), fitters, freeform forms, validator, solids, memory, zstd STEP" 120 \
+    --workspace --lib --test fits --test freeform --test validate --test brep --test memory --test gallery --
 else
   step "build"
   RUSTFLAGS="-D warnings" cargo build --release --workspace --tests || fail "build"

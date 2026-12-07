@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Write as _};
-use untessellator_core::deviation::{Deviation, face_angle, face_distances};
 use untessellator_core::geom::*;
+use untessellator_core::measurements::{Deviation, face_angle, face_distances};
 use untessellator_core::mesh::Mesh;
 use untessellator_core::paint::Painted;
 use untessellator_core::surface::{Kind, Surface};
@@ -175,7 +175,7 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
         counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]
     );
     // how smooth the groups' outlines are: total turning, in turns, and their length (the perimeter)
-    let o = untessellator_core::smooth::outline(mesh, &painted.owner, &untessellator_core::watch::Watch::none());
+    let o = untessellator_core::measurements::outline(mesh, &painted.owner, &untessellator_core::watch::Watch::none());
     let _ = writeln!(s, "  \"outline\": {{\"turns\":{},\"perimeter\":{}}},", num(o.turns), num(o.length));
     // the part's deviation: area shares by verdict, its farthest corner and RMS, x the diagonal, and the bars
     let _ = write!(
@@ -188,7 +188,7 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
         num(dev.worst_rel),
         num(dev.rms_rel),
         mesh.on_rel,
-        untessellator_core::deviation::doubt_rel(mesh.on_rel)
+        untessellator_core::measurements::doubt_rel(mesh.on_rel)
     );
     for (i, g) in painted.groups.iter().enumerate() {
         let area: f64 = g.tris.iter().map(|&t| mesh.areas[t]).sum();
@@ -236,7 +236,7 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
 }
 
 /// `tol`: the group's own tolerance (a vote's), written as "tol" only when it has one.
-fn group_deviation_json(d: &untessellator_core::deviation::GroupDeviation, tol: Option<f64>) -> String {
+fn group_deviation_json(d: &untessellator_core::measurements::GroupDeviation, tol: Option<f64>) -> String {
     format!(
         "{{\"verdict\":\"{}\",\"max\":{},\"rms\":{},\"p95\":{},\"mean\":{},\"maxRel\":{}{}}}",
         d.verdict.name(),
@@ -253,7 +253,7 @@ fn group_deviation_json(d: &untessellator_core::deviation::GroupDeviation, tol: 
 
 /// One node per group (named, with its type and id in `extras`), flat-shaded, coloured by group; unpainted facets
 /// in a grey node of their own. Each corner carries `_LEVEL`: log10 of its distance from its group's surface, x the
-/// diagonal (deviation::measure; -100 off any surface), for a deviation heat map, and `_ANGLE`: the angle (degrees)
+/// diagonal (measurements::measure; -100 off any surface), for a deviation heat map, and `_ANGLE`: the angle (degrees)
 /// between its facet's normal and its group's surface normal at the facet's centre (-1 off any surface), the same on
 /// the facet's three corners, for a face-angle heat map, and `_FACE` (2 values): the corner's distance from its group's
 /// surface and that of the midpoint of the edge from it to the next corner (model units, mm; -1 off any surface): a

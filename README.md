@@ -14,7 +14,7 @@ A Cargo workspace of four crates:
 
 | Crate | What it holds |
 |---|---|
-| `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the sketch, the votes, fitting, joining, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its features: `parallel` (default: rayon's threads) and `trace` (the construction geometry recorded for a viewer; off unless asked for). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
+| `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the sketch, the votes, fitting, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its features: `parallel` (default: rayon's threads) and `trace` (the construction geometry recorded for a viewer; off unless asked for). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
 | `untessellator-export` (`crates/untessellator-export`) | The file formats: STL and OpenCTM in (`stl`, `ctm`: MG1, the lossless method, through the `openctm` crate); out the JSON report, GLB and HTML viewer (`report`, with the construction geometry drawn by `scaffold_viewer`) and the solid as STEP AP214 (`step`). Builds for WebAssembly. |
 | `untessellator-solidcraft` (`crates/untessellator-solidcraft`) | `solidcraft-cli`: builds a STEP solid in SolidCraft and reads back its measure. |
 | `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate` (its default feature `trace` turns on the core's, for the viewer), and a library re-exporting the other three (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
@@ -48,7 +48,7 @@ This writes three files to `out/`:
 |---|---|
 | `SampleBracket.glb` | The part as glTF binary, one coloured node per face group, named by type and number from 1 (`Cylinder 3`). Its `extras` hold the group id (from 0, as in the JSON) and type, and each corner carries `_LEVEL`, its deviation level. Any glTF viewer opens it. |
 | `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`), memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle) and the fillet guide's spines (`spines`). |
-| `SampleBracket.html` | A self-contained viewer embedding both. Orbit the part, colour it by group, type, fit verdict, deviation heat map or surface (open with `#type`, `#fit`, `#deviation` or `#surface` to start there), and click a face or a list row to see the group's surface (the Surface view draws it whole). Under **Construction geometry** (all of it off until turned on): the votes with the evidence each gathered, and every surface and curve each stage built on the way to them, stage by stage, each taken, child, held or missed (the sketch's scaffold face planes and scaffold loop planes, axes, profiles, fillet strips, then seeding, widening, fill, merges, joining), and the fillet guide. A scaffold face plane has facets lying on it; a scaffold loop plane only a closed loop of the mesh's edges. They form trees read from the profiles: each section (round an axis, or beside a straight piece of an outline) runs from plane to plane through the rings where it turns; those rings joined into closed loops on one plane are scaffold loop planes, and a path's end on a scaffold face plane reaches that plane. Along each path its planes are neighbours, and from a root (the largest scaffold face plane in no tree yet) each one's neighbours in no tree are its children (teal, not green, with an arrow to the parent; a scaffold loop plane lime and thicker, a paler lime as a child, under the same checkbox). The **Competition** view colours each facet by the votes that claimed it, how narrowly it was won, whether it lost a claim on its surface exactly, or its owner after each round; click a facet for its claims and why the winner won. It loads three.js from jsDelivr. |
+| `SampleBracket.html` | A self-contained viewer embedding both. Orbit the part, colour it by group, type, fit verdict, deviation heat map or surface (open with `#type`, `#fit`, `#deviation` or `#surface` to start there), and click a face or a list row to see the group's surface (the Surface view draws it whole). Under **Construction geometry** (all of it off until turned on): the votes with the evidence each gathered, and every surface and curve each stage built on the way to them, stage by stage, each taken, child, held or missed (the sketch's scaffold face planes and scaffold loop planes, axes, profiles, fillet strips, then seeding, widening, fill, merges), and the fillet guide. A scaffold face plane has facets lying on it; a scaffold loop plane only a closed loop of the mesh's edges. They form trees read from the profiles: each section (round an axis, or beside a straight piece of an outline) runs from plane to plane through the rings where it turns; those rings joined into closed loops on one plane are scaffold loop planes, and a path's end on a scaffold face plane reaches that plane. Along each path its planes are neighbours, and from a root (the largest scaffold face plane in no tree yet) each one's neighbours in no tree are its children (teal, not green, with an arrow to the parent; a scaffold loop plane lime and thicker, a paler lime as a child, under the same checkbox). The **Competition** view colours each facet by the votes that claimed it, how narrowly it was won, whether it lost a claim on its surface exactly, or its owner after each round; click a facet for its claims and why the winner won. It loads three.js from jsDelivr. |
 
 Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`, `--threads <n>`,
 `--no-html`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled (the
@@ -95,8 +95,8 @@ The painter, in `crates/untessellator-core/src/`:
    closer), and facets are claimed past it where they fit it better or make the two more compact. The votes go to
    the painting as these passes leave them.
 
-`vote::painted` then makes each vote's connected pieces groups (`paint.rs`: the painting's types). It joins
-neighbours that one surface holds (`join.rs`) and smooths the outlines (`smooth.rs`).
+`vote::painted` then makes each vote's connected pieces groups (`paint.rs`: the painting's types); nothing is
+joined or smoothed after the votes.
 
 No freeform surface is fitted: `freeform.rs` is kept as a library of fitters, used by nothing yet. `vote::surfaces_traced`
 and `painted_traced` record the construction geometry the viewer draws (`scaffold.rs`), with the core's `trace` feature;
@@ -197,7 +197,7 @@ The tests fail on any bug: `tests/validate.rs`, `tests/regression.rs` on every t
 
 ## Deviation
 
-`deviation.rs` ports the studio's deviation views (`studio.js` `measureTriangle`, `deviationBand`). Every corner's
+`measurements.rs` ports the studio's deviation views (`studio.js` `measureTriangle`, `deviationBand`). Every corner's
 distance from its group's surface is divided by the part's diagonal, so parts of any size compare.
 
 - **Per corner:** log10 of that distance, the heat map's level (one colour stop per decade from 1e-7).
@@ -221,13 +221,12 @@ In `crates/untessellator-core/src/` unless said:
 | `surface.rs`: the analytic surfaces: distance, normal, type | `regionGrow.js` (`surfaceEval`) |
 | `fit.rs`: the five fitters, Levenberg–Marquardt refinement with Cauchy weights, start selection, the simplest-first classifier, a cache of fits by facet set | `gaussMap.js` |
 | `grow.rs`: crease barriers, low-poly tolerances | `regionGrow.js` (`paintFrom`) |
-| `deviation.rs`: corner levels, group verdicts | `studio/studio.js` |
+| `measurements.rs`: corner levels, group verdicts, facet angles and distances, outlines (perimeter, turning) | `studio/studio.js` |
 | `sketch.rs`: the first pass: scaffold face planes and their outlines, axes, the sections (profiles and the rings where they turn), scaffold loop planes, fillet strips, scaffold plane trees | (not in the studio) |
 | `vote.rs`: the votes, the painter; `paint.rs`: the painting's types | (not in the studio) |
 | `scaffold.rs`: the facet tests, and the construction geometry and votes the viewer draws; `scaffold_viewer.rs` (untessellator-export) draws them | (not in the studio) |
-| `join.rs`: neighbours on one surface joined; `on_surface.rs`: whether a surface holds facets | (not in the studio) |
+| `on_surface.rs`: a pointer to `measurements.rs` | (not in the studio) |
 | `freeform.rs`: B-spline forms (extrusion, ruled, patch) as a library, used by nothing yet | (not in the studio) |
-| `smooth.rs`: the outline's length and turning, and the pass that smooths it | (not in the studio) |
 | `guide.rs`: the fillet guide, each round's spine | (not in the studio) |
 | `watch.rs`: stopping, progress and the memory ledger | (not in the studio) |
 | `report.rs` (untessellator-export): the GLB, the JSON report and the viewer | `studio/` (the viewer) |
@@ -242,22 +241,14 @@ In `crates/untessellator-core/src/` unless said:
 
 - **No learned models, no seed fills.** The studio's auto-paint loop and its models are not ported: the facets vote
   for surfaces instead (see [The votes](#the-votes)).
-- **Joining.** After painting, neighbouring groups that one surface holds, with one verdict on it and no sharper
-  edge between them than the type allows, are one face split in painting: they are joined into one group carrying
-  it (`join.rs`).
-  - A group lies on a surface when every vertex is as close to it as to the group's own fit (4× its own deviation,
-    at least the tolerance, never past its own verdict's bar) and every facet faces along it.
-  - The surfaces tried are each group's fit, the joint fit of groups that repeat round one of the part's axes, and a
-    sliver's with its neighbour.
-  - Groups apart on one surface stay apart, each with its own surface.
 - **Short, smooth outlines.** Groups should have outlines as short and smooth as their tolerance allows, and that
   outranks deviation under a micrometre.
-  - `smooth.rs` measures both: the *perimeter* (the length of the boundary between groups, each edge once) and the
+  - `measurements.rs` measures both: the *perimeter* (the length of the boundary between groups, each edge once) and the
     *turns* (its total turning, in turns: a circular edge is 1; corners where three groups meet don't count).
   - The report has them as `outline`, the CLI prints them, and every baseline has them as `perimeter` and `turns`
     (lower is better), with the true faces' `*_truth` as the target.
-  - A last pass smooths the outlines: a boundary facet moves to the neighbouring group across one of its edges when
-    that group's surface holds it, and the outline there gets shorter or smoother and neither longer nor rougher.
+  - The votes' passes keep them short: merges and claims while the outlines get shorter (no separate smoothing
+    pass).
 - **Stopping and memory.** A caller can stop the core at any moment through its `watch::Watch`.
   - No loop runs more than 1000 iterations without asking the watch, so `Error::Cancelled` comes back within
     milliseconds.
@@ -283,10 +274,9 @@ In `crates/untessellator-core/src/` unless said:
   as well as its source allows.
   - Estimate a plane tolerance and a curve tolerance from the mesh: the sketch's big planes' residuals, and its
     confident curved votes'. Keep each between a float floor and today's tolerance as a ceiling.
-  - Use each for its kind everywhere a tolerance is used: growing, holding, widening, the competition, joining,
-    smoothing, and each group's verdict. Report both, and keep `--tol` and the `tol=` hints as the ceiling.
-  - A widened plane would then no longer reach a seam facet that lies on the cylinder beside it, which only the
-    competition's `EXACT_SHARE` rule keeps off now.
+  - Use each for its kind everywhere a tolerance is used: growing, holding, widening, the passes' merges and
+    claims, and each group's verdict. Report both, and keep `--tol` and the `tol=` hints as the ceiling.
+  - A widened plane would then no longer reach a seam facet that lies on the cylinder beside it.
 - **Set the memory quota from measurements.** `watch::default_quota` (and the CLI's `--memory` default) is still a
   placeholder, 64 MB + 16 KB a triangle.
   - Measure the ledger's peak per triangle (`memory.perTriangle` in each report) on every test, extended and
@@ -426,10 +416,6 @@ cargo test --release -- --nocapture
   - a twisted strip is ruled;
   - a smooth bump is a patch;
   - a helical flank in three strips is none of them.
-- `tests/join.rs`: what joins and what does not:
-  - touching strips of one cone, each flat enough to be a plane alone, join into one cone;
-  - a plane painted as two halves joins into one plane;
-  - a hub's end cap does not join its cylinder.
 - `tests/validate.rs`: a clean part has no bugs, and a facet in two groups is one.
 - `tests/brep.rs`: the solids.
   - The exact test parts (tangent-fillet, ball-seat, cone-sweep, countersunk-plate, SampleBracket) become solids of

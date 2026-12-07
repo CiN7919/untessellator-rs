@@ -5,8 +5,8 @@
 //! wrong) stay one planar face each, and so does a face whose corners or edges its neighbours' surfaces do not meet
 //! near the mesh: the shell is closed whenever the mesh is. Math only: untessellator-export writes it as STEP.
 
-use super::deviation::Verdict;
 use super::geom::*;
+use super::measurements::Verdict;
 use super::mesh::Mesh;
 use super::paint::Painted;
 use super::surface::Surface;

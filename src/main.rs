@@ -8,7 +8,7 @@ use std::time::Instant;
 use untessellator::scaffold::Trace;
 use untessellator::solidcraft::bodies;
 use untessellator::watch::{Error, Progress, Stage, Watch, default_quota};
-use untessellator::{deviation, export, mesh::Mesh, scaffold_viewer, solidcraft, stl, vote};
+use untessellator::{export, measurements, mesh::Mesh, scaffold_viewer, solidcraft, stl, vote};
 
 /// SIGINT, SIGTERM and SIGHUP received: the first cancels the painting (it stops at its next check and the run ends
 /// with CANCELLED), a second ends the process at once.
@@ -229,7 +229,7 @@ fn run(
         if !quiet && tty && (last.elapsed().as_millis() > 500 || done == of) {
             let what = match stage {
                 Stage::Painting => "painting",
-                Stage::Joining => "joining",
+                Stage::Grouping => "grouping",
                 Stage::Building => "building the solid",
             };
             eprint!("\r\x1b[Kvotes: {what} {:>5.1}% ({done} of {of})", 100.0 * done as f64 / of.max(1) as f64);
@@ -269,7 +269,7 @@ fn run(
     let name = input.file_name().and_then(|s| s.to_str()).unwrap_or("part");
     let dir = out_dir.map(Path::to_path_buf).unwrap_or_else(|| input.parent().map(Path::to_path_buf).unwrap_or_default());
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let dev = deviation::measure(&mesh, &painted, &watch);
+    let dev = measurements::measure(&mesh, &painted, &watch);
     watch.check()?;
     let report = export::report_json(name, &mesh, &painted, &dev, secs, watch.peak(), watch.quota());
     let glb = export::glb(&mesh, &painted, &dev);
@@ -328,7 +328,7 @@ fn run(
             100.0 * dev.share[2],
             100.0 * dev.share[3]
         );
-        let o = untessellator::smooth::outline(&mesh, &painted.owner, &watch);
+        let o = untessellator::measurements::outline(&mesh, &painted.owner, &watch);
         eprintln!("outline: {:.2} turns, perimeter {:.1} (lower is better)", o.turns, o.length);
         eprintln!(
             "memory: {:.1} MB held at most ({:.0} bytes a triangle), of a quota of {:.1} MB",

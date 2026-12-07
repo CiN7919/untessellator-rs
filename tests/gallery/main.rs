@@ -364,11 +364,11 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
     row.insert("typed", share(typed));
     row.insert("whole", best_cover.iter().filter(|c| **c >= 0.9).count() as f64);
     // how smooth the outlines are (in turns, lower is better), and the true faces' (facets on no face border nothing)
-    let o = untessellator::smooth::outline(mesh, &painted.owner, &untessellator::watch::Watch::none());
+    let o = untessellator::measurements::outline(mesh, &painted.owner, &untessellator::watch::Watch::none());
     row.insert("turns", o.turns);
     row.insert("perimeter", o.length);
     let owner: Vec<i64> = truth.label.iter().map(|&f| if f == usize::MAX { -1 } else { f as i64 }).collect();
-    let t = untessellator::smooth::outline(mesh, &owner, &untessellator::watch::Watch::none());
+    let t = untessellator::measurements::outline(mesh, &owner, &untessellator::watch::Watch::none());
     row.insert("turns_truth", t.turns);
     row.insert("perimeter_truth", t.length);
     row
@@ -381,7 +381,7 @@ fn write_page(
     mesh: &Mesh,
     painted: &Painted,
     scaffold: Option<&untessellator::scaffold::Scaffold>,
-    dev: &untessellator::deviation::Deviation,
+    dev: &untessellator::measurements::Deviation,
     truth: &Truth,
     step_text: &str,
 ) -> Result<(), String> {
@@ -412,7 +412,7 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<
     let truth = label(&mesh, &step::parse(&text)?)?;
     let (painted, scaffold, memory) = hints::paint_full(&mut mesh, recorded)?;
     // the validator's bugs fail the part (validate.rs)
-    let dev = untessellator::deviation::measure(&mesh, &painted, &untessellator::watch::Watch::none());
+    let dev = untessellator::measurements::measure(&mesh, &painted, &untessellator::watch::Watch::none());
     let bugs: Vec<String> = untessellator::validate::validate(&mesh, &painted, &dev, &untessellator::watch::Watch::none())
         .into_iter()
         .filter(|i| i.severity == untessellator::validate::Severity::Bug)
@@ -426,7 +426,7 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<
         write_page(Path::new(&pages), &name, &mesh, &painted, scaffold.as_ref(), &dev, &truth, &text)?;
     }
     let mut row = score(&mesh, &painted, &truth);
-    // deviation (deviation.rs): the farthest corner and RMS x the diagonal, and the area shares by verdict
+    // deviation (measurements.rs): the farthest corner and RMS x the diagonal, and the area shares by verdict
     row.insert("worst_rel", dev.worst_rel);
     row.insert("rms_rel", dev.rms_rel);
     for (i, k) in ["on", "maybe", "off", "none"].into_iter().enumerate() {

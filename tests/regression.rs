@@ -14,8 +14,8 @@ use common::{groups, hints, read_truth, score, testdata, timing};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
-use untessellator::deviation::{self, Deviation};
 use untessellator::export;
+use untessellator::measurements::{self, Deviation};
 use untessellator::mesh::Mesh;
 use untessellator::paint::Painted;
 use untessellator::stl;
@@ -72,7 +72,7 @@ fn measure(name: &str, path: &Path, recorded: Option<f64>) -> Result<(Row, Mesh,
     let mut mesh = Mesh::new(stl::load(path).unwrap()).unwrap();
     hints::apply(&hints::read(&root().join("ci/hints.tsv")), name, &mut mesh);
     let (painted, memory) = hints::paint(&mut mesh, recorded).map_err(|e| format!("{name}: {e}"))?;
-    let dev = deviation::measure(&mesh, &painted, &untessellator::watch::Watch::none());
+    let dev = measurements::measure(&mesh, &painted, &untessellator::watch::Watch::none());
     let counts = untessellator::paint::type_counts(&painted.groups);
     let mut row = Row::new();
     row.insert("triangles", mesh.count as f64);
@@ -94,13 +94,13 @@ fn measure(name: &str, path: &Path, recorded: Option<f64>) -> Result<(Row, Mesh,
         Some(t) => {
             let s = score(&mesh, &painted, &t);
             let owner: Vec<i64> = t.seg_of.iter().map(|&f| f as i64).collect();
-            let truth = untessellator::smooth::outline(&mesh, &owner, &untessellator::watch::Watch::none());
+            let truth = untessellator::measurements::outline(&mesh, &owner, &untessellator::watch::Watch::none());
             (s.clean, s.typed, s.whole as f64, [truth.turns, truth.length])
         }
         None => (f64::NAN, f64::NAN, f64::NAN, [f64::NAN; 2]),
     };
     // how smooth (in turns) and short the outlines are, lower is better; and the true faces' for comparison
-    let o = untessellator::smooth::outline(&mesh, &painted.owner, &untessellator::watch::Watch::none());
+    let o = untessellator::measurements::outline(&mesh, &painted.owner, &untessellator::watch::Watch::none());
     row.insert("turns", o.turns);
     row.insert("turns_truth", truth_outline[0]);
     row.insert("perimeter", o.length);

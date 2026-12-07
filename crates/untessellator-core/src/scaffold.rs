@@ -115,23 +115,11 @@ pub enum Step {
     Widening,
     /// The votes filling from their seeds, the best-joined facet first (vote.rs, Game::play).
     Fill,
-    /// A surface neighbouring groups might share: copies round an axis, a sliver with its neighbour, and each join
-    /// made (join.rs).
-    Joining,
 }
 
 impl Step {
-    pub const ALL: [Step; 9] = [
-        Step::ScaffoldFacePlanes,
-        Step::ScaffoldLoopPlanes,
-        Step::Axes,
-        Step::Profiles,
-        Step::Strips,
-        Step::Seeding,
-        Step::Widening,
-        Step::Fill,
-        Step::Joining,
-    ];
+    pub const ALL: [Step; 8] =
+        [Step::ScaffoldFacePlanes, Step::ScaffoldLoopPlanes, Step::Axes, Step::Profiles, Step::Strips, Step::Seeding, Step::Widening, Step::Fill];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -143,7 +131,6 @@ impl Step {
             Step::Seeding => "seeding",
             Step::Widening => "widening",
             Step::Fill => "fill",
-            Step::Joining => "joining",
         }
     }
 }

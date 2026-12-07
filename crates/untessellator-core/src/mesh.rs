@@ -110,7 +110,7 @@ impl Mesh {
             median_size,
             step_angle: 0.0,
             fits: Default::default(),
-            on_rel: super::deviation::PREFLIGHT_DEV,
+            on_rel: super::measurements::PREFLIGHT_DEV,
             freeform: super::freeform::FreeformKinds::NONE,
             tables: 0,
         };
@@ -136,8 +136,8 @@ impl Mesh {
     /// Sets the tolerance to `mm` (model units), before painting: at least the default, PREFLIGHT_DEV x the
     /// diagonal, and at most MAX_TOL (1e-2) x the diagonal (a scanned or coarse mesh may need more than DOUBT_DEV).
     pub fn set_tolerance(&mut self, mm: f64) -> Result<(), String> {
-        // past DOUBT_DEV the likely-wrong bar rises with it (deviation::doubt_rel)
-        use super::deviation::{MAX_TOL, PREFLIGHT_DEV};
+        // past DOUBT_DEV the likely-wrong bar rises with it (measurements::doubt_rel)
+        use super::measurements::{MAX_TOL, PREFLIGHT_DEV};
         let rel = mm / self.diagonal;
         if !(rel.is_finite() && rel > 0.0) {
             return Err(format!("tolerance {mm} is not a positive length"));

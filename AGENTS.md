@@ -42,7 +42,7 @@ A workspace (see README, Crates); keep each to its part:
 - The painter is the votes, the only one: `vote.rs` in the core reads surfaces straight from the facets (a patch
   round each facet no vote holds yet, each kind fitted and grown, each vote widening its own tolerance up to 2.5x where
   its face goes on just past it, then the passes: filled, neighbours merged, facets claimed), and `vote::painted`
-  makes them a painting (`paint.rs`: its types): neighbours one surface holds joined (`join.rs`), outlines smoothed. `scaffold.rs` holds
+  makes them a painting (`paint.rs`: its types): each vote's connected parts a group. `scaffold.rs` holds
   the facet tests and the helper types the viewer draws the votes with (`scaffold_viewer.rs` in the export crate), and
   the construction geometry every stage fits (`Trace`, recorded by `vote::surfaces_traced` and `painted_traced` when
   a viewer is written; off, it records nothing and the painting is the same). The recording is built only with the
@@ -107,7 +107,7 @@ A caller must be able to stop the core at any moment (`watch::Watch`: `cancelled
 
 Run the cheapest checks first and the long ones only when a change is ready:
 
-1. While iterating: `cargo test --release --lib --test fits --test freeform --test join` (seconds), then
+1. While iterating: `cargo test --release --lib --test fits --test freeform` (seconds), then
    `ci/check.sh --quick` (the small parts), and for painting changes `GALLERY_ONLY=<id>,<id> ci/check.sh` on the
    parts concerned.
 2. Before every commit: `ci/check.sh --group small,medium`.
@@ -163,7 +163,7 @@ again to get a slower change through. They are rewritten with the baselines (`UP
    matrix's rows and columns may take `#[allow(clippy::needless_range_loop)]` on its function, with the reason on
    the line; any other allow needs the same and a good reason. The library crates `#![forbid(unsafe_code)]`.
 5. The unit tests: every crate's, `tests/fits.rs` (each fitter recovers an exact primitive), `tests/freeform.rs`,
-   `tests/join.rs`, `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, checked in SolidCraft
+   `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, checked in SolidCraft
    where it is installed), `tests/memory.rs`, and the gallery's reader of compressed STEP files.
 6. Then, for each group run (small, medium, large, in that order), every set's parts of that group:
    - `tests/truth.rs`: every labelled face is found whole with the right type.
@@ -182,7 +182,7 @@ surface tolerance. The outline outranks precision: a shorter or smoother outline
 micrometre less deviation, because a long or jagged outline is a worse face for an export. When a change trades
 the two, prefer the outline.
 
-`smooth::outline` (`crates/untessellator-core/src/smooth.rs`) measures it, and every baseline has both numbers (lower is better; a rise
+`measurements::outline` (`crates/untessellator-core/src/measurements.rs`) measures it, and every baseline has both numbers (lower is better; a rise
 fails), with the true faces' as the target for labelled parts (`*_truth`):
 - `perimeter`: the length of the boundary between groups (each edge between two groups once: half the sum of the
   groups' perimeters).

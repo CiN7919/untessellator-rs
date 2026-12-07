@@ -205,7 +205,7 @@ fn vote_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<(Row, 
     // it recalls, beside the CAD view
     if let Some(pages) = std::env::var_os("VOTE_PAGES") {
         let painted = untessellator::vote::painted(&mesh, &votes, &Watch::none()).unwrap();
-        let dev = untessellator::deviation::measure(&mesh, &painted, &untessellator::watch::Watch::none());
+        let dev = untessellator::measurements::measure(&mesh, &painted, &untessellator::watch::Watch::none());
         let helpers: Vec<(Surface, Vec<usize>, f64)> = votes.iter().map(|v| (v.surface, v.support.clone(), v.certainty())).collect();
         let tris_of = face_tris(&truth);
         let own: Vec<f64> = votes.iter().map(|v| v.tol).collect();

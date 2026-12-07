@@ -5,10 +5,9 @@
 //! along its plane's normal, and the curves round one line (a hole's two rims, a boss's rounded corners) share it.
 //! The votes fit the surfaces of revolution about these axes too (vote.rs, explore; [`about`]).
 
-use super::deviation::holds_facet;
 use super::fit::fit_region_as;
 use super::geom::*;
-use super::join::find;
+use super::measurements::holds_facet;
 use super::mesh::{Mesh, exact_key};
 use super::scaffold::{Built, Figure, Outcome, Step, Trace, drawn, surface_plausible};
 use super::surface::{Kind, Surface};
@@ -2861,4 +2860,20 @@ fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64, ends: (Option<V3>, 
             (figure, edge_of.get(a..b).map(<[usize]>::to_vec).unwrap_or_default())
         })
         .collect()
+}
+
+/// Union-find root, halving the path on the way (which root a set has depends on its unions only). An index out of
+/// `parent` is its own root.
+pub(crate) fn find(parent: &mut [usize], mut i: usize, watch: &Watch) -> usize {
+    while let Some(&p) = parent.get(i) {
+        if p == i || watch.ticks(1) {
+            break;
+        }
+        let up = parent.get(p).copied().unwrap_or(p);
+        if let Some(x) = parent.get_mut(i) {
+            *x = up;
+        }
+        i = p;
+    }
+    i
 }

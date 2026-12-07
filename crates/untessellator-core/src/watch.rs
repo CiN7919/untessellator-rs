@@ -3,7 +3,7 @@
 //! A [`Watch`] holds two callbacks the caller owns: `cancelled`, asked often, and `progress`, told each stage's count
 //! of done out of total, and the work's notes (what each pass of a stage did: [`Progress::Note`]), for a log. Both may be called from the threads of the pool the work runs in, so both are `Sync`. Once `cancelled`
 //! has said yes the work stops at its next ask and returns [`Error::Cancelled`], whatever `cancelled` says after.
-//! Progress never goes backwards (the notes aside): stages come in order (painting, fitting, joining, building) and within one the
+//! Progress never goes backwards (the notes aside): stages come in order (painting, grouping, building) and within one the
 //! count only rises; a report behind the furthest one is dropped, so reports from several threads arrive in order.
 //! The work reads no clock: how often to ask, and when to give up, are the caller's.
 //!
@@ -42,8 +42,8 @@ thread_local! {
 pub enum Stage {
     /// Facets seeding votes (vote.rs), of the mesh's facets.
     Painting,
-    /// The votes made groups and their outlines smoothed, of those steps.
-    Joining,
+    /// The votes made groups (each vote's connected parts), of that one step.
+    Grouping,
     /// The steps building the solid's faces, edges and vertices, of all the steps.
     Building,
 }
@@ -59,12 +59,10 @@ pub enum Holder {
     Votes,
     /// The groups painted.
     Painting,
-    /// The mesh's vertices and edges, while the outlines are smoothed (smooth.rs).
-    Outlines,
 }
 
 impl Holder {
-    const ALL: [Holder; 5] = [Holder::Mesh, Holder::Sketch, Holder::Votes, Holder::Painting, Holder::Outlines];
+    const ALL: [Holder; 4] = [Holder::Mesh, Holder::Sketch, Holder::Votes, Holder::Painting];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -72,7 +70,6 @@ impl Holder {
             Holder::Sketch => "the sketch",
             Holder::Votes => "the votes",
             Holder::Painting => "the painting",
-            Holder::Outlines => "the outlines",
         }
     }
 }

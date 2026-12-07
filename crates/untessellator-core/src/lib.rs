@@ -23,20 +23,18 @@
 )]
 
 pub mod brep;
-pub mod deviation;
 pub mod fit;
 pub mod freeform;
 pub mod geom;
 pub mod grow;
 pub mod guide;
-pub mod join;
+pub mod measurements;
 pub mod mesh;
 pub mod on_surface;
 pub mod paint;
 mod par;
 pub mod scaffold;
 pub mod sketch;
-pub mod smooth;
 pub mod surface;
 pub mod validate;
 pub mod vote;
@@ -66,8 +64,8 @@ pub fn reconstruct(positions: &[[f64; 3]], triangles: &[[u32; 3]], tolerance: f6
     reconstruct_watched(positions, triangles, tolerance, &watch::Watch::none()).map_err(|e| e.to_string())
 }
 
-/// [`reconstruct`], watched: it stops when `watch` says to, and tells it its progress by stage (painting, fitting,
-/// joining, building; see [`watch`]). With a watch that never cancels its result is reconstruct's exactly.
+/// [`reconstruct`], watched: it stops when `watch` says to, and tells it its progress by stage (painting,
+/// grouping, building; see [`watch`]). With a watch that never cancels its result is reconstruct's exactly.
 ///
 /// # Errors
 /// [`watch::Error::Cancelled`] when the watch said to stop; [`watch::Error::Refused`] for what reconstruct refuses.
@@ -101,7 +99,7 @@ pub fn reconstruct_watched(
     if !(mesh.diagonal.is_finite() && mesh.diagonal > 0.0) {
         return Err(String::from("the mesh has no extent").into());
     }
-    mesh.set_tolerance(tolerance.min(deviation::MAX_TOL * mesh.diagonal))?;
+    mesh.set_tolerance(tolerance.min(measurements::MAX_TOL * mesh.diagonal))?;
     mesh.freeform = freeform::FreeformKinds::NONE;
     // a mesh that is no solid is refused before it is painted, and so is one of several bodies
     let solidity = brep::check_watched(&mesh, watch)?;

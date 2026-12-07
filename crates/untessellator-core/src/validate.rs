@@ -1,6 +1,6 @@
 //! VALIDATOR: checks a painted part for what is wrong besides deviation. Each issue is a bug (the painting
 //! contradicts itself) or a warning (it is probably not what a CAD model has). Deviation is measured by
-//! deviation.rs; its likely-wrong groups are reported here too, so one list holds everything to look at.
+//! measurements.rs; its likely-wrong groups are reported here too, so one list holds everything to look at.
 //!
 //! Bugs:
 //! - `owner`: a facet's owner and its group's facet list disagree, or a facet is in two groups.
@@ -14,10 +14,10 @@
 //! - `same-surface-neighbour`: two touching groups where one's surface holds the other within the tolerance
 //!   (Mesh::exact): probably one face.
 //! - `likely-wrong`: a group further than DOUBT_DEV x the diagonal from its surface, or twice the tolerance when
-//!   that is more (deviation::doubt_rel).
+//!   that is more (measurements::doubt_rel).
 
-use super::deviation::holds;
-use super::deviation::{Deviation, Verdict};
+use super::measurements::holds;
+use super::measurements::{Deviation, Verdict};
 use super::mesh::Mesh;
 use super::paint::Painted;
 use super::watch::Watch;

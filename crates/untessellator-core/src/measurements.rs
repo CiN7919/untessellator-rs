@@ -1,3 +1,5 @@
+//! MEASUREMENTS: every measure of a painting, in one place.
+//!
 //! How far the mesh is from the surfaces it was painted onto: the studio's deviation views (js/studio/studio.js
 //! measureTriangle, deviationBand), as numbers.
 //!
@@ -9,9 +11,12 @@
 //! And every other measure of a surface against facets, in one place: a corner's distance, a facet's angle to the
 //! surface and the distance of its interior, whether a facet faces along a surface (as a chord of a curved one may)
 //! and whether a surface holds a facet, a set of facets or its vertices, and a given surface as a set's fit. The
-//! votes, the joining, smoothing, the validator and the viewer measure with them.
+//! votes, the validator and the viewer measure with them.
+//!
+//! And the outlines: the boundary between groups, its length (the perimeter) and its turning (outline: how smooth
+//! it is), the length of the edge two facets share, the perimeter of a painting's regions, and a region's
+//! area and perimeter as a facet joins or leaves it (the votes' fill and compactness).
 
-use super::fit::Fit;
 use super::geom::*;
 use super::grow::tolerances;
 use super::mesh::{Mesh, exact_key};
@@ -19,7 +24,7 @@ use super::paint::Painted;
 use super::scaffold::surface_plausible;
 use super::surface::Surface;
 use super::watch::Watch;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Up to this (x the diagonal) a group is on its surface (the export's preflight bar).
 pub const PREFLIGHT_DEV: f64 = 1e-5;
@@ -237,27 +242,6 @@ pub fn corner_dist(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
     (0..3).map(|k| s.distance(mesh.corner(t, k)).abs()).fold(0.0, f64::max)
 }
 
-/// faces_along, allowing for a coarse mesh of a small radius: a facet with its corners on a curved surface faces
-/// within the surface's normals at its corners, so it tilts from the normal at its centroid by up to the widest angle
-/// between them, which on a small hole a few facets round (or a facet skewed along the axis) is past growth's
-/// angle; each facet may
-/// tilt that far, up to MAX_CHORD_TILT (a flat cap triangulated from its rim faces 90 degrees off and stays out).
-/// Only for a group painted as the surface's type, or exactly on it (lies_on): elsewhere, on coarse gears, it lets
-/// wrong surfaces through (a coarse gear's flanks). `base` is growth's angle (radians: grow_angle).
-pub(crate) fn faces_along_coarse(tris: &[usize], mesh: &Mesh, s: &Surface, base: f64, watch: &Watch) -> bool {
-    watch.watched(tris).all(|&t| {
-        if mesh.degenerate[t] {
-            return true;
-        }
-        let c = mesh.centroids[t];
-        // the widest angle between the surface's normals at the corners
-        let n = [0, 1, 2].map(|k| s.normal(mesh.corner(t, k)));
-        let spread = (0..3).map(|k| dot(n[k], n[(k + 1) % 3]).clamp(-1.0, 1.0).acos()).fold(0.0, f64::max);
-        let tilt = base.max(spread).min(MAX_CHORD_TILT.to_radians());
-        dot(mesh.normals[t], s.normal(c)).abs() >= tilt.cos()
-    })
-}
-
 /// Every facet of `tris` faces as `s` does there (within growth's angle tolerance): a flat cap triangulated from its
 /// rim alone has every vertex on the cylinder, but is not part of it.
 pub(crate) fn all_face_along(tris: &[usize], mesh: &Mesh, s: &Surface, watch: &Watch) -> bool {
@@ -291,25 +275,141 @@ pub(crate) fn holds(tris: &[usize], mesh: &Mesh, s: &Surface, tol: f64, watch: &
     worst_distance(tris, mesh, s, tol, watch) <= tol && all_face_along(tris, mesh, s, watch) && !watch.stopped()
 }
 
-/// A given surface as the fit of `tris`, with its largest deviation.
-pub(crate) fn fit_on(tris: &[usize], mesh: &Mesh, surface: &Surface, watch: &Watch) -> (Fit, f64) {
-    let d = vertex_distances(tris, mesh, surface, watch);
-    let max_deviation = watch.watched(&d).copied().fold(0.0, f64::max);
-    let residual = (watch.watched(&d).map(|x| x * x).sum::<f64>() / d.len().max(1) as f64).sqrt();
-    let fit = Fit {
-        surface: *surface,
-        residual,
-        score: f64::INFINITY,
-        axis_cost: f64::INFINITY,
-        start_only: false,
-        rel_residual: residual / mesh.diagonal,
+// ── outlines: the perimeter and turning of the boundary between groups, and a region's area and perimeter as it
+// grows and shrinks ──
+
+/// The boundary between the groups `owner` paints (facets < 0 belong to none, and border nothing): its vertices'
+/// positions and, for each vertex, the vertices it is joined to by boundary edges.
+fn boundary(mesh: &Mesh, owner: &[i64], watch: &Watch) -> (Vec<V3>, Vec<Vec<usize>>) {
+    let mut id: HashMap<[u64; 3], usize> = HashMap::new();
+    let mut pos: Vec<V3> = Vec::new();
+    let mut links: Vec<Vec<usize>> = Vec::new();
+    let mut vertex = |q: V3, pos: &mut Vec<V3>, links: &mut Vec<Vec<usize>>| -> usize {
+        *id.entry(exact_key(q)).or_insert_with(|| {
+            pos.push(q);
+            links.push(Vec::new());
+            pos.len() - 1
+        })
     };
-    (fit, max_deviation)
+    for t in watch.indices(mesh.count) {
+        for e in &mesh.adjacency[t] {
+            let n = e.neighbor;
+            if n <= t || owner[t] < 0 || owner[n] < 0 || owner[t] == owner[n] {
+                continue;
+            }
+            let theirs: [[u64; 3]; 3] = std::array::from_fn(|k| exact_key(mesh.corner(n, k)));
+            let mut shared = [[0.0; 3]; 3];
+            let mut count = 0;
+            for k in 0..3 {
+                let q = mesh.corner(t, k);
+                if theirs.contains(&exact_key(q)) {
+                    shared[count] = q;
+                    count += 1;
+                }
+            }
+            if count != 2 {
+                continue;
+            }
+            let a = vertex(shared[0], &mut pos, &mut links);
+            let b = vertex(shared[1], &mut pos, &mut links);
+            if a != b && !links[a].contains(&b) {
+                links[a].push(b);
+                links[b].push(a);
+            }
+        }
+    }
+    (pos, links)
 }
 
-/// Distances of the distinct vertices of `tris` from `s`.
-pub(crate) fn vertex_distances(tris: &[usize], mesh: &Mesh, s: &Surface, watch: &Watch) -> Vec<f64> {
-    mesh.vertex_values(tris, |q| s.distance(q).abs(), watch)
+/// The turning (radians) at a boundary vertex `v` joined to `a` and `b`: pi less the angle between the two edges.
+pub fn turning_at(v: V3, a: V3, b: V3) -> f64 {
+    let (x, y) = (sub(a, v), sub(b, v));
+    let (nx, ny) = (norm(x), norm(y));
+    if !(nx > 0.0 && ny > 0.0) {
+        return 0.0;
+    }
+    std::f64::consts::PI - (dot(x, y) / (nx * ny)).clamp(-1.0, 1.0).acos()
+}
+
+/// The groups' outlines: their total turning (in turns) and length.
+#[derive(Clone, Copy, Debug)]
+pub struct Outline {
+    pub turns: f64,
+    pub length: f64,
+}
+
+/// The total turning and length of the boundary between the groups `owner` paints.
+/// Stopped by `watch`, it measures what it reached.
+pub fn outline(mesh: &Mesh, owner: &[i64], watch: &Watch) -> Outline {
+    let (pos, links) = boundary(mesh, owner, watch);
+    let mut turning = 0.0;
+    let mut length = 0.0;
+    for (v, l) in watch.watched(links.iter().enumerate()) {
+        for &w in l {
+            if w > v {
+                length += norm(sub(pos[w], pos[v]));
+            }
+        }
+        if l.len() == 2 {
+            turning += turning_at(pos[v], pos[l[0]], pos[l[1]]);
+        }
+    }
+    Outline { turns: turning / std::f64::consts::TAU, length }
+}
+
+/// The length of the edge facets `t` and `u` share (0 if none).
+pub fn shared_edge(mesh: &Mesh, t: usize, u: usize) -> f64 {
+    let a = [0, 1, 2].map(|k| mesh.corner(t, k));
+    let mut common = [[0.0; 3]; 2];
+    let mut n = 0;
+    for k in 0..3 {
+        let v = mesh.corner(u, k);
+        if a.contains(&v) {
+            if let Some(c) = common.get_mut(n) {
+                *c = v;
+            }
+            n += 1;
+        }
+    }
+    if n == 2 { norm(sub(common[0], common[1])) } else { 0.0 }
+}
+
+/// A region's (area, perimeter) once facet `u` joins it (`inside`: whether a facet is in it): its area added, its
+/// edges along the region's facets taken off the perimeter, the others added.
+pub fn grown_outline((area, perimeter): (f64, f64), u: usize, mesh: &Mesh, inside: impl Fn(usize) -> bool) -> (f64, f64) {
+    let c = [mesh.corner(u, 0), mesh.corner(u, 1), mesh.corner(u, 2)];
+    let own: f64 = (0..3).map(|k| norm(sub(c[k], c[(k + 1) % 3]))).sum();
+    let along: f64 = mesh.adjacency[u].iter().filter(|e| inside(e.neighbor)).map(|e| shared_edge(mesh, u, e.neighbor)).sum();
+    (area + mesh.areas.get(u).copied().unwrap_or(0.0), (perimeter + own - 2.0 * along).max(0.0))
+}
+
+/// A region's (area, perimeter) once facet `u` leaves it (`inside`: whether a facet is in it): the inverse of
+/// [`grown_outline`].
+pub fn shrunk_outline((area, perimeter): (f64, f64), u: usize, mesh: &Mesh, inside: impl Fn(usize) -> bool) -> (f64, f64) {
+    let c = [mesh.corner(u, 0), mesh.corner(u, 1), mesh.corner(u, 2)];
+    let own: f64 = (0..3).map(|k| norm(sub(c[k], c[(k + 1) % 3]))).sum();
+    let along: f64 = mesh.adjacency[u].iter().filter(|e| inside(e.neighbor)).map(|e| shared_edge(mesh, u, e.neighbor)).sum();
+    ((area - mesh.areas.get(u).copied().unwrap_or(0.0)).max(0.0), (perimeter - own + 2.0 * along).max(0.0))
+}
+
+/// A region's perimeter over its area (0 for an empty one).
+pub fn outline_ratio((area, perimeter): (f64, f64)) -> f64 {
+    if area > 0.0 { perimeter / area } else { 0.0 }
+}
+
+/// The length of the boundary between the regions `owner` paints, each facet's region its entry (a facet of none,
+/// usize::MAX, is a region of its own kind: its edges with a region count): each edge between two once.
+pub fn owners_perimeter(mesh: &Mesh, owner: &[usize], watch: &Watch) -> f64 {
+    let mut perimeter = 0.0;
+    for t in watch.indices(mesh.count.min(owner.len())) {
+        let o = owner[t];
+        for e in &mesh.adjacency[t] {
+            if e.neighbor > t && owner.get(e.neighbor) != Some(&o) {
+                perimeter += shared_edge(mesh, t, e.neighbor);
+            }
+        }
+    }
+    perimeter
 }
 
 #[cfg(test)]
@@ -415,5 +515,49 @@ mod tests {
         assert!(worst_distance(&[1], &mesh, &off, f64::INFINITY, &Watch::none()) > 0.3);
         assert!(holds_all(&CYLINDER, &[0, 1], &mesh, 1e-9, 15.0f64.to_radians().cos(), &Watch::none()));
         assert!(!holds_all(&off, &[0, 1], &mesh, 1e-3, 15.0f64.to_radians().cos(), &Watch::none()));
+    }
+
+    /// Two triangles making a unit square in the plane z = 0, sharing the diagonal from (1, 0) to (0, 1).
+    fn square() -> Mesh {
+        let p = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        Mesh::new(p.iter().flatten().copied().collect()).unwrap()
+    }
+
+    #[test]
+    fn a_shared_edge_is_its_length() {
+        let m = square();
+        assert!((shared_edge(&m, 0, 1) - 2f64.sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_region_grows_and_shrinks_back() {
+        let m = square();
+        let one = grown_outline((0.0, 0.0), 0, &m, |_| false);
+        assert!((one.0 - 0.5).abs() < 1e-12 && (one.1 - (2.0 + 2f64.sqrt())).abs() < 1e-12);
+        // the second triangle joins: the diagonal is inside now, the square's four sides its perimeter
+        let both = grown_outline(one, 1, &m, |n| n == 0);
+        assert!((both.0 - 1.0).abs() < 1e-12 && (both.1 - 4.0).abs() < 1e-12);
+        assert!((outline_ratio(both) - 4.0).abs() < 1e-12);
+        let back = shrunk_outline(both, 1, &m, |n| n == 0);
+        assert!((back.0 - one.0).abs() < 1e-12 && (back.1 - one.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_perimeter_counts_each_edge_between_two_regions_once() {
+        let m = square();
+        let w = Watch::none();
+        assert_eq!(owners_perimeter(&m, &[0, 0], &w), 0.0);
+        assert!((owners_perimeter(&m, &[0, 1], &w) - 2f64.sqrt()).abs() < 1e-12);
+        let o = outline(&m, &[0, 1], &w);
+        assert!((o.length - 2f64.sqrt()).abs() < 1e-12, "{o:?}");
+        assert_eq!(o.turns, 0.0, "a straight boundary does not turn");
+        assert_eq!(outline(&m, &[0, 0], &w).length, 0.0);
+    }
+
+    #[test]
+    fn turning_is_zero_straight_on_and_a_quarter_at_a_right_angle() {
+        let v = [0.0, 0.0, 0.0];
+        assert!(turning_at(v, [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]).abs() < 1e-12);
+        assert!((turning_at(v, [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]) - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
     }
 }

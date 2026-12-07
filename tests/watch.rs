@@ -97,7 +97,7 @@ fn progress_never_goes_backwards() {
         for &(s, done, total) in &told {
             assert!(done <= total, "{name}: {s:?} {done} of {total}");
         }
-        for s in [Stage::Painting, Stage::Joining, Stage::Building] {
+        for s in [Stage::Painting, Stage::Grouping, Stage::Building] {
             let last = told.iter().rfind(|x| x.0 == s);
             assert!(last.is_some_and(|&(_, done, total)| done == total), "{name}: {s:?} not told done: {last:?}");
         }
