@@ -1596,8 +1596,9 @@ struct Game {
     merged: usize,
     /// How many facets the last seed was picked on.
     explored: usize,
-    /// The votes that did not merge into a vote (Game::merge_neighbours): (it, the neighbour), the neighbour's size then.
-    unmerged: HashMap<(usize, usize), usize>,
+    /// The votes that did not merge into a vote (Game::merge_neighbours): (it, the neighbour), the neighbour's size and
+    /// this vote's kind then.
+    unmerged: HashMap<(usize, usize), (usize, Kind)>,
 }
 
 impl Game {
@@ -1797,9 +1798,12 @@ impl Game {
         charge.set(self.fill.bytes());
     }
 
-    /// MERGED WHOLE. Each group beside vote `i` fitted with it as one (the simpler of their two kinds first, then the
-    /// other): where a fit holds every facet of both within the mesh's tolerance (facing along), the group joins `i`
-    /// on it. Tried again until no neighbour merges.
+    /// MERGED WHOLE. Each group beside vote `i` and no larger, near one surface with it (either's surface reaching
+    /// every facet of the other, or two planes at a slight bend), fitted with it as one as every kind: of the fits that
+    /// hold every facet of both within the mesh's tolerance (facing along), the simplest is kept, unless a more complex
+    /// one is MERGE_DEVIATION_GAIN times closer (its worst corner; none tried past a fit within MERGE_NOISE of the
+    /// tolerance), and the group joins `i` on it; if none holds, the group stays. Tried again until no neighbour
+    /// merges.
     fn merge_neighbours(&mut self, i: usize, mesh: &Mesh, watch: &Watch) {
         let tol = mesh.exact();
         let cos_tol = self.fill.cos_tol;
@@ -1814,9 +1818,11 @@ impl Game {
                 .collect();
             next.sort_unstable();
             next.dedup();
-            // a neighbour that did not merge is tried again only once it has changed since: this vote growing does
-            // not help (no surface holds the two once none held them with less of this one)
-            next.retain(|&j| self.unmerged.get(&(i, j)) != self.fill.count.get(j));
+            // a neighbour that did not merge is tried again only once it or this vote's kind has changed since: this
+            // vote growing on one surface does not help (no surface holds the two once none held them with less of
+            // this one), a new kind may (two planes merged as a cylinder hold the next strip)
+            let kind = self.fill.votes.get(i).map(|v| v.surface.kind());
+            next.retain(|&j| self.unmerged.get(&(i, j)).map(|&(n, k)| (n, k)) != self.fill.count.get(j).copied().zip(kind));
             // and only a neighbour no larger than this vote: a larger one takes this one in on its own turn
             fresh.clear();
             for &j in watch.watched(&next) {
@@ -1824,44 +1830,52 @@ impl Game {
                     continue;
                 }
                 let (Some(va), Some(vb)) = (self.fill.votes.get(i), self.fill.votes.get(j)) else { continue };
-                let (a, b) = (va.surface.kind(), vb.surface.kind());
+                let a = va.surface.kind();
                 let theirs = self.fill.facets(j, watch);
-                // this vote's surface holding all of the neighbour's facets as it is: no fit needed
-                let surface = if holds_all(&va.surface, &theirs, mesh, tol, cos_tol, watch) {
-                    Some(None)
-                } else {
-                    // a fit as either's kind only where that one's surface already reaches every facet of the other
-                    // (SHORT_REACH x the tolerance, facing along): the two are then one surface a little off, fitted
-                    // again; farther, no fit of both holds
-                    let reaches = |s: &Surface, set: &[usize]| {
-                        watch.watched(set).all(|&t| corner_dist(t, mesh, s) <= SHORT_REACH * tol && super::scaffold::faces_along(t, mesh, s, cos_tol))
-                    };
-                    let mut kinds = Vec::new();
-                    if reaches(&va.surface, &theirs) {
-                        kinds.push(a);
-                    }
-                    if b != a && reaches(&vb.surface, &mine) {
-                        kinds.push(b);
-                    }
-                    kinds.sort_by_key(|k| KINDS.iter().position(|x| x == k));
-                    let both: Vec<usize> = if kinds.is_empty() { Vec::new() } else { mine.iter().chain(&theirs).copied().collect() };
-                    kinds
-                        .into_iter()
-                        .find_map(|kind| {
-                            let fit = fit_region_as(kind, &both, mesh, watch)?;
-                            holds_all(&fit.surface, &both, mesh, tol, cos_tol, watch).then_some(fit.surface)
-                        })
-                        .map(Some)
+                // fitted as one only where they are already near one surface: either's surface reaching every facet of
+                // the other (SHORT_REACH x the tolerance, facing along), or two planes at a slight bend (strips of one
+                // curved face, finely faceted: each held by a plane, the curve showing only across both). Farther, a
+                // fit of both is a flexible kind spanning two faces (a torus over a plane and the fillet beside it)
+                let reaches = |s: &Surface, set: &[usize]| {
+                    watch.watched(set).all(|&t| corner_dist(t, mesh, s) <= SHORT_REACH * tol && super::scaffold::faces_along(t, mesh, s, cos_tol))
                 };
+                let strips = matches!((va.surface, vb.surface), (Surface::Plane { normal: na, .. }, Surface::Plane { normal: nb, .. })
+                    if dot(na, nb) >= STRIP_BEND_MAX.to_radians().cos());
+                let near = strips || reaches(&va.surface, &theirs) || reaches(&vb.surface, &mine);
+                // the two as one, fitted as every kind; of the fits holding every facet of both, the simplest, unless
+                // a more complex one is at least MERGE_DEVIATION_GAIN times closer (its worst corner); none: no merge
+                let both: Vec<usize> = if near { mine.iter().chain(&theirs).copied().collect() } else { Vec::new() };
+                let mut surface: Option<(Surface, f64)> = None;
+                for kind in KINDS.into_iter().filter(|_| near) {
+                    let Some(fit) = fit_region_as(kind, &both, mesh, watch) else { continue };
+                    if !super::scaffold::surface_plausible(&fit.surface, mesh) || !holds_all(&fit.surface, &both, mesh, tol, cos_tol, watch) {
+                        continue;
+                    }
+                    let worst = watch.watched(&both).map(|&t| corner_dist(t, mesh, &fit.surface)).fold(0.0, f64::max);
+                    if surface.is_none_or(|(_, w)| w >= MERGE_DEVIATION_GAIN * worst) {
+                        surface = Some((fit.surface, worst));
+                    }
+                    // a fit this close is the mesh's rounding: a more complex kind closer still is not seen in the
+                    // facets, and is not fitted
+                    if surface.is_some_and(|(_, w)| w < MERGE_NOISE * tol) {
+                        break;
+                    }
+                }
+                let surface = surface.map(|(s, _)| Some(s));
                 let Some(surface) = surface else {
                     let at = self.fill.count.get(j).copied().unwrap_or(0);
-                    self.unmerged.insert((i, j), at);
+                    self.unmerged.insert((i, j), (at, a));
                     continue;
                 };
                 self.fill.merge(j, i, surface, &theirs, mesh, &self.bar, watch);
                 self.merged += 1;
                 mine.extend_from_slice(&theirs);
-                fresh.extend_from_slice(&theirs);
+                if self.fill.votes.get(i).is_some_and(|v| v.surface.kind() != a) {
+                    // a new kind: every neighbour round the whole vote is tried again on it in the next sweep
+                    fresh.clone_from(&mine);
+                } else {
+                    fresh.extend_from_slice(&theirs);
+                }
                 if watch.stopped() {
                     return;
                 }
@@ -1903,6 +1917,16 @@ impl Game {
         Some(n)
     }
 }
+
+/// Two votes merged are fitted as every kind: a more complex kind is taken over a simpler one that holds both only
+/// when its worst corner is at least this many times closer (see `merge_neighbours`).
+const MERGE_DEVIATION_GAIN: f64 = 1.2;
+/// A merge's fit whose worst corner is within this fraction of the tolerance is as close as the facets show: no more
+/// complex kind is tried after it.
+const MERGE_NOISE: f64 = 0.3;
+/// Two plane votes side by side are fitted together when their planes bend apart by no more than this (degrees): a
+/// curved face faceted finely enough for a plane to hold a few strips of it (see `merge_neighbours`).
+const STRIP_BEND_MAX: f64 = 20.0;
 
 /// The most facets exploring grows over while no kind is alive yet (see [`explore`]).
 const EXPLORE_BLIND: usize = 96;

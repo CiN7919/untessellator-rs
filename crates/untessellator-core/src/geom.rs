@@ -115,9 +115,12 @@ pub fn eigen3(m: [f64; 6]) -> ([f64; 3], [V3; 3]) {
     (values, vectors)
 }
 
-/// 3x3 solve by Gaussian elimination with partial pivoting (meshCore.solve3); None when singular.
+/// 3x3 solve by Gaussian elimination with partial pivoting (meshCore.solve3); None when singular: a pivot under 1e-13
+/// of its column's largest entry, so that the test does not depend on the units (a part drawn in metres has sums
+/// many orders of magnitude below one in millimetres; an absolute floor read its fits as singular).
 #[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
 pub fn solve3(a: [[f64; 3]; 3], b: V3) -> Option<V3> {
+    let scale: [f64; 3] = std::array::from_fn(|c| a[0][c].abs().max(a[1][c].abs()).max(a[2][c].abs()));
     let mut m = [[a[0][0], a[0][1], a[0][2], b[0]], [a[1][0], a[1][1], a[1][2], b[1]], [a[2][0], a[2][1], a[2][2], b[2]]];
     for col in 0..3 {
         let mut piv = col;
@@ -127,7 +130,7 @@ pub fn solve3(a: [[f64; 3]; 3], b: V3) -> Option<V3> {
             }
         }
         m.swap(col, piv);
-        if m[col][col].abs() < 1e-13 {
+        if !(m[col][col].abs() >= 1e-13 * scale[col]) || scale[col] == 0.0 {
             return None;
         }
         for r in (col + 1)..3 {
