@@ -185,10 +185,12 @@ pub enum Step {
     Profiles,
     /// A narrow plane between two others read as a fillet's chord or a chamfer (sketch.rs, strips).
     Strips,
-    /// A patch round a facet no vote holds yet, fitted as each kind, grown and fitted again (vote.rs, best_fit).
+    /// A seed: the sketch's fillets and profiles, or a facet no vote holds explored (vote.rs, explore).
     Seeding,
     /// A vote fitted again at its own, wider tolerance (vote.rs, widen).
     Widening,
+    /// The votes filling from their seeds, the best-joined facet first (vote.rs, Game::play).
+    Fill,
     /// A vote filled a few rings past the walls its first fill stopped at (vote.rs, overfill).
     Overfill,
     /// A vote in the competition for the facets, over the facets it kept (vote.rs, compete).
@@ -205,7 +207,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 13] = [
+    pub const ALL: [Step; 14] = [
         Step::ScaffoldFacePlanes,
         Step::ScaffoldLoopPlanes,
         Step::Axes,
@@ -213,6 +215,7 @@ impl Step {
         Step::Strips,
         Step::Seeding,
         Step::Widening,
+        Step::Fill,
         Step::Overfill,
         Step::Competition,
         Step::JointsShortened,
@@ -230,6 +233,7 @@ impl Step {
             Step::Strips => "strips",
             Step::Seeding => "seeding",
             Step::Widening => "widening",
+            Step::Fill => "fill",
             Step::Overfill => "overfill",
             Step::Competition => "competition",
             Step::JointsShortened => "joints shortened",
@@ -422,7 +426,7 @@ pub(crate) fn drawn(step: Step, figure: Figure, tris: &[usize], what: String, ou
 
 /// A facet faces along curved `s` as a chord of it may: within growth's angle, or the widest angle between the
 /// surface's normals at its corners, up to MAX_CHORD_TILT.
-fn faces_along(t: usize, mesh: &Mesh, s: &Surface, cos_tol: f64) -> bool {
+pub(crate) fn faces_along(t: usize, mesh: &Mesh, s: &Surface, cos_tol: f64) -> bool {
     if mesh.degenerate[t] {
         return true;
     }

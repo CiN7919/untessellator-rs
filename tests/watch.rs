@@ -8,7 +8,7 @@ use common::testdata;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use untessellator::watch::{Error, Stage, Watch};
+use untessellator::watch::{Error, Progress, Stage, Watch};
 use untessellator::{brep, mesh::Mesh, reconstruct, reconstruct_watched, step, stl, vote};
 
 /// A closed part as reconstruct's input, with its tolerance (1e-5 x its diagonal).
@@ -46,7 +46,7 @@ fn stopped_after_any_number_of_asks_it_is_cancelled() {
         asks.fetch_add(1, Ordering::Relaxed);
         false
     };
-    reconstruct_watched(&p, &t, tol, &Watch::new(&count, &|_, _, _| {})).unwrap();
+    reconstruct_watched(&p, &t, tol, &Watch::new(&count, &|_| {})).unwrap();
     let total = asks.load(Ordering::Relaxed);
     assert!(total > 30, "only {total} asks");
     // stopped at the n-th ask, for n spread over the whole run: always Cancelled, and soon (STOPS_WITHIN of it)
@@ -62,7 +62,7 @@ fn stopped_after_any_number_of_asks_it_is_cancelled() {
             }
             yes
         };
-        let got = reconstruct_watched(&p, &t, tol, &Watch::new(&stop, &|_, _, _| {}));
+        let got = reconstruct_watched(&p, &t, tol, &Watch::new(&stop, &|_| {}));
         assert_eq!(got.err(), Some(Error::Cancelled), "stopped at ask {n} of {total}");
         let after = when.lock().unwrap().map_or(Duration::ZERO, |w| w.elapsed());
         slowest = slowest.max(after);
@@ -73,7 +73,7 @@ fn stopped_after_any_number_of_asks_it_is_cancelled() {
     // a watch that says stop once and then not again still stops
     let asked = AtomicUsize::new(0);
     let once = || asked.fetch_add(1, Ordering::Relaxed) == total / 2;
-    let got = reconstruct_watched(&p, &t, tol, &Watch::new(&once, &|_, _, _| {}));
+    let got = reconstruct_watched(&p, &t, tol, &Watch::new(&once, &|_| {}));
     assert_eq!(got.err(), Some(Error::Cancelled));
     // a refused mesh is refused, not cancelled
     assert!(matches!(reconstruct_watched(&p, &[], tol, &Watch::none()), Err(Error::Refused(_))));
@@ -84,7 +84,11 @@ fn progress_never_goes_backwards() {
     for name in PARTS {
         let (p, t, tol) = part(name);
         let told = Mutex::new(Vec::new());
-        let tell = |s: Stage, done: usize, total: usize| told.lock().unwrap().push((s, done, total));
+        let tell = |p: Progress| {
+            if let Progress::Done { stage, done, total } = p {
+                told.lock().unwrap().push((stage, done, total));
+            }
+        };
         reconstruct_watched(&p, &t, tol, &Watch::new(&|| false, &tell)).unwrap();
         let told = told.into_inner().unwrap();
         for w in told.windows(2) {
@@ -119,7 +123,11 @@ fn probe_longest_stretch_between_asks() {
             s.0 = now;
             false
         };
-        let tell = |st: Stage, done: usize, total: usize| state.lock().unwrap().2 = format!("{st:?} {done}/{total}");
+        let tell = |p: Progress| {
+            if let Progress::Done { stage, done, total } = p {
+                state.lock().unwrap().2 = format!("{stage:?} {done}/{total}");
+            }
+        };
         let watch = Watch::new(&ask, &tell);
         let started = Instant::now();
         pool.install(|| {

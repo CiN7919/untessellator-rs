@@ -184,7 +184,14 @@ fn the_check_refuses_before_painting_what_build_refuses() {
 
     // reconstruct refuses the sheet before it paints: no painting progress reported
     let stages = std::sync::Mutex::new(Vec::new());
-    let (no, progress) = (|| false, |s: untessellator::watch::Stage, _: usize, _: usize| stages.lock().unwrap().push(s));
+    let (no, progress) = (
+        || false,
+        |p: untessellator::watch::Progress| {
+            if let untessellator::watch::Progress::Done { stage, .. } = p {
+                stages.lock().unwrap().push(stage);
+            }
+        },
+    );
     let watch = untessellator::watch::Watch::new(&no, &progress);
     let points: Vec<[f64; 3]> = sheet.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
     let tris: Vec<[u32; 3]> = (0..points.len() as u32 / 3).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect();

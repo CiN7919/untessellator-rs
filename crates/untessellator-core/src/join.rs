@@ -193,12 +193,26 @@ fn copy_sets(groups: &[Group], mesh: &Mesh, watch: &Watch) -> Vec<Vec<usize>> {
 /// The simplest primitive that holds every vertex of `tris` within the tolerance of members of deviation `own`.
 fn joint_fit(tris: &[usize], mesh: &Mesh, own: f64, watch: &Watch) -> Option<(Surface, f64)> {
     let tol = on_tol(own, mesh);
+    // a large set is fitted first on a sample spread over it (every k-th facet): a kind whose fit does not hold the
+    // sample holds the whole no better, and is not fitted on it
+    let step = tris.len().div_ceil(JOINT_SAMPLE).max(1);
+    let sample: Vec<usize> = if step > 1 { watch.watched(tris.iter().step_by(step)).copied().collect() } else { Vec::new() };
     Kind::ALL.into_iter().find_map(|k| {
+        if step > 1 {
+            let f = fit_region_as(k, &sample, mesh, watch)?;
+            let held = worst_distance(&sample, mesh, &f.surface, tol, watch) <= tol && faces_along(&sample, mesh, &f.surface, watch);
+            if !held {
+                return None;
+            }
+        }
         let f = fit_region_as(k, tris, mesh, watch)?;
         let d = worst_distance(tris, mesh, &f.surface, tol, watch);
         (d <= tol && faces_along(tris, mesh, &f.surface, watch)).then_some((f.surface, d))
     })
 }
+
+/// How many facets a joint fit is tried on first (joint_fit).
+const JOINT_SAMPLE: usize = 128;
 
 /// Candidate surfaces: each group's fit, then each set of copies' joint fit.
 fn candidates(mesh: &Mesh, groups: &[Group], watch: &Watch, trace: &Trace) -> Vec<Surface> {

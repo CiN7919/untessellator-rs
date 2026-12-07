@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use untessellator::scaffold::Trace;
 use untessellator::solidcraft::bodies;
-use untessellator::watch::{Error, Stage, Watch, default_quota};
+use untessellator::watch::{Error, Progress, Stage, Watch, default_quota};
 use untessellator::{deviation, export, mesh::Mesh, scaffold_viewer, solidcraft, stl, vote};
 
 /// SIGINT, SIGTERM and SIGHUP received: the first cancels the painting (it stops at its next check and the run ends
@@ -18,7 +18,7 @@ const CANCELLED: u8 = 130;
 const OVER_QUOTA: u8 = 3;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--no-html] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--scaffold] [--passes <n>] [--no-html] [-q]
 
 Paints the mesh into face groups by the surfaces its facets vote for (planes, cylinders, cones, spheres, tori;
 the rest no surface), each vote widening its own tolerance up to 2.5x --tol where its face goes on just past it,
@@ -45,6 +45,11 @@ Options:
                     and report the solid. A mesh that is no solid (open, not manifold, a body enclosing no
                     volume) is refused first, before painting, its defects counted, and nothing is written
   --threads <n>     paint on n threads (default: $RAYON_NUM_THREADS, else every core); the result is the same
+  --scaffold        paint with the scaffold planes: each face plane set aside as a vote of its own, and walls for
+                    the fill (by default without them; the sketch's axes, profiles and fillet strips seed votes
+                    either way)
+  --passes <n>      at most n votes passes: the first fill, then passes reclaiming neighbours while one makes
+                    the outlines shorter or the deviation lower (default 8; 1: the fill alone)
   --no-html         skip the HTML viewer
   -q, --quiet       no progress or summary on stderr
 ";
@@ -62,6 +67,7 @@ fn main() -> ExitCode {
     let mut tol: Option<f64> = None;
     let mut threads: Option<usize> = None;
     let mut memory: Option<usize> = None;
+    let mut settings = vote::Settings::default();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -109,6 +115,17 @@ fn main() -> ExitCode {
             }
             "--no-html" => html = false,
             "--solid" => solid = true,
+            "--scaffold" => settings.scaffold = true,
+            "--passes" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) if n > 0 => settings.passes = n,
+                    _ => {
+                        eprint!("--passes needs a positive whole number\n\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
             "-q" | "--quiet" => quiet = true,
             a if a.starts_with('-') => {
                 eprint!("unknown option {a}\n\n{USAGE}");
@@ -138,7 +155,7 @@ fn main() -> ExitCode {
             std::process::exit(i32::from(CANCELLED));
         }
     });
-    let work = || run(&input, out_dir.as_deref(), tol, memory, html, solid, quiet);
+    let work = || run(&input, out_dir.as_deref(), tol, memory, html, solid, &settings, quiet);
     // the painting runs on the pool it is called in: one of --threads threads, else rayon's global pool
     let result = match threads {
         Some(n) => match rayon::ThreadPoolBuilder::new().num_threads(n).build() {
@@ -164,7 +181,16 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, memory: Option<usize>, html: bool, solid: bool, quiet: bool) -> Result<(), Error> {
+fn run(
+    input: &Path,
+    out_dir: Option<&Path>,
+    tol: Option<f64>,
+    memory: Option<usize>,
+    html: bool,
+    solid: bool,
+    settings: &vote::Settings,
+    quiet: bool,
+) -> Result<(), Error> {
     let started = Instant::now();
     let positions = stl::load(input)?;
     if positions.is_empty() {
@@ -174,7 +200,17 @@ fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, memory: Option<us
     let last = Mutex::new(Instant::now());
     let tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
     let cancelled = || SIGNALS.load(Ordering::SeqCst) > 0;
-    let progress = |stage: Stage, done: usize, of: usize| {
+    let progress = |p: Progress| {
+        let (stage, done, of) = match p {
+            Progress::Done { stage, done, total } => (stage, done, total),
+            // the work's notes, each on a line of its own (over a progress line on a terminal)
+            Progress::Note(note) => {
+                if !quiet {
+                    eprintln!("{}{note}", if tty { "\r\x1b[K" } else { "" });
+                }
+                return;
+            }
+        };
         let mut last = last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !quiet && tty && (last.elapsed().as_millis() > 500 || done == of) {
             let what = match stage {
@@ -209,7 +245,7 @@ fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, memory: Option<us
     }
     // the viewer's construction geometry: every surface each stage fits, recorded only when there is a viewer
     let trace = if html { Trace::on() } else { Trace::off() };
-    let votes = vote::surfaces_traced(&mesh, &watch, &trace)?;
+    let votes = vote::surfaces_set(&mesh, &watch, settings, &trace)?;
     let painted = vote::painted_traced(&mesh, &votes, &watch, &trace)?;
     let secs = started.elapsed().as_secs_f64();
     if !quiet && tty {

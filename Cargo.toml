@@ -44,6 +44,7 @@ workspace = true
 
 [workspace]
 members = ["crates/*"]
+exclude = ["crates/untessellator-play"]
 
 # SolidCraft's clippy settings, so the code passes both (ci/check.sh denies every warning)
 [workspace.lints.clippy]

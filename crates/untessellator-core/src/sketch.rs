@@ -3,7 +3,7 @@
 //! outline: its boundary edges followed into loops, and each loop read as lines, arcs and circles through its
 //! vertices, which lie on the part's edges. Then the axes: each circle or arc turns round the line through its centre
 //! along its plane's normal, and the curves round one line (a hole's two rims, a boss's rounded corners) share it.
-//! The votes fit the surfaces of revolution about these axes too (vote.rs, best_fit; [`about`]).
+//! The votes fit the surfaces of revolution about these axes too (vote.rs, explore; [`about`]).
 
 use super::fit::fit_region_as;
 use super::geom::*;

@@ -112,8 +112,16 @@ pub fn paint_full(
     let triangles = mesh.count;
     let budget = super::timing::budget(triangles).map(super::timing::CpuBudget::start);
     let spent = || budget.as_ref().is_some_and(|b| b.spent());
-    let untold = |_: untessellator::watch::Stage, _: usize, _: usize| {};
-    let watch = Watch::new(&spent, &untold).with_quota(default_quota(mesh.count));
+    // the painting's notes (what each pass did), with UNTESSELLATOR_NOTES set; its progress untold
+    let notes = std::env::var_os("UNTESSELLATOR_NOTES").is_some();
+    let told = |p: untessellator::watch::Progress| {
+        if let untessellator::watch::Progress::Note(note) = p
+            && notes
+        {
+            eprintln!("  note ({triangles} tris): {note}");
+        }
+    };
+    let watch = Watch::new(&spent, &told).with_quota(default_quota(mesh.count));
     let why = |e: untessellator::watch::Error| match (&e, &budget) {
         (untessellator::watch::Error::Cancelled, Some(b)) => format!(
             "over its CPU budget: {:.1} s of CPU, past the {:.0} s a part of {} triangles has (tests/common/timing.rs)",
@@ -123,10 +131,18 @@ pub fn paint_full(
         ),
         _ => e.to_string(),
     };
-    let votes = untessellator::vote::surfaces_traced(mesh, &watch, &trace).map_err(&why)?;
+    let votes =
+        untessellator::vote::surfaces_set(mesh, &watch, &untessellator::vote::Settings { scaffold: scaffolded(), ..Default::default() }, &trace)
+            .map_err(&why)?;
     let painted = untessellator::vote::painted_traced(mesh, &votes, &watch, &trace).map_err(&why)?;
     let mut helpers = untessellator::scaffold_viewer::votes_scaffold(mesh, &painted, &votes, &[]);
     helpers.contest = trace.take_contest();
     helpers.construction = trace.into_built();
     Ok((painted, Some(helpers), watch.peak()))
+}
+
+/// Whether the parts are painted with the scaffold: only when `UNTESSELLATOR_SCAFFOLD` is set (as the CLI's
+/// `--scaffold`), for a run that looks at the painting with it.
+pub fn scaffolded() -> bool {
+    std::env::var_os("UNTESSELLATOR_SCAFFOLD").is_some()
 }

@@ -1,9 +1,9 @@
 //! Watching a long reconstruction: the caller's way to stop it and to see how far it has got (std only).
 //!
 //! A [`Watch`] holds two callbacks the caller owns: `cancelled`, asked often, and `progress`, told each stage's count
-//! of done out of total. Both may be called from the threads of the pool the work runs in, so both are `Sync`. Once `cancelled`
+//! of done out of total, and the work's notes (what each pass of a stage did: [`Progress::Note`]), for a log. Both may be called from the threads of the pool the work runs in, so both are `Sync`. Once `cancelled`
 //! has said yes the work stops at its next ask and returns [`Error::Cancelled`], whatever `cancelled` says after.
-//! Progress never goes backwards: stages come in order (painting, fitting, joining, building) and within one the
+//! Progress never goes backwards (the notes aside): stages come in order (painting, fitting, joining, building) and within one the
 //! count only rises; a report behind the furthest one is dropped, so reports from several threads arrive in order.
 //! The work reads no clock: how often to ask, and when to give up, are the caller's.
 //!
@@ -253,10 +253,19 @@ impl From<String> for Error {
     }
 }
 
+/// What `progress` is told (see the module).
+#[derive(Clone, Copy, Debug)]
+pub enum Progress<'s> {
+    /// `done` of `total` of `stage` are done.
+    Done { stage: Stage, done: usize, total: usize },
+    /// A note on what the work did (what each pass of a stage changed), for a log.
+    Note(&'s str),
+}
+
 /// The caller's cancel and progress callbacks (see the module).
 pub struct Watch<'a> {
     cancelled: &'a (dyn Fn() -> bool + Sync),
-    progress: &'a (dyn Fn(Stage, usize, usize) + Sync),
+    progress: &'a (dyn Fn(Progress<'_>) + Sync),
     /// `cancelled` has said yes.
     stopped: AtomicBool,
     /// The furthest progress reported.
@@ -274,11 +283,11 @@ fn never() -> bool {
 }
 
 /// Told nothing.
-fn untold(_: Stage, _: usize, _: usize) {}
+fn untold(_: Progress<'_>) {}
 
 impl<'a> Watch<'a> {
-    /// A watch asking `cancelled` whether to stop and telling `progress` (stage, done, total).
-    pub fn new(cancelled: &'a (dyn Fn() -> bool + Sync), progress: &'a (dyn Fn(Stage, usize, usize) + Sync)) -> Self {
+    /// A watch asking `cancelled` whether to stop and telling `progress` how far it is and what it did.
+    pub fn new(cancelled: &'a (dyn Fn() -> bool + Sync), progress: &'a (dyn Fn(Progress<'_>) + Sync)) -> Self {
         Watch {
             cancelled,
             progress,
@@ -288,6 +297,11 @@ impl<'a> Watch<'a> {
             quota: None,
             over: Mutex::new(None),
         }
+    }
+
+    /// Tells `progress` a note on what the work did ([`Progress::Note`]).
+    pub fn note(&self, note: impl FnOnce() -> String) {
+        (self.progress)(Progress::Note(&note()));
     }
 
     /// This watch, stopping the work with Error::OverQuota once the memory held passes `bytes`.
@@ -424,6 +438,6 @@ impl<'a> Watch<'a> {
             return;
         }
         *furthest = Some((stage, done));
-        (self.progress)(stage, done, total);
+        (self.progress)(Progress::Done { stage, done, total });
     }
 }
