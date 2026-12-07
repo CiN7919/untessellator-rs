@@ -60,8 +60,11 @@ const BEND_MAX: f64 = 75.0;
 /// in a thousand of a cylinder's or cone's edges, the gallery's STEP faces), and changes it where one face meets another
 /// (half or more of the smooth edges between a plane or a cylinder and a torus or a sphere jump 10x).
 const SIZE_CREASE: f64 = 10.0;
-/// The kinds fitted, the simplest first.
-const KINDS: [Kind; 5] = [Kind::Plane, Kind::Cylinder, Kind::Sphere, Kind::Cone, Kind::Torus];
+/// The kinds fitted, the simplest first: those straight along their generators (plane, cylinder, cone) before those
+/// curved both ways (sphere, torus). A region whose corners lie on two circles round an axis (a band one facet high,
+/// a fan to a point on it) is held by a cone and by a sphere alike, and shows nothing of a curve across it: the sphere
+/// is taken only where a cone cannot hold the region, its curve seen in three circles or more.
+const KINDS: [Kind; 5] = [Kind::Plane, Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus];
 
 /// The evidence for surface `s` through the corners of `tris`: what describing them by it saves. Each distinct corner
 /// it holds is worth ln(extent / tol), the extent their bounding box's diagonal: where it lies, to the tolerance. Each
