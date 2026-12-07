@@ -183,7 +183,7 @@ fn score_regions(mesh: &Mesh, truth: &Truth, regions: &[Region]) -> Row {
     row
 }
 
-/// The part's regions and their scores, at the default tolerance (or the part's tol= hint): each region widens its own.
+/// The part's regions and their scores, at the default tolerance (or the part's tol= hint): each region sets its own.
 fn region_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<(Row, f64), String> {
     let mut mesh = Mesh::new(stl::load(&step::mesh_path(dir).ok_or("no input.stl or input.ctm")?)?)?;
     let name = dir.file_name().unwrap().to_string_lossy();

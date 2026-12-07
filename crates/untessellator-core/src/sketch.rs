@@ -588,7 +588,7 @@ fn algebraic_circle(points: &[(f64, f64)], watch: &Watch) -> Option<([f64; 3], f
 /// the line by more than `tol` and an arc holds them: the circle through them all (circle_fit), holding the rings
 /// within `tol` and the bridging vertices within the regions' widest tolerance (painting.rs, SHORT_REACH times `tol`: a
 /// mesher leaves vertices a little off a face), with the tolerance it holds them within (WIDEN_MARGIN above the
-/// farthest, `tol` at least, as a region widens its own). The vertices must show an arc, as any three points lie on a
+/// farthest, `tol` at least, as a region's own is set). The vertices must show an arc, as any three points lie on a
 /// circle: spread along it (three heights and three radii at least: an extrusion's vertices lie at its two ends'
 /// heights only), or, too few for that, the arc tangent to the way the profile goes before and after it (`ends`, in
 /// height and radius), as a chamfer's chord is not. A vertex far off an arc the others agree on (a mesher's misplaced

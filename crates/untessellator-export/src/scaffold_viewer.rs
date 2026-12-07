@@ -461,7 +461,7 @@ const axesBuilt = (scaffold.construction ?? []).filter((b) => b.step === 'axes')
 // on it) marked to draw in their own colour
 const construction = (scaffold.construction ?? []).filter((b) => b.step !== 'axes').map((b) =>
   b.step === 'scaffold loop planes' ? { ...b, step: 'scaffold planes', loop: true } : b.step === 'scaffold face planes' ? { ...b, step: 'scaffold planes' } : b);
-const CG_STEPS = ['scaffold planes', 'profiles', 'strips', 'seeding', 'widening', 'fill'];
+const CG_STEPS = ['scaffold planes', 'profiles', 'strips', 'seeding', 'fill'];
 // a child scaffold plane (reached along a profile from its parent) and its arrow: a teal beside the taken green
 const CG_OUTCOMES = { taken: '#3cb44b', child: '#1fa59a', held: '#f2a900', missed: '#e0453a' };
 const cgRoot = new THREE.Group();

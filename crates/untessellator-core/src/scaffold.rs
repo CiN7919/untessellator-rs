@@ -103,15 +103,13 @@ pub enum Step {
     Strips,
     /// A seed: the sketch's fillets and profiles, or a facet no region holds explored (painting.rs, explore).
     Seeding,
-    /// A region fitted again at its own, wider tolerance (painting.rs, widen).
-    Widening,
     /// The regions filling from their seeds, the best-joined facet first (painting.rs, Game::play).
     Fill,
 }
 
 impl Step {
-    pub const ALL: [Step; 8] =
-        [Step::ScaffoldFacePlanes, Step::ScaffoldLoopPlanes, Step::Axes, Step::Profiles, Step::Strips, Step::Seeding, Step::Widening, Step::Fill];
+    pub const ALL: [Step; 7] =
+        [Step::ScaffoldFacePlanes, Step::ScaffoldLoopPlanes, Step::Axes, Step::Profiles, Step::Strips, Step::Seeding, Step::Fill];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -121,7 +119,6 @@ impl Step {
             Step::Profiles => "profiles",
             Step::Strips => "strips",
             Step::Seeding => "seeding",
-            Step::Widening => "widening",
             Step::Fill => "fill",
         }
     }

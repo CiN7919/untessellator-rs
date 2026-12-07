@@ -59,8 +59,8 @@ the part's diagonal, at most 1e-2 ×; a smaller value is taken as the default (b
 decides). Raise it only for a part whose mesh you know is that coarse: groups within it join and count as on their
 surface. A group is likely wrong past 1e-3 × the diagonal, or past twice the tolerance when that is more (from
 5e-4 ×, for a scan or a very coarse mesh), so a doubtful band stays above it. A mesher leaves vertices a little off
-a face along its seams, so each region widens its own tolerance, up to 2.5 times this one, where its face goes on just
-past it, and its group is judged against that.
+a face along its seams, so each region has a tolerance of its own, set a little past the farthest corner of the
+facets it was read on, up to 2.5 times this one, and its group is judged against that.
 
 `--memory` stops the painting, with exit code 3, once the structures it counts hold more than that much (default
 64 MB + 16 KB a triangle).
@@ -87,10 +87,8 @@ The painter, in `crates/untessellator-core/src/`:
 2. **The seeding** (`painting.rs`). The fillets and the profiles' surfaces are regions. Then, from the largest facet
    down, each facet no region holds yet seeds a patch round it. Each kind is fitted to it, also about the axes near
    it, and grown as it doubles, and the simplest kind that still holds all of it at the last size any did becomes
-   a region.
-3. **Widening.** Each region widens its own tolerance, up to 2.5 times the mesh's, where its face goes on just past
-   it.
-4. **The passes.** The regions fill until none can go on; then each region overfills, its neighbours no larger than it
+   a region, its tolerance a little past the farthest corner of that patch, up to 2.5 times the mesh's.
+3. **The passes.** The regions fill until none can go on; then each region overfills, its neighbours no larger than it
    are merged whole where one fit holds both (the simplest kind that does, unless a more complex one is 1.2 times
    closer), and facets are claimed past it where they fit it better or make the two more compact. The regions go to
    the painting as these passes leave them.
@@ -274,9 +272,9 @@ In `crates/untessellator-core/src/` unless said:
   as well as its source allows.
   - Estimate a plane tolerance and a curve tolerance from the mesh: the sketch's big planes' residuals, and its
     confident curved regions'. Keep each between a float floor and today's tolerance as a ceiling.
-  - Use each for its kind everywhere a tolerance is used: growing, holding, widening, the passes' merges and
+  - Use each for its kind everywhere a tolerance is used: growing, holding, the passes' merges and
     claims, and each group's verdict. Report both, and keep `--tol` and the `tol=` hints as the ceiling.
-  - A widened plane would then no longer reach a seam facet that lies on the cylinder beside it.
+  - A plane with a wider tolerance of its own would then no longer reach a seam facet that lies on the cylinder beside it.
 - **Set the memory quota from measurements.** `watch::default_quota` (and the CLI's `--memory` default) is still a
   placeholder, 64 MB + 16 KB a triangle.
   - Measure the ledger's peak per triangle (`memory.perTriangle` in each report) on every test, extended and

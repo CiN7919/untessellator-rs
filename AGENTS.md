@@ -40,8 +40,8 @@ A workspace (see README, Crates); keep each to its part:
   `stl::load`; it runs no process.
 - `crates/untessellator-solidcraft`: running `solidcraft-cli` and reading what it prints. It depends on neither.
 - The painter is `painting.rs` in the core, the only one: it reads surfaces straight from the facets (a patch
-  round each facet no region holds yet, each kind fitted and grown, each region widening its own tolerance up to 2.5x where
-  its face goes on just past it, then the passes: filled, neighbours merged, facets claimed), and `painting::painted`
+  round each facet no region holds yet, each kind fitted and grown, each region with a tolerance of its own up to 2.5x the
+  mesh's, then the passes: filled, neighbours merged, facets claimed), and `painting::painted`
   makes them a painting (`paint.rs`: its types): each region's connected parts a group. `scaffold.rs` holds
   the facet tests and the helper types the viewer draws the regions with (`scaffold_viewer.rs` in the export crate), and
   the construction geometry every stage fits (`Trace`, recorded by `painting::surfaces_traced` and `painted_traced` when
@@ -213,12 +213,13 @@ deterministic, so a changed count always means changed behaviour. `perimeter` an
 ## The tolerance: each region's own
 
 A mesh may be a few micrometres less precise than the default tolerance (1e-5 x the diagonal, or `--tol`) assumes:
-its mesher leaves slivers along seams, a little off the faces they belong to. Each region widens its own tolerance, up
-to 2.5 times the mesh's, where its face goes on just past it (`painting.rs`, `widen`), and its group is judged against that
+its mesher leaves slivers along seams, a little off the faces they belong to. Each region has a tolerance of its own,
+set when it is taken: a little past the farthest corner of the facets it was read on, up to 2.5 times the mesh's
+(`painting.rs`, `WIDEN_MARGIN`, `SHORT_REACH`), and its group is judged against that
 (`Group::tol`). Every baseline has a `tol_rel` column, the tolerance (x the diagonal) a part was painted at: the
 default, or its `tol=` hint.
 
-Deal with tolerance generically: improve the regions' widening rather than giving a part a `tol=` hint.
+Deal with tolerance generically: improve the regions' own tolerances rather than giving a part a `tol=` hint.
 
 ## Per-part hints
 
@@ -226,7 +227,7 @@ Deal with tolerance generically: improve the regions' widening rather than givin
 (as `untessellator --tol`), for a part whose mesh is known to be that coarse. Every hint says why on its line.
 
 - A hint moves a part's numbers like a code change: regenerate the baselines with it and say so in the commit.
-- A `tol=` hint is the last resort, for a part whose mesh the regions' widening cannot read (its STEP itself a mesh).
+- A `tol=` hint is the last resort, for a part whose mesh the regions' own tolerances cannot read (its STEP itself a mesh).
 - Adding, changing or removing a hint needs the user's approval, like a trade-off. Never add one to hide a
   regression: a `skip` or a raised `tol` that makes a failing part pass is weakening the gate.
 

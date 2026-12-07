@@ -47,11 +47,9 @@ const SIZE_CREASE: f64 = 10.0;
 /// is taken only where a cone cannot hold the region, its curve seen in three circles or more.
 const KINDS: [Kind; 5] = [Kind::Plane, Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus];
 
-/// The surfaces the facets lie on, as the regions' passes leave them. Each region holds its
-/// facets within a tolerance of its own: grown at the mesh's, then, while facets that go on from it (facing along
-/// its surface within GOES_ON) lie a little beyond (up to SHORT_REACH times the mesh's tolerance), its surface fitted on
-/// part of the face falls short of the rest: WIDEN_MARGIN past the farthest of them, grown and fitted again, up to
-/// ADAPT_ROUNDS times.
+/// The surfaces the facets lie on, as the regions' passes leave them. Each region holds its facets within a
+/// tolerance of its own, set when it is taken: WIDEN_MARGIN past the farthest corner of the facets it was read on, at
+/// least the mesh's tolerance and at most SHORT_REACH times it (a profile's region: its profile's tolerance).
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so.
@@ -204,7 +202,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
 }
 
 /// The regions on `mesh` (see [`surfaces_within`]), `sketched` its sketch, with nothing set aside: each facet seeds a patch, the regions grown,
-/// widened, filled and passed over (Game::play). Returns the regions and the work done, per facet.
+/// filled and passed over (Game::play). Returns the regions and the work done, per facet.
 fn painted_on(
     mesh: &Mesh,
     sketched: super::sketch::Sketch,
@@ -292,7 +290,9 @@ fn painted_on(
         if support.is_empty() {
             continue;
         }
-        let (surface, support, own) = widen(surface, support, mesh, tol, ptol, cos_tol, bar, trace, watch);
+        // its own tolerance: a little past the farthest corner it holds, within the profile's
+        let far = watch.watched(&support).map(|&u| corner_dist(u, mesh, &surface)).fold(0.0, f64::max);
+        let own = (WIDEN_MARGIN * far).clamp(tol, ptol);
         seeds.push(p.tris.clone());
         take(&mut regions, &mut held, surface, support, own, false)?;
     }
@@ -1367,69 +1367,11 @@ fn outcome(taken: bool, held: bool) -> Outcome {
     }
 }
 
-/// A region's own tolerance (see [`surfaces`]): from `start` (`tol`, or a profile's own), raised while facets going on
-/// from `support` lie a little beyond it, up to SHORT_REACH times `tol`, `s` grown and fitted again at each. Returns the surface, its facets and its tolerance.
-#[allow(clippy::too_many_arguments)] // the region and the seeding's state, passed down as it is
-fn widen(
-    mut s: Surface,
-    mut support: Vec<usize>,
-    mesh: &Mesh,
-    tol: f64,
-    start: f64,
-    cos_tol: f64,
-    bar: &Barriers,
-    trace: &Trace,
-    watch: &Watch,
-) -> (Surface, Vec<usize>, f64) {
-    let mut own = start.max(tol);
-    let goes_on = GOES_ON.to_radians().cos();
-    for _ in 0..ADAPT_ROUNDS {
-        let inside: HashSet<usize> = watch.watched(&support).copied().collect();
-        let mut far = 0.0f64;
-        for &f in watch.watched(&support) {
-            for (k, e) in mesh.adjacency[f].iter().enumerate() {
-                let u = e.neighbor;
-                if bar.blocks(f, k) {
-                    continue;
-                }
-                // going on along the surface: facing along it within GOES_ON (on a curved surface the facets' own
-                // bend is its curvature)
-                if inside.contains(&u) || mesh.degenerate[u] || dot(mesh.normals[u], s.normal(mesh.centroids[u])).abs() < goes_on {
-                    continue;
-                }
-                let d = corner_dist(u, mesh, &s);
-                if d > own && d <= SHORT_REACH * tol {
-                    far = far.max(d);
-                }
-            }
-        }
-        if far == 0.0 {
-            break;
-        }
-        own = (WIDEN_MARGIN * far).min(SHORT_REACH * tol);
-        support = grow_held(&support, mesh, &s, own, cos_tol, bar, watch);
-        if let Some(s2) = fit_region_as(s.kind(), &support, mesh, watch).map(|f| f.surface) {
-            let ok = holds_all(&s2, &support, mesh, own, cos_tol, watch);
-            trace.record(|| {
-                let what = format!("{} fitted again on its {} facets, its tolerance widened to {own:.3e}", s2.kind().name(), support.len());
-                built(Step::Widening, s2, &support, what, outcome(ok, ok))
-            });
-            if ok {
-                s = s2;
-                support = grow_held(&support, mesh, &s, own, cos_tol, bar, watch);
-            }
-        }
-    }
-    (s, support, own)
-}
-
-/// See [`widen`]: a region's tolerance is raised to this much above the farthest facet going on from it.
+/// A region's own tolerance is this much past the farthest corner of the facets it was read on (see [`surfaces`]).
 pub(crate) const WIDEN_MARGIN: f64 = 1.05;
-/// See [`widen`]: facets going on from a region face along its surface within GOES_ON degrees and lie within SHORT_REACH
-/// times the mesh's tolerance; at most ADAPT_ROUNDS raises.
-const GOES_ON: f64 = 1.0;
+/// A region's own tolerance is at most this many times the mesh's (see [`surfaces`]); the exploring holds a patch
+/// within as much.
 pub(crate) const SHORT_REACH: f64 = 2.5;
-const ADAPT_ROUNDS: usize = 2;
 
 /// The facets [`surfaces`] fits in all, per facet of the mesh, before it stops fitting.
 const WORK_PER_FACET: f64 = 8.0;
