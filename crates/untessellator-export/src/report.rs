@@ -253,9 +253,40 @@ fn group_deviation_json(d: &untessellator_core::deviation::GroupDeviation, tol: 
 
 /// One node per group (named, with its type and id in `extras`), flat-shaded, coloured by group; unpainted facets
 /// in a grey node of their own. Each corner carries `_LEVEL`: log10 of its distance from its group's surface, x the
-/// diagonal (deviation::measure; -100 off any surface), for a deviation heat map.
+/// diagonal (deviation::measure; -100 off any surface), for a deviation heat map, and `_ANGLE`: the angle (degrees)
+/// between its facet's normal and its group's surface normal at the facet's centre (-1 off any surface), the same on
+/// the facet's three corners, for a face-angle heat map, and `_FACE` (2 values): the corner's distance from its group's
+/// surface and that of the midpoint of the edge from it to the next corner (model units, mm; -1 off any surface): a
+/// facet's six points, for a face-distance heat map drawn on the facet split in four through its edges' midpoints.
 pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
     let left = unpainted(mesh, painted);
+    // each facet's angle to its group's surface, and its interior's distance from it
+    let mut angle = vec![-1.0f32; mesh.count];
+    let mut face = vec![[-1.0f32; 6]; mesh.count];
+    for g in &painted.groups {
+        let Some(fit) = g.fit else { continue };
+        for &t in &g.tris {
+            if mesh.degenerate[t] {
+                continue;
+            }
+            let n = fit.surface.normal(mesh.centroids[t]);
+            let c = mesh.normals[t];
+            let d = (n[0] * c[0] + n[1] * c[1] + n[2] * c[2]).abs().min(1.0);
+            if let Some(a) = angle.get_mut(t) {
+                *a = d.acos().to_degrees() as f32;
+            }
+            // each corner, then the midpoint of the edge from it to the next
+            let p = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
+            let mid = |a: [f64; 3], b: [f64; 3]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0];
+            if let Some(f) = face.get_mut(t) {
+                for k in 0..3 {
+                    // the surface's distance is signed (outside positive): its size here
+                    f[2 * k] = fit.surface.distance(p[k]).abs() as f32;
+                    f[2 * k + 1] = fit.surface.distance(mid(p[k], p[(k + 1) % 3])).abs() as f32;
+                }
+            }
+        }
+    }
     let mut parts: Vec<(String, String, [f64; 3], &[usize])> = painted
         .groups
         .iter()
@@ -268,11 +299,11 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
         parts.push(("Unpainted".into(), "{\"group\":null,\"type\":\"unpainted\"}".into(), [0.6, 0.6, 0.62], &left[..]));
     }
 
-    // each corner's position, normal (3 f32 each) and level (an f32)
+    // each corner's position, normal (3 f32 each), level, angle (an f32 each) and face distances (2 f32)
     let facets: usize = parts.iter().map(|p| p.3.len()).sum();
-    let mut bin: Vec<u8> = Vec::with_capacity(facets * 3 * 7 * size_of::<f32>() + 3);
+    let mut bin: Vec<u8> = Vec::with_capacity(facets * 3 * 10 * size_of::<f32>() + 3);
     let n = parts.len();
-    let (mut views, mut accessors) = (Vec::with_capacity(3 * n), Vec::with_capacity(3 * n));
+    let (mut views, mut accessors) = (Vec::with_capacity(5 * n), Vec::with_capacity(5 * n));
     let (mut meshes, mut nodes, mut materials) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
     for (i, (name, extras, rgb, tris)) in parts.iter().enumerate() {
         let tris: &[usize] = tris;
@@ -309,13 +340,31 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
             }
         }
         let lvl_len = bin.len() - lvl_offset;
+        let ang_offset = bin.len();
+        for &t in tris {
+            let a = angle.get(t).copied().unwrap_or(-1.0);
+            for _ in 0..3 {
+                bin.extend_from_slice(&a.to_le_bytes());
+            }
+        }
+        let ang_len = bin.len() - ang_offset;
+        let face_offset = bin.len();
+        for &t in tris {
+            let f = face.get(t).copied().unwrap_or([-1.0; 6]);
+            for v in f {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let face_len = bin.len() - face_offset;
         let count = tris.len() * 3;
         views.push(format!("{{\"buffer\":0,\"byteOffset\":{pos_offset},\"byteLength\":{pos_len},\"target\":34962}}"));
         views.push(format!("{{\"buffer\":0,\"byteOffset\":{nrm_offset},\"byteLength\":{nrm_len},\"target\":34962}}"));
         views.push(format!("{{\"buffer\":0,\"byteOffset\":{lvl_offset},\"byteLength\":{lvl_len},\"target\":34962}}"));
+        views.push(format!("{{\"buffer\":0,\"byteOffset\":{ang_offset},\"byteLength\":{ang_len},\"target\":34962}}"));
+        views.push(format!("{{\"buffer\":0,\"byteOffset\":{face_offset},\"byteLength\":{face_len},\"target\":34962}}"));
         accessors.push(format!(
             "{{\"bufferView\":{},\"componentType\":5126,\"count\":{count},\"type\":\"VEC3\",\"min\":[{},{},{}],\"max\":[{},{},{}]}}",
-            3 * i,
+            5 * i,
             lo[0] as f32,
             lo[1] as f32,
             lo[2] as f32,
@@ -323,8 +372,11 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
             hi[1] as f32,
             hi[2] as f32
         ));
-        accessors.push(format!("{{\"bufferView\":{},\"componentType\":5126,\"count\":{count},\"type\":\"VEC3\"}}", 3 * i + 1));
-        accessors.push(format!("{{\"bufferView\":{},\"componentType\":5126,\"count\":{count},\"type\":\"SCALAR\"}}", 3 * i + 2));
+        accessors.push(format!("{{\"bufferView\":{},\"componentType\":5126,\"count\":{count},\"type\":\"VEC3\"}}", 5 * i + 1));
+        for k in 2..4 {
+            accessors.push(format!("{{\"bufferView\":{},\"componentType\":5126,\"count\":{count},\"type\":\"SCALAR\"}}", 5 * i + k));
+        }
+        accessors.push(format!("{{\"bufferView\":{},\"componentType\":5126,\"count\":{count},\"type\":\"VEC2\"}}", 5 * i + 4));
         materials.push(format!(
             "{{\"name\":\"{}\",\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{},{},{},1],\"metallicFactor\":0.0,\"roughnessFactor\":0.7}},\"doubleSided\":true}}",
             name,
@@ -333,11 +385,13 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
             srgb_to_linear(rgb[2])
         ));
         meshes.push(format!(
-            "{{\"name\":\"{}\",\"primitives\":[{{\"attributes\":{{\"POSITION\":{},\"NORMAL\":{},\"_LEVEL\":{}}},\"material\":{i},\"mode\":4}}]}}",
+            "{{\"name\":\"{}\",\"primitives\":[{{\"attributes\":{{\"POSITION\":{},\"NORMAL\":{},\"_LEVEL\":{},\"_ANGLE\":{},\"_FACE\":{}}},\"material\":{i},\"mode\":4}}]}}",
             name,
-            3 * i,
-            3 * i + 1,
-            3 * i + 2
+            5 * i,
+            5 * i + 1,
+            5 * i + 2,
+            5 * i + 3,
+            5 * i + 4
         ));
         nodes.push(format!("{{\"name\":\"{name}\",\"mesh\":{i},\"extras\":{extras}}}"));
     }
@@ -733,7 +787,7 @@ const VIEWER: &str = r##"<!doctype html>
     <header>
       <h1>__TITLE__</h1>
       <div class="meta" id="meta"></div>
-      <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="surface" aria-pressed="false">Surface</button><button data-by="cad" aria-pressed="false" hidden>CAD</button><button data-by="original" aria-pressed="false" hidden>Original CAD</button>__X_BUTTONS__</div>
+      <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="angle" aria-pressed="false" title="Each facet's normal against its group's surface normal">Face angle</button><button data-by="face" aria-pressed="false" title="Each facet's interior (its centre and edge midpoints) against its group's surface, in mm">Face distance</button><button data-by="surface" aria-pressed="false">Surface</button><button data-by="cad" aria-pressed="false" hidden>CAD</button><button data-by="original" aria-pressed="false" hidden>Original CAD</button>__X_BUTTONS__</div>
       <label class="guide"><input type="checkbox" id="showMesh"> Show mesh, every facet's edges</label>
       <details class="guidebox construction" id="construction" hidden><summary>Construction geometry <span class="num" id="cgCount"></span></summary>
       <div class="guidebox" id="guide" hidden>
@@ -791,6 +845,20 @@ const heat = (level, out) => {
   return out.copy(HEAT_RGB[i]).lerp(HEAT_RGB[i + 1], x - i);
 };
 const verdictOf = new Map(report.groups.map((g) => [g.id, g.deviation.verdict]));
+// the facet views, each facet coloured by one value on the heat ramp, one stop per decade from 10^from: the angle
+// (degrees) between its normal and its group's surface normal at its centre, and the distance (mm) of its interior
+// (its centre and edge midpoints, the farthest) from its group's surface. Each keeps its worst facet and mean.
+const FACET_VIEWS = {
+  angle: { attr: '_angle', from: -3, unit: '°', what: "Angle between each facet's normal and its group's surface normal at the facet's centre, in degrees" },
+  face: { attr: '_face', from: -6, fit: true, unit: ' mm', what: "Distance from its group's surface at every point of each facet, split in four through its edges' midpoints (the corners' and midpoints' distances, shaded between), in mm; a facet's worst: the farthest of its six points" },
+};
+for (const v of Object.values(FACET_VIEWS)) Object.assign(v, { worst: -1, sum: 0, n: 0, at: null, group: null, mark: null });
+const facetHeat = (v, a, out) => {
+  if (a < 0) return out.copy(NO_SURFACE);
+  const x = Math.min(HEAT_RGB.length - 1, Math.max(0, Math.log10(Math.max(a, 1e-30)) - v.from));
+  const i = Math.min(HEAT_RGB.length - 2, Math.floor(x));
+  return out.copy(HEAT_RGB[i]).lerp(HEAT_RGB[i + 1], x - i);
+};
 const PLURAL = { plane: 'planes', cylinder: 'cylinders', cone: 'cones', sphere: 'spheres', torus: 'tori' };
 
 const byGroup = new Map();
@@ -814,6 +882,56 @@ root.traverse((o) => {
     o.userData.heat = new THREE.BufferAttribute(col, 3);
     o.geometry.setAttribute('color', o.userData.heat);
   }
+  // each facet view's colours, its worst facet and its mean. A one-value view: a facet's three corners carry its value.
+  // A two-value view (the face distance): each corner carries its own and the next edge's midpoint's, and the view
+  // draws each facet split in four through its edges' midpoints, each point in its own colour
+  o.userData.baseGeom = o.geometry;
+  for (const [by, v] of Object.entries(FACET_VIEWS)) {
+    const an = o.geometry.getAttribute(v.attr);
+    if (!an) continue;
+    const pos = o.geometry.getAttribute('position'), nrm = o.geometry.getAttribute('normal');
+    const c = new THREE.Color();
+    const facets = an.count / 3;
+    const split = an.itemSize === 2;
+    // the points drawn, three per (sub-)triangle: positions, normals and values
+    const P = new Float32Array(facets * (split ? 36 : 9)), N = new Float32Array(P.length), V = new Float32Array(P.length / 3);
+    let w = 0;
+    const put = (p, n, val) => { P.set(p, w * 3); N.set(n, w * 3); V[w++] = val; };
+    for (let f = 0; f < facets; f++) {
+      const q = [0, 1, 2].map((k) => [pos.getX(3 * f + k), pos.getY(3 * f + k), pos.getZ(3 * f + k)]);
+      const n = [nrm.getX(3 * f), nrm.getY(3 * f), nrm.getZ(3 * f)];
+      let far = -1;
+      if (split) {
+        const d = [0, 1, 2].map((k) => an.getX(3 * f + k)), dm = [0, 1, 2].map((k) => an.getY(3 * f + k));
+        const m = [0, 1, 2].map((k) => q[k].map((x, a) => (x + q[(k + 1) % 3][a]) / 2));
+        // the corner triangles, then the middle one
+        for (const [a, b, cc] of [[[q[0], d[0]], [m[0], dm[0]], [m[2], dm[2]]], [[m[0], dm[0]], [q[1], d[1]], [m[1], dm[1]]], [[m[2], dm[2]], [m[1], dm[1]], [q[2], d[2]]], [[m[0], dm[0]], [m[1], dm[1]], [m[2], dm[2]]]]) {
+          put(a[0], n, a[1]); put(b[0], n, b[1]); put(cc[0], n, cc[1]);
+        }
+        far = Math.max(...d, ...dm);
+      } else {
+        far = an.getX(3 * f);
+        for (let k = 0; k < 3; k++) put(q[k], n, far);
+      }
+      if (far >= 0) {
+        v.sum += far; v.n++;
+        if (far > v.worst) {
+          v.worst = far; v.group = o.userData.group;
+          v.at = new THREE.Vector3((q[0][0] + q[1][0] + q[2][0]) / 3, (q[0][1] + q[1][1] + q[2][1]) / 3, (q[0][2] + q[1][2] + q[2][2]) / 3);
+        }
+      }
+    }
+    o.userData['heat_' + by] = new THREE.BufferAttribute(new Float32Array(P.length), 3);
+    o.userData['values_' + by] = V;
+    if (split) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(P, 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+      g.setAttribute('color', o.userData['heat_' + by]);
+      g.computeBoundingSphere();
+      o.userData['geom_' + by] = g;
+    }
+  }
   // each facet's colour against the CAD (the GLB's facets are in the reference's order, three corners each)
   const st = reference?.status[o.userData.group ?? 'unpainted'];
   if (st) {
@@ -829,6 +947,18 @@ root.traverse((o) => {
   const edges = new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry, 25), new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.6 }));
   o.add(edges);
 });
+// each facet view's colours, once every group's values are read: a view that follows the part puts its ramp's top at
+// the decade above its worst, its stops a decade apart down from there
+for (const [by, v] of Object.entries(FACET_VIEWS)) {
+  if (v.fit && v.worst > 0) v.from = Math.ceil(Math.log10(v.worst)) - (HEAT.stops.length - 1);
+  const c = new THREE.Color();
+  root.traverse((o) => {
+    const V = o.isMesh && o.userData['values_' + by], col = V && o.userData['heat_' + by];
+    if (!col) return;
+    for (let i = 0; i < V.length; i++) { facetHeat(v, V[i], c); col.setXYZ(i, c.r, c.g, c.b); }
+    col.needsUpdate = true;
+  });
+}
 scene.add(root);
 // the mesh itself: every facet's edges, drawn on demand (a large part has many)
 let meshLines = null;
@@ -866,6 +996,18 @@ const worstMark = new THREE.Mesh(new THREE.SphereGeometry(size * 0.004, 16, 12),
 worstMark.renderOrder = 10;
 worstMark.visible = false;
 if (worst.at) { worstMark.position.copy(worst.at); scene.add(worstMark); }
+// each facet view's worst facet, marked the same way
+for (const v of Object.values(FACET_VIEWS)) {
+  v.mark = worstMark.clone();
+  v.mark.visible = false;
+  if (v.at) { v.mark.position.copy(v.at); scene.add(v.mark); }
+}
+const zoomFacetWorst = (v) => {
+  if (!v.at) return;
+  const p = v.at.toArray();
+  v.mark.visible = true;
+  zoomTo([p, p]);
+};
 const zoomWorst = () => {
   if (!worst.at) return;
   const p = worst.at.toArray();
@@ -948,7 +1090,7 @@ function colorOf(o) {
   const g = o.userData.group;
   return colorBy === 'type' && t !== 'unpainted' ? typeColor(t)
     : colorBy === 'fit' ? new THREE.Color(VERDICTS[g === null || g === undefined ? 'none' : verdictOf.get(g)][0])
-    : colorBy === 'deviation' || colorBy === 'cad'__X_VC__ ? new THREE.Color(0xffffff)
+    : colorBy === 'deviation' || colorBy in FACET_VIEWS || colorBy === 'cad'__X_VC__ ? new THREE.Color(0xffffff)
     : o.userData.groupColor;
 }
 // the surface view: the selected group's whole surface, half transparent
@@ -1038,8 +1180,11 @@ function paint() {
   root.traverse((o) => {
     if (!o.isMesh) return;
     const base = colorOf(o);
-    const vc = colorBy === 'deviation' || colorBy === 'cad'__X_VC__;
-    const attr = colorBy === 'cad' ? o.userData.cad : __X_ATTR__o.userData.heat;
+    // a view drawn on the facets split (the face distance) swaps their geometry in
+    const geom = o.userData['geom_' + colorBy] ?? o.userData.baseGeom;
+    if (geom && o.geometry !== geom) o.geometry = geom;
+    const vc = colorBy === 'deviation' || colorBy in FACET_VIEWS || colorBy === 'cad'__X_VC__;
+    const attr = colorBy === 'cad' ? o.userData.cad : colorBy in FACET_VIEWS ? o.userData['heat_' + colorBy] : __X_ATTR__o.userData.heat;
     if (vc && attr && o.geometry.getAttribute('color') !== attr) o.geometry.setAttribute('color', attr);
     if (o.material.vertexColors !== vc) { o.material.vertexColors = vc; o.material.needsUpdate = true; }
     o.material.color.copy(base);
@@ -1055,7 +1200,7 @@ function paint() {
   for (const li of list.children) {
     if (li.dataset.group === undefined) continue;
     const o = byGroup.get(Number(li.dataset.group));
-    const c = o && colorBy !== 'deviation' && colorBy !== 'cad' && colorBy !== 'original' ? colorOf(o) : o?.userData.groupColor;
+    const c = o && colorBy !== 'deviation' && !(colorBy in FACET_VIEWS) && colorBy !== 'cad' && colorBy !== 'original' ? colorOf(o) : o?.userData.groupColor;
     li.querySelector('.sw').style.background = '#' + (c ? c.getHexString(THREE.SRGBColorSpace) : '888');
   }
 }
@@ -1112,6 +1257,12 @@ function zoomTo(b) {
 }
 addEventListener('keydown', (e) => {
   if (colorBy === 'original' && e.key === 'Escape' && stepHi !== null) { stepPick(null, true); e.preventDefault(); return; }
+  if (colorBy in FACET_VIEWS && !e.target.closest?.('input, textarea')) {
+    const v = FACET_VIEWS[colorBy];
+    if (e.key === 'w' || e.key === 'W') zoomFacetWorst(v);
+    else if (e.key === 'Escape') { v.mark.visible = false; zoomTo(null); }
+    return;
+  }
   if (colorBy === 'deviation' && !e.target.closest?.('input, textarea')) {
     if (e.key === 'w' || e.key === 'W') zoomWorst();
     else if (e.key === 'Escape') { worstMark.visible = false; zoomTo(null); }
@@ -1407,6 +1558,7 @@ function drawLegend() {
   const d = report.deviation;
   legend.hidden = colorBy === 'group';
   if (colorBy !== 'deviation') worstMark.visible = false;
+  for (const [by, v] of Object.entries(FACET_VIEWS)) if (colorBy !== by && v.mark) v.mark.visible = false;
 __X_LEGEND__  if (colorBy === 'type') {
     const row = (k) => `<span class="sw" style="background:#${typeColor(k).getHexString(THREE.SRGBColorSpace)}"></span><span>${k}</span><span class="num">${report.types[k]}</span>`;
     legend.innerHTML = `Each group in its type's colour; number of groups` +
@@ -1415,6 +1567,19 @@ __X_LEGEND__  if (colorBy === 'type') {
     legend.innerHTML = 'Select a group, on the part or in the list: its whole fitted surface is drawn at 50%, a plane ' +
       'as a square the size of the part, a cylinder or cone across the part along its axis (a cone from its apex), a ' +
       'sphere or torus whole. A group with no surface has none drawn.';
+  } else if (colorBy in FACET_VIEWS) {
+    const v = FACET_VIEWS[colorBy];
+    const stops = HEAT.stops.map((h, i) => `${h} ${(100 * i / (HEAT.stops.length - 1)).toFixed(0)}%`).join(', ');
+    const ticks = HEAT.stops.map((_, i) => `<span>1e${v.from + i}</span>`).join('');
+    const val = (x) => (x !== 0 && Math.abs(x) < 1e-3 ? x.toExponential(2) : x.toPrecision(3)) + v.unit;
+    const worstGroup = v.group === null || v.group === undefined ? '' : ` (group ${v.group})`;
+    legend.innerHTML = v.what +
+      `<div class="ramp" style="background:linear-gradient(90deg, ${stops})"></div><div class="ticks">${ticks}</div>` +
+      `<div style="margin-top:6px">Worst <span class="v">${v.worst < 0 ? '–' : val(v.worst)}</span>${worstGroup} · mean <span class="v">${v.n ? val(v.sum / v.n) : '–'}</span> over the facets on a surface · grey: no surface</div>` +
+      `<div class="nav"><button id="facetWorst" title="Zoom to the worst facet, marked in magenta (W)"${v.at ? '' : ' disabled'}>Zoom to worst</button>` +
+      `<button id="facetAll" title="The whole part (Esc)">Whole part</button></div>`;
+    document.getElementById('facetWorst').addEventListener('click', () => zoomFacetWorst(v));
+    document.getElementById('facetAll').addEventListener('click', () => { v.mark.visible = false; zoomTo(null); });
   } else if (colorBy === 'deviation') {
     const stops = HEAT.stops.map((h, i) => `${h} ${(100 * i / (HEAT.stops.length - 1)).toFixed(0)}%`).join(', ');
     const ticks = HEAT.stops.map((_, i) => `<span>1e${HEAT.from + i}</span>`).join('');
@@ -1625,7 +1790,7 @@ function resize() {
   camera.aspect = w / Math.max(1, h);
   camera.updateProjectionMatrix();
 }
-__X_SCRIPT__// open in a mode by URL: viewer.html#deviation, #fit, #type, #surface, #cad, #original (#original/face=N: face N picked)
+__X_SCRIPT__// open in a mode by URL: viewer.html#deviation, #angle, #face, #fit, #type, #surface, #cad, #original (#original/face=N: face N picked)
 document.querySelector(`.seg button[data-by="${location.hash.slice(1).split('/')[0]}"]`)?.click();
 new ResizeObserver(resize).observe(view);
 resize();
