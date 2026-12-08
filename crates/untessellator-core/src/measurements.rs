@@ -294,7 +294,8 @@ pub fn chord_sag(s: &Surface, a: V3, b: V3) -> f64 {
 
 /// Facet `t` lies along `s` by its face distance (face_distances): each of its edges' midpoints within what `face`
 /// allows it past `tol` (FaceTol: the chord's own sag, or a set distance), as a facet's midpoints lie no farther off a
-/// plane than its corners. A chord of a curved surface sags off it at its midpoints, and a facet across a curved
+/// plane than its corners; by its chords, it also faces as the surface does at its centre, to within half the angle
+/// its edges span (CHORD_LEAN_SLACK more). A chord of a curved surface sags off it at its midpoints, and a facet across a curved
 /// surface (a cap on a rim) sits far off it there. Its corners are not judged here (holds_face). A degenerate
 /// facet: true.
 pub(crate) fn lies_along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: FaceTol) -> bool {
@@ -302,15 +303,38 @@ pub(crate) fn lies_along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: Fac
         return true;
     }
     let p = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
-    (0..3).all(|k| {
+    let mut span = 0.0f64;
+    let along = (0..3).all(|k| {
         let (a, b) = (p[k], p[(k + 1) % 3]);
         let allowed = match face {
             FaceTol::Within(f) => f.max(tol),
-            FaceTol::Chord => tol + CHORD_SAG_MARGIN * chord_sag(s, a, b),
+            FaceTol::Chord => {
+                let sag = chord_sag(s, a, b);
+                // half the angle the chord spans of its curve: its half length over the curve's radius, the radius
+                // from the sag (r = (h^2 + g^2) / 2g)
+                let half = 0.5 * norm(sub(b, a));
+                if sag > 0.0 && half > 0.0 {
+                    let r = (half * half + sag * sag) / (2.0 * sag);
+                    span = span.max((half / r).min(1.0).asin());
+                }
+                tol + CHORD_SAG_MARGIN * sag
+            }
         };
         s.distance(scale(add(a, b), 0.5)).abs() <= allowed
-    })
+    });
+    // a chord faces as its surface does to within half the angle its edges span: a facet whose edges are each a chord of
+    // one curve but that lies across it (a cap with its corners on a rim) faces far off it
+    along
+        && (face != FaceTol::Chord || {
+            let c = s.normal(mesh.centroids[t]);
+            let lean = dot(mesh.normals[t], c).abs().min(1.0).acos();
+            lean <= span + CHORD_LEAN_SLACK.to_radians()
+        })
 }
+
+/// How much further than half the angle its edges span a chord's facet may face off its surface (degrees,
+/// FaceTol::Chord): a facet's own normal is its corners' rounding, and a curve's curvature changes along a chord.
+pub const CHORD_LEAN_SLACK: f64 = 15.0;
 
 /// `s` holds facet `t` by its face distance: its corners within `tol`, its edges' midpoints within what its lean allows
 /// (lies_along).
@@ -678,6 +702,16 @@ mod tests {
         assert!(!holds_face(0, &mesh, &CYLINDER, 1e-9, FaceTol::Within(0.5)));
         // and by its chords: the edge across the circle spans half a turn, no chord of it
         assert!(!holds_face(0, &mesh, &CYLINDER, 1e-9, FaceTol::Chord));
+    }
+
+    #[test]
+    fn a_cap_with_its_edges_chords_of_the_rim_faces_across_the_surface_and_is_refused() {
+        // a cap of a quarter turn: each edge a chord of the rim (within a quarter turn), its sags allowed, but the facet
+        // faces along the axis, across the surface
+        let p = |deg: f64| [deg.to_radians().cos(), deg.to_radians().sin(), 0.0];
+        let cap = mesh_of(&[[p(0.0), p(45.0), p(90.0)]]);
+        assert!(corner_dist(0, &cap, &CYLINDER) < 1e-12);
+        assert!(!lies_along(0, &cap, &CYLINDER, 1e-3, FaceTol::Chord));
     }
 
     /// Two triangles making a unit square in the plane z = 0, sharing the diagonal from (1, 0) to (0, 1).
