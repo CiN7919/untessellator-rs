@@ -18,7 +18,7 @@ const CANCELLED: u8 = 130;
 const OVER_QUOTA: u8 = 3;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--scaffold] [--passes <n>] [--face-tol <mm>] [--no-html] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--scaffold] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-html] [-q]
 
 Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
 the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol,
@@ -50,6 +50,9 @@ Options:
                     region explored from the facets alone)
   --passes <n>      at most n regions passes: the first fill, then passes reclaiming neighbours while one makes
                     the outlines shorter or the deviation lower (default 8; 1: the fill alone)
+  --tol-rounds <n>  at most n rounds of the tolerance game, before the painting: trial regions seeded at the
+                    tolerances and at 1.5x both, both kept 1.5x wider while that lets most of them hold 10% more
+                    area (default 20; 0: no game, the tolerances as given; none with --tol)
   --face-tol <mm>   the face tolerance: how far a facet's edges' midpoints may lie from the surface holding it
                     (default: each edge by its own sag as a chord of the surface, 1.5x, past the region's tolerance;
                     never under a region's own tolerance); a chord of a curved surface sags
@@ -126,6 +129,16 @@ fn main() -> ExitCode {
                     Some(n) if n > 0 => settings.passes = n,
                     _ => {
                         eprint!("--passes needs a positive whole number\n\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--tol-rounds" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) => settings.tol_rounds = n,
+                    None => {
+                        eprint!("--tol-rounds needs a whole number (0: no tolerance game)\n\n{USAGE}");
                         return ExitCode::from(2);
                     }
                 }
@@ -261,18 +274,43 @@ fn run(
     if let Some(t) = tol {
         mesh.set_tolerance(t)?;
     }
-    // the first pass, before any other: the mesh's bends, and from them the least a facet's midpoints may stray
-    // where the caller gave no face tolerance
+    // the first pass, before any other: the mesh's bends, and from them both tolerances, each where the caller gave
+    // none: the point tolerance and the least a facet's midpoints may stray
     let mut settings = *settings;
-    if settings.face_tol.is_none() {
-        let (bends, floor) = untessellator::bends::auto_tolerances(&mesh, &watch)?;
+    if tol.is_none() || settings.face_tol.is_none() {
+        let (bends, both) = untessellator::bends::auto_tolerances(&mesh, &watch)?;
         if !quiet {
             say_bends(&bends);
-            if floor.is_none() {
-                eprintln!("bends: too few chords of curves to read a face tolerance from");
+            if both.is_none() {
+                eprintln!("bends: too few chords of curves to read the tolerances from");
             }
         }
-        settings.face_floor = floor;
+        if let Some((point, floor)) = both {
+            if tol.is_none() {
+                mesh.set_tolerance(point)?;
+            }
+            if settings.face_tol.is_none() {
+                settings.face_floor = Some(floor.max(mesh.exact()));
+            }
+        }
+    }
+    let tolerances = |what: &str, mesh: &Mesh, settings: &untessellator::painting::Settings| {
+        let face = match (settings.face_tol, settings.face_floor) {
+            (Some(f), _) => format!("{f:.3e}"),
+            (None, Some(f)) => format!("each chord's own sag, at least {f:.3e}"),
+            (None, None) => "each chord's own sag".to_string(),
+        };
+        eprintln!("tolerances {what}: point {:.3e} ({:.1e} x the diagonal), face {face}", mesh.exact(), mesh.on_rel);
+    };
+    if !quiet {
+        tolerances("after the chords", &mesh, &settings);
+    }
+    // then the tolerance game (painting::calibrate): both tolerances widened while that lets trial regions hold more
+    if tol.is_none() {
+        untessellator::painting::calibrate(&mut mesh, true, &mut settings, &watch)?;
+        if !quiet {
+            tolerances("after the tolerance game", &mesh, &settings);
+        }
     }
     let settings = &settings;
     if !quiet {

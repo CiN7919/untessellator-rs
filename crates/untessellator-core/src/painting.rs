@@ -87,6 +87,8 @@ pub struct Settings {
     /// With no face_tol: the least a facet's edges' midpoints may stray, each chord otherwise by its own sag
     /// (FaceTol::ChordAtLeast; bends::auto_tolerances reads it from the mesh). None: by each chord's sag alone.
     pub face_floor: Option<f64>,
+    /// The most rounds the tolerance game plays ([`TRIAL_ROUNDS`], [`calibrate`]; 0: none, the tolerances as given).
+    pub tol_rounds: usize,
 }
 
 impl Settings {
@@ -107,7 +109,7 @@ pub const PASSES: usize = 8;
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { scaffold: false, passes: PASSES, face_tol: None, face_floor: None }
+        Settings { scaffold: false, passes: PASSES, face_tol: None, face_floor: None, tol_rounds: TRIAL_ROUNDS }
     }
 }
 
@@ -335,6 +337,147 @@ fn painted_on(
     watch.check()?;
     watch.progress(Stage::Painting, order.len(), order.len());
     Ok((regions, work as f64 / mesh.count.max(1) as f64))
+}
+
+/// The regions the tolerance game reads at its first round (calibrate); each round after keeps them and adds as many
+/// again: seeded from facets spread over the mesh, each outside those before.
+const TRIAL_SEEDS: usize = 10;
+/// How much the tolerance game widens both tolerances at a round (calibrate).
+const TRIAL_STEP: f64 = 1.5;
+/// How much more area a trial region must hold at the wider tolerances for them to help it (calibrate).
+const TRIAL_GAIN: f64 = 1.1;
+/// The most rounds the tolerance game plays by default (Settings::tol_rounds, calibrate).
+pub const TRIAL_ROUNDS: usize = 20;
+/// The facets nearest its seed a trial region's surface is explored on (calibrate): enough to tell its kind, few
+/// enough that its fits stay cheap; it grows from there by distance alone (grow_held).
+const TRIAL_REACH: usize = 96;
+
+/// THE TOLERANCE GAME, before the painting: TRIAL_SEEDS regions (kept, and as many again added, each round after the first) seeded (explored from facets spread evenly over the
+/// mesh, each outside those before, and grown over every facet beside them their surface holds) at the tolerances, and again from the
+/// same facets at TRIAL_STEP x both; where more than half of them hold TRIAL_GAIN x their area or more, the wider
+/// tolerances help: they are kept and the game plays again, at most Settings::tol_rounds times (and up to MAX_TOL x the
+/// diagonal). The point tolerance (the mesh's) widens when `point`, the face tolerance's floor (Settings::face_floor)
+/// when it has one; a face tolerance the caller set stays. Returns how many times they widened.
+///
+/// # Errors
+/// Error::Cancelled once `watch` says so.
+pub fn calibrate(mesh: &mut Mesh, point: bool, settings: &mut Settings, watch: &Watch) -> Result<usize, Error> {
+    if !point && settings.face_floor.is_none() {
+        return Ok(0);
+    }
+    // the facets a trial may explore: usize::MAX those free (explore's owners), set afresh for each trial
+    let near = std::cell::RefCell::new(vec![0usize; mesh.count]);
+    watch.hold(Holder::Regions, mesh.count * size_of::<usize>())?;
+    let bar = Barriers::none();
+    // a trial region from facet `t`: its surface explored on the TRIAL_REACH facets nearest it (by rings through the
+    // edges), then grown over every facet joined to it that surface holds, at the mesh's tolerance and `face`
+    let trial = |mesh: &Mesh, t: usize, face: FaceTol| -> Vec<usize> {
+        let mut free = near.borrow_mut();
+        let mut ring = vec![t];
+        let mut k = 0;
+        if let Some(x) = free.get_mut(t) {
+            *x = usize::MAX;
+        }
+        while k < ring.len() && ring.len() < TRIAL_REACH {
+            if watch.ticks(1) {
+                break;
+            }
+            let f = ring[k];
+            k += 1;
+            for e in &mesh.adjacency[f] {
+                if free.get(e.neighbor) == Some(&0) && ring.len() < TRIAL_REACH {
+                    free[e.neighbor] = usize::MAX;
+                    ring.push(e.neighbor);
+                }
+            }
+        }
+        let (surface, seed) = explore(t, mesh, &free, &[], &bar, face, watch);
+        for &f in &ring {
+            free[f] = 0;
+        }
+        drop(free);
+        grow_held(&seed, mesh, &surface, mesh.exact(), face, &bar, watch)
+    };
+    let area = |mesh: &Mesh, tris: &[usize]| -> f64 { watch.watched(tris).map(|&t| mesh.areas.get(t).copied().unwrap_or(0.0)).sum() };
+    // the seeds' starting places: spread evenly over the facets (each the first facet from there on outside the trial
+    // regions before), so they fall where most of the facets are, not on the few largest
+    let n = mesh.count;
+    let mut widened = 0;
+    // the trial regions, kept from round to round: each its seed facet and its area at the tolerances now; the facets
+    // any of them held, at any round
+    let mut seeds: Vec<(usize, f64)> = Vec::new();
+    let mut taken = vec![false; n];
+    for round in 1..=settings.tol_rounds {
+        // as many new trial regions as there are (TRIAL_SEEDS at first), at the tolerances now, each seeded outside
+        // those before, from starting places spread evenly over the facets
+        let count = seeds.len().max(TRIAL_SEEDS).min(n);
+        let face = settings.face_tol();
+        for k in 0..count {
+            let start = k * n / count;
+            let Some(t) = watch.indices(n).map(|k| (start + k) % n).find(|&t| !taken[t] && !mesh.degenerate[t]) else { break };
+            let tris = trial(mesh, t, face);
+            for &u in watch.watched(&tris) {
+                taken[u] = true;
+            }
+            taken[t] = true;
+            seeds.push((t, area(mesh, &tris)));
+        }
+        watch.check()?;
+        if seeds.is_empty() {
+            break;
+        }
+        // the same seeds at TRIAL_STEP x both tolerances
+        let (was_rel, was_floor) = (mesh.on_rel, settings.face_floor);
+        let rel = if point { (TRIAL_STEP * was_rel).min(super::measurements::MAX_TOL) } else { was_rel };
+        mesh.on_rel = rel;
+        settings.face_floor = was_floor.map(|f| TRIAL_STEP * f);
+        let wide = settings.face_tol();
+        let mut helped = 0;
+        // each region's area at the wider tolerances, its area at the tolerances now once they are kept
+        let mut wider: Vec<(usize, f64)> = Vec::with_capacity(seeds.len());
+        for &(t, before) in watch.watched(&seeds) {
+            let tris = trial(mesh, t, wide);
+            for &u in watch.watched(&tris) {
+                taken[u] = true;
+            }
+            let after = area(mesh, &tris);
+            if after >= TRIAL_GAIN * before {
+                helped += 1;
+            }
+            wider.push((t, after));
+        }
+        watch.check()?;
+        let n = seeds.len();
+        let stop = 2 * helped <= n || (rel <= was_rel && settings.face_floor == was_floor);
+        if stop {
+            mesh.on_rel = was_rel;
+            settings.face_floor = was_floor;
+        }
+        let (tol, face) = (mesh.exact(), settings.face_tol());
+        let verdict = if stop { "kept" } else { "widened" };
+        watch.note(|| {
+            format!(
+                "tolerance game round {round}: {helped} of {n} trial regions hold {TRIAL_GAIN}x their area or more at {TRIAL_STEP}x; {verdict}: point {tol:.3e}, face {}",
+                face_text(face)
+            )
+        });
+        if stop {
+            break;
+        }
+        widened += 1;
+        seeds = wider;
+    }
+    watch.hold(Holder::Regions, 0)?;
+    Ok(widened)
+}
+
+/// A face tolerance in words (the tolerance game's notes).
+fn face_text(face: FaceTol) -> String {
+    match face {
+        FaceTol::Within(f) => format!("{f:.3e}"),
+        FaceTol::ChordAtLeast(f) => format!("each chord's own sag, at least {f:.3e}"),
+        FaceTol::Chord => "each chord's own sag".to_string(),
+    }
 }
 
 /// The most facets first; ties by the first facet.

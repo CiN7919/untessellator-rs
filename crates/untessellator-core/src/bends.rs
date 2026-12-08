@@ -59,15 +59,19 @@ impl Bends {
     }
 }
 
-/// The first pass, before any other: the mesh's bends, and from them (Bends::tolerances) the least a facet's edges'
-/// midpoints may stray from their surface (painting::Settings::face_floor; at least the mesh's tolerance), each
-/// chord otherwise by its own sag. None when the bends show too few chords. The mesh's own tolerance is left to the
-/// caller: a chord's sag shows how coarsely a curve was faceted, not how precisely its vertices were placed.
-pub fn auto_tolerances(mesh: &Mesh, watch: &Watch) -> Result<(Bends, Option<f64>), Error> {
+/// The first pass, before any other: the mesh's bends, and from them (Bends::tolerances) both tolerances (mm): the
+/// point tolerance (Mesh::set_tolerance; at least the mesh's, at most MAX_TOL x the diagonal) and the least a facet's
+/// edges' midpoints may stray from their surface (painting::Settings::face_floor; at least that point tolerance),
+/// each chord otherwise by its own sag. None for both when the bends show too few chords.
+pub fn auto_tolerances(mesh: &Mesh, watch: &Watch) -> Result<(Bends, Option<(f64, f64)>), Error> {
     let bends = bends(mesh, watch);
     watch.check()?;
-    let floor = bends.tolerances().map(|(_, f)| f.max(mesh.exact()));
-    Ok((bends, floor))
+    let most = super::measurements::MAX_TOL * mesh.diagonal;
+    let both = bends.tolerances().map(|(p, f)| {
+        let point = p.clamp(mesh.exact(), most.max(mesh.exact()));
+        (point, f.max(point))
+    });
+    Ok((bends, both))
 }
 
 /// The bucket of [`BENDS`] an angle falls in, none outside them.

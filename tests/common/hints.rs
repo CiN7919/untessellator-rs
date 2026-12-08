@@ -81,8 +81,8 @@ pub fn ci_file(name: &str) -> PathBuf {
 /// CLI's without --face-tol.
 pub fn auto_settings(mesh: &Mesh) -> untessellator::painting::Settings {
     let watch = untessellator::watch::Watch::none();
-    let (_, face_floor) = untessellator::bends::auto_tolerances(mesh, &watch).expect("never cancelled");
-    untessellator::painting::Settings { face_floor, ..Default::default() }
+    let (_, both) = untessellator::bends::auto_tolerances(mesh, &watch).expect("never cancelled");
+    untessellator::painting::Settings { face_floor: both.map(|(_, f)| f), ..Default::default() }
 }
 
 /// The mesh painted by the regions at its tolerance, the face tolerance's floor its bends' (auto_settings,
@@ -111,11 +111,6 @@ pub fn paint_full(
     recorded: Option<f64>,
 ) -> Result<(untessellator::paint::Painted, Option<untessellator::scaffold::Scaffold>, usize), String> {
     use untessellator::watch::{Watch, default_quota};
-    if std::env::var_os("UPDATE_BASELINE").is_none()
-        && let Some(r) = recorded
-    {
-        mesh.on_rel = r;
-    }
     // the construction geometry only for pages (GALLERY_PAGES): recording it is not part of the painting's time
     use untessellator::scaffold::Trace;
     let trace = if std::env::var_os("GALLERY_PAGES").is_some() { Trace::on() } else { Trace::off() };
@@ -142,14 +137,28 @@ pub fn paint_full(
         ),
         _ => e.to_string(),
     };
-    let (_, face_floor) = untessellator::bends::auto_tolerances(mesh, &watch).map_err(&why)?;
-    let regions = untessellator::painting::surfaces_set(
-        mesh,
-        &watch,
-        &untessellator::painting::Settings { scaffold: scaffolded(), face_floor, ..Default::default() },
-        &trace,
-    )
-    .map_err(&why)?;
+    let (_, both) = untessellator::bends::auto_tolerances(mesh, &watch).map_err(&why)?;
+    let face_floor = both.map(|(_, f)| f.max(mesh.exact()));
+    let mut settings = untessellator::painting::Settings { scaffold: scaffolded(), face_floor, ..Default::default() };
+    // a tolerance no hint set: the bends' and then the tolerance game's (painting::calibrate), or the one recorded
+    // with its baseline row, the face tolerance's floor widened as much
+    let untold = mesh.on_rel <= untessellator::measurements::PREFLIGHT_DEV;
+    match recorded.filter(|_| std::env::var_os("UPDATE_BASELINE").is_none()) {
+        Some(r) => {
+            if untold && mesh.on_rel > 0.0 {
+                settings.face_floor = face_floor.map(|f| f * r / mesh.on_rel);
+            }
+            mesh.on_rel = r;
+        }
+        None if untold => {
+            if let Some((point, _)) = both {
+                mesh.set_tolerance(point)?;
+            }
+            untessellator::painting::calibrate(mesh, true, &mut settings, &watch).map_err(&why)?;
+        }
+        None => {}
+    }
+    let regions = untessellator::painting::surfaces_set(mesh, &watch, &settings, &trace).map_err(&why)?;
     let painted = untessellator::painting::painted_traced(mesh, &regions, &watch, &trace).map_err(&why)?;
     let mut helpers = untessellator::scaffold_viewer::regions_scaffold(mesh, &painted, &regions, &[]);
     helpers.construction = trace.into_built();
