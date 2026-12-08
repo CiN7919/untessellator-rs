@@ -8,8 +8,8 @@
 use super::fit::{Fit, fit_region_as};
 use super::geom::*;
 use super::measurements::{
-    corner_dist, face_angle, faces_along, grown_outline, holds_all, holds_facet, outline_ratio, owners_perimeter, shared_edge, shrunk_outline,
-    worst_distance,
+    FaceTol, corner_dist, face_distance, grown_outline, holds_all_faces, holds_face, lies_along, outline_ratio, owners_perimeter, shared_edge,
+    shrunk_outline, worst_distance,
 };
 use super::mesh::{Mesh, exact_key};
 use super::paint::{Group, Painted};
@@ -75,21 +75,18 @@ pub struct Settings {
     /// The most regions passes ([`PASSES`]): the first fill, then reclaiming passes while one makes the outlines
     /// shorter or the deviation lower (1: the fill alone).
     pub passes: usize,
-    /// The most a facet may lean from the surface that holds it (degrees, measurements::face_angle: its normal against
-    /// the surface's at its centre), in the regions and every pass after them; none: [`MAX_FACE_ANGLE`]. A chord of a
-    /// curved surface may lean further, as far as the surface's normals at its corners spread (measurements::faces_along).
-    pub max_face_angle: Option<f64>,
+    /// The face tolerance (mm): how far a facet's edges' midpoints may lie from the surface that holds it, in the
+    /// regions and every pass after them, its corners within the region's own tolerance (measurements::lies_along);
+    /// a chord of a curved surface sags off it at its midpoints, by how coarsely the surface was faceted, not by how
+    /// precisely its vertices were placed. None: by each chord's own sag on the surface (FaceTol::Chord).
+    pub face_tol: Option<f64>,
 }
 
-/// The most a facet may lean from its surface, by default (Settings::max_face_angle), in degrees.
-pub const MAX_FACE_ANGLE: f64 = 15.0;
-
 impl Settings {
-    /// The cosine of the most a facet may lean from its surface: max_face_angle, or MAX_FACE_ANGLE when it is none
-    /// or not an angle (not finite, not above 0); at most 90 degrees.
-    pub fn face_cos(&self) -> f64 {
-        let deg = self.max_face_angle.filter(|a| a.is_finite() && *a > 0.0).unwrap_or(MAX_FACE_ANGLE).min(90.0);
-        deg.to_radians().cos()
+    /// The face tolerance: within face_tol, or by each chord's sag when it is none or not a length (not finite, not
+    /// above 0).
+    pub fn face_tol(&self) -> FaceTol {
+        self.face_tol.filter(|a| a.is_finite() && *a > 0.0).map_or(FaceTol::Chord, FaceTol::Within)
     }
 }
 
@@ -98,7 +95,7 @@ pub const PASSES: usize = 8;
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { scaffold: false, passes: PASSES, max_face_angle: None }
+        Settings { scaffold: false, passes: PASSES, face_tol: None }
     }
 }
 
@@ -212,7 +209,7 @@ fn painted_on(
     settings: &Settings,
     trace: &Trace,
 ) -> Result<(Vec<Region>, f64), Error> {
-    let (passes, cos_tol) = (settings.passes, settings.face_cos());
+    let (passes, face_tol) = (settings.passes, settings.face_tol());
     watch.hold(Holder::Mesh, mesh.bytes())?;
     watch.hold(Holder::Sketch, sketched.bytes(watch) + bar.bytes())?;
     let axes = sketched.axes;
@@ -244,7 +241,7 @@ fn painted_on(
     // any other, on the strip's facets and those beside them it holds
     for f in watch.watched(&sketched.fillets) {
         // and the facets beside it the cylinder holds too (a fan where two fillets meet)
-        let grown = grow_held(&f.tris, mesh, &f.surface, tol, cos_tol, bar, watch);
+        let grown = grow_held(&f.tris, mesh, &f.surface, tol, face_tol, bar, watch);
         work += grown.len();
         let support: Vec<usize> = watch.watched(grown).filter(|&t| !held[t]).collect();
         if support.is_empty() {
@@ -274,14 +271,14 @@ fn painted_on(
         let Some(axis) = axes.get(p.axis) else { continue };
         // at the profile's own tolerance (wider than the mesh's for an arc read through vertices a little off it)
         let ptol = p.tol.max(tol);
-        let support = grow_held(&p.tris, mesh, &p.surface, ptol, cos_tol, bar, watch);
+        let support = grow_held(&p.tris, mesh, &p.surface, ptol, face_tol, bar, watch);
         work += support.len();
-        let refit = about(p.surface.kind(), &support, mesh, axis, watch).filter(|s| holds_all(s, &support, mesh, ptol, cos_tol, watch));
+        let refit = about(p.surface.kind(), &support, mesh, axis, watch).filter(|s| holds_all_faces(s, &support, mesh, ptol, face_tol, watch));
         let what = |s: &Surface, n: usize| format!("{} read from axis {}'s profile, on the {n} facets it holds", s.kind().name(), p.axis);
         trace.record(|| built(Step::Seeding, p.surface, &support, what(&p.surface, support.len()), outcome(refit.is_none(), true)));
         let (surface, support) = match refit {
             Some(s) => {
-                let grown = grow_held(&support, mesh, &s, ptol, cos_tol, bar, watch);
+                let grown = grow_held(&support, mesh, &s, ptol, face_tol, bar, watch);
                 trace.record(|| built(Step::Seeding, s, &grown, format!("{}, fitted again about the axis", what(&s, grown.len())), Outcome::Taken));
                 (s, grown)
             }
@@ -301,7 +298,7 @@ fn painted_on(
     // THE GAME, PLAYED (Game::play): the regions above fill first; then each facet no region has, the largest first,
     // seeds a region by exploring, and the regions fill until none can go on; then each region overfills, its neighbours
     // merged whole where one fit holds both, facets claimed past it
-    let mut game = Game::playing(mesh, axes, bar.clone(), cos_tol);
+    let mut game = Game::playing(mesh, axes, bar.clone(), face_tol);
     for (v, seed) in watch.watched(regions.into_iter().zip(&seeds)) {
         game.fill.add(v, seed, seed.len(), mesh, bar, watch);
     }
@@ -427,7 +424,7 @@ fn barriers(mesh: &Mesh, planes: &[Surface], outline: &[(usize, usize)], tol: f6
 }
 
 /// The facets [`overfill`] adds to `support`, ring by ring (the nearest ring first).
-fn overfill_rings(support: &[usize], mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64, watch: &Watch) -> Vec<usize> {
+fn overfill_rings(support: &[usize], mesh: &Mesh, s: &Surface, tol: f64, face_tol: FaceTol, watch: &Watch) -> Vec<usize> {
     let curved = s.kind().curved();
     let mut seen: HashSet<usize> = watch.watched(support).copied().collect();
     let mut ring: Vec<usize> = support.to_vec();
@@ -437,7 +434,7 @@ fn overfill_rings(support: &[usize], mesh: &Mesh, s: &Surface, tol: f64, cos_tol
         for &t in watch.watched(&ring) {
             for e in &mesh.adjacency[t] {
                 let u = e.neighbor;
-                if !seen.contains(&u) && !mesh.degenerate[u] && holds_facet(u, mesh, s, tol, cos_tol) && !(curved && size_crease(t, u, mesh)) {
+                if !seen.contains(&u) && !mesh.degenerate[u] && holds_face(u, mesh, s, tol, face_tol) && !(curved && size_crease(t, u, mesh)) {
                     seen.insert(u);
                     next.push(u);
                 }
@@ -463,7 +460,7 @@ pub struct Fill {
     reached: u64,
     /// each region's area and perimeter, for the compactness in the score (compact_score)
     outline: Vec<(f64, f64)>,
-    cos_tol: f64,
+    face_tol: FaceTol,
     /// Whether the regions are fitted again as they change (Fill::refit): each region's facets now, and how many it had
     /// when last fitted; how many fits were kept.
     refits: bool,
@@ -477,14 +474,14 @@ pub struct Fill {
 }
 
 impl Fill {
-    fn new(mesh: &Mesh, cos_tol: f64) -> Fill {
+    fn new(mesh: &Mesh, face_tol: FaceTol) -> Fill {
         Fill {
             regions: Vec::new(),
             owner: vec![usize::MAX; mesh.count],
             border: std::collections::BinaryHeap::new(),
             reached: 0,
             outline: Vec::new(),
-            cos_tol,
+            face_tol,
             refits: false,
             count: Vec::new(),
             fitted_at: Vec::new(),
@@ -562,6 +559,28 @@ impl Fill {
         }
     }
 
+    /// Facets `tris` of region `i` given up: no region's, the region's outline shrunk round them, its surface as it
+    /// was (it holds the rest); a region left with none takes no more (Fill::step).
+    fn release(&mut self, i: usize, tris: &[usize], mesh: &Mesh, watch: &Watch) {
+        for &t in watch.watched(tris) {
+            if self.owner.get(t) != Some(&i) {
+                continue;
+            }
+            if let Some(&o) = self.outline.get(i) {
+                self.outline[i] = shrunk_outline(o, t, mesh, |n| self.owner.get(n) == Some(&i));
+            }
+            self.owner[t] = usize::MAX;
+            if let Some(c) = self.count.get_mut(i) {
+                *c = c.saturating_sub(1);
+            }
+        }
+        if self.count.get(i) == Some(&0)
+            && let Some(o) = self.outline.get_mut(i)
+        {
+            *o = (0.0, 0.0);
+        }
+    }
+
     /// Each region that gained or lost facets to claims fitted again ([`Fill::refit`]), once.
     fn settle(&mut self, mesh: &Mesh, bar: &Barriers, watch: &Watch) {
         for i in std::mem::take(&mut self.unsettled) {
@@ -604,7 +623,7 @@ impl Fill {
             return;
         }
         let Some(fit) = fit_region_as(v.surface.kind(), &support, mesh, watch) else { return };
-        if !holds_all(&fit.surface, &support, mesh, v.tol, self.cos_tol, watch) {
+        if !holds_all_faces(&fit.surface, &support, mesh, v.tol, self.face_tol, watch) {
             return;
         }
         self.regions[i].surface = fit.surface;
@@ -627,7 +646,7 @@ impl Fill {
             if self.owner.get(u) == Some(&usize::MAX)
                 && !bar.blocks(t, k)
                 && !mesh.degenerate[u]
-                && holds_facet(u, mesh, &v.surface, v.tol, self.cos_tol)
+                && holds_face(u, mesh, &v.surface, v.tol, self.face_tol)
                 && !(curved && size_crease(t, u, mesh))
             {
                 let (area, perimeter) = grown_outline(outline, u, mesh, |n| self.owner.get(n) == Some(&i));
@@ -718,22 +737,22 @@ struct Score {
     perimeter: f64,
     rms: f64,
     worst: f64,
-    /// The facets' face angles (measurements::face_angle, degrees) against their regions' surfaces: the RMS, by area, and
-    /// the worst.
-    angle_rms: f64,
-    angle_worst: f64,
+    /// The facets' face distances (measurements::face_distance: the farthest of each one's corners and edge midpoints)
+    /// from their regions' surfaces: the RMS, by area, and the worst.
+    face_rms: f64,
+    face_worst: f64,
 }
 
 impl Score {
     fn say(&self, mesh: &Mesh) -> String {
         let tol = mesh.exact().max(f64::MIN_POSITIVE);
         format!(
-            "perimeter {:.6}, rms {:.3}x the tolerance, worst {:.2}x, face angle rms {:.3} deg, worst {:.2} deg",
+            "perimeter {:.6}, rms {:.3}x the tolerance, worst {:.2}x, face distance rms {:.3}x, worst {:.2}x",
             self.perimeter,
             self.rms / tol,
             self.worst / tol,
-            self.angle_rms,
-            self.angle_worst
+            self.face_rms / tol,
+            self.face_worst / tol
         )
     }
 }
@@ -758,6 +777,8 @@ struct Game {
     moved: HashSet<usize>,
     /// How many groups merged whole into another (Game::merge_neighbours).
     merged: usize,
+    /// how many regions the passes' removal fitted as another kind (Game::better_kind)
+    retyped: usize,
     /// How many facets the last seed was picked on.
     explored: usize,
     /// The regions that did not merge into a region (Game::merge_neighbours): (it, the neighbour), the neighbour's size and
@@ -766,16 +787,18 @@ struct Game {
 }
 
 impl Game {
-    /// A game on `mesh` with `axes` and its walls `bar`, facets leaning up to `cos_tol` (cosine) from their surface.
-    fn playing(mesh: &Mesh, axes: Vec<Axis>, bar: Barriers, cos_tol: f64) -> Game {
+    /// A game on `mesh` with `axes` and its walls `bar`, facets' edges' midpoints within what `face_tol` allows of
+    /// their surface (measurements::lies_along).
+    fn playing(mesh: &Mesh, axes: Vec<Axis>, bar: Barriers, face_tol: FaceTol) -> Game {
         Game {
             axes,
             bar,
-            fill: Fill { refits: true, ..Fill::new(mesh, cos_tol) },
+            fill: Fill { refits: true, ..Fill::new(mesh, face_tol) },
             claims: Default::default(),
             compacted: 0,
             moved: HashSet::new(),
             merged: 0,
+            retyped: 0,
             explored: 0,
             unmerged: HashMap::new(),
         }
@@ -791,7 +814,7 @@ impl Game {
             return None;
         }
         let tol = mesh.exact();
-        let (surface, seed) = explore(t, mesh, &self.fill.owner, &self.axes, &self.bar, self.fill.cos_tol, watch);
+        let (surface, seed) = explore(t, mesh, &self.fill.owner, &self.axes, &self.bar, self.fill.face_tol, watch);
         self.explored = seed.len();
         let far = watch.watched(&seed).map(|&u| corner_dist(u, mesh, &surface)).fold(0.0, f64::max);
         let start = (WIDEN_MARGIN * far).clamp(tol, SHORT_REACH * tol);
@@ -836,7 +859,7 @@ impl Game {
                     if self.fill.owner.get(n).is_some_and(|&j| j != i && j != usize::MAX)
                         && !self.moved.contains(&n)
                         && !mesh.degenerate[n]
-                        && holds_facet(n, mesh, &a.surface, a.tol, self.fill.cos_tol)
+                        && holds_face(n, mesh, &a.surface, a.tol, self.fill.face_tol)
                         && !(curved && size_crease(u, n, mesh))
                     {
                         self.claims.push_back((n, i));
@@ -856,38 +879,27 @@ impl Game {
     /// fill first; then each facet of `order` no region has seeds a region ([`Game::seed`]: explored, the fill started
     /// again from it alone, knowing its kind) and the regions fill until none can go on; past `budget` facets explored
     /// in all, a facet seeds its own plane instead: the first pass. Then, up to `passes` in all, passes reclaiming:
-    /// each region in turn overfills ([`Game::overfill`]: its neighbours merged whole where one fit holds both, then
-    /// facets claimed past it) and the fill goes on, while a pass makes the outlines shorter, the deviation or the
-    /// face angles lower (Game::score; each pass told to the watch's debug). Returns the facets explored.
+    /// first the facets past the face tolerance given up by their regions ([`Game::remove_unheld`]), then each region in
+    /// turn overfills ([`Game::overfill`]: its neighbours merged whole where one fit holds both, then facets claimed past
+    /// it, another region's or none's, while its surface holds them) and the fill goes on, and last the facets left
+    /// unpainted seeded and filled as in the first pass ([`Game::seed_unpainted`]); while a pass makes the outlines
+    /// shorter, the deviation or the face distances lower (Game::score; each pass told to the watch's debug). Returns
+    /// the facets explored.
     fn play(&mut self, mesh: &Mesh, order: &[usize], budget: f64, passes: usize, watch: &Watch) -> usize {
         let mut work = 0usize;
         let mut charge = watch.charge("the game's fill");
         self.run(mesh, &mut charge, watch);
-        for (k, &t) in watch.watched(order.iter().enumerate()) {
-            if k % WATCH_EVERY == 0 {
-                watch.progress(Stage::Painting, k, order.len());
-            }
-            if self.fill.owner.get(t) != Some(&usize::MAX) || mesh.degenerate.get(t) != Some(&false) {
-                continue;
-            }
-            if (work as f64) < budget {
-                self.seed(mesh, t, watch);
-                work += self.explored;
-            } else {
-                let tol = mesh.exact();
-                let surface = Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] };
-                let v = Region { surface, support: Vec::new(), tol, kept: false };
-                self.fill.add(v, &[t], 1, mesh, &self.bar, watch);
-            }
-            self.run(mesh, &mut charge, watch);
-        }
+        self.seed_unpainted(mesh, order, budget, &mut work, &mut charge, true, watch);
         // the passes: the first, the fill above; then, up to `passes` in all, reclaiming each region's neighbours (each
         // region in turn overfilling, then the fill), while one makes the outlines shorter, the deviation or the face
-        // angles lower
+        // distances lower
         let mut was = self.score(mesh, watch);
         watch.note(|| format!("regions pass 1 (the fill): {} regions; {}", self.fill.count.iter().filter(|&&c| c > 0).count(), was.say(mesh)));
         for pass in 2..=passes {
             let (merged, compacted, refitted) = (self.merged, self.compacted, self.fill.refitted);
+            // first, the facets past the face tolerance given up by their regions, open to the claims
+            let retyped = self.retyped;
+            let (removed, emptied) = self.remove_unheld(mesh, pass, watch);
             let taken: usize = self.fill.count.iter().sum();
             let mut moved = 0usize;
             for i in watch.indices(self.fill.regions.len()) {
@@ -896,15 +908,28 @@ impl Game {
                 moved += self.claims.len();
                 self.run(mesh, &mut charge, watch);
             }
+            // last, the facets no region took seeded as in the first pass, and filled
+            let regions_before = self.fill.regions.len();
+            self.seed_unpainted(mesh, order, budget, &mut work, &mut charge, false, watch);
+            if !watch.stopped() {
+                for i in regions_before..self.fill.regions.len() {
+                    watch.note(|| format!("pass {pass} seeded region {i}: {}", self.region_says(i, mesh, watch)));
+                }
+            }
+            let seeded = self.fill.regions.len() - regions_before;
             if watch.stopped() {
                 break;
             }
             let now = self.score(mesh, watch);
-            let better = now.perimeter < was.perimeter || now.rms < was.rms || now.angle_rms < was.angle_rms;
+            let better = now.perimeter < was.perimeter || now.rms < was.rms || now.face_rms < was.face_rms;
             watch.note(|| {
                 format!(
-                    "regions pass {pass} (reclaiming): {} regions, {} merged, {} facets to claim, {} for compactness, {} refits, {} facets more filled; {} (perimeter {:+.2}%, rms {:+.2}%, face angle rms {:+.2}%){}",
+                    "regions pass {pass} (reclaiming): {} regions, {} retyped, {} facets removed ({} regions emptied), {} seeded, {} merged, {} facets to claim, {} for compactness, {} refits, {} facets more filled; {} (perimeter {:+.2}%, rms {:+.2}%, face distance rms {:+.2}%){}",
                     self.fill.count.iter().filter(|&&c| c > 0).count(),
+                    self.retyped - retyped,
+                    removed,
+                    emptied,
+                    seeded,
                     self.merged - merged,
                     moved,
                     self.compacted - compacted,
@@ -913,7 +938,7 @@ impl Game {
                     now.say(mesh),
                     change(now.perimeter, was.perimeter),
                     change(now.rms, was.rms),
-                    change(now.angle_rms, was.angle_rms),
+                    change(now.face_rms, was.face_rms),
                     if better { "" } else { ": none lower, the last pass" }
                 )
             });
@@ -925,12 +950,186 @@ impl Game {
         work
     }
 
+    /// SEEDED. Each facet of `order` no region has seeds a region ([`Game::seed`]: explored, the fill started again
+    /// from it alone, knowing its kind), past `budget` facets explored in all (`work`) its own plane instead, and the
+    /// regions fill until none can go on: the first pass over the whole mesh, and the end of each reclaiming pass over
+    /// the facets it left unpainted (`progress`: the first, told to the watch).
+    #[allow(clippy::too_many_arguments)] // reason: the game, the facets in order, the budget and the work done, the fill's ledger entry
+    fn seed_unpainted(
+        &mut self,
+        mesh: &Mesh,
+        order: &[usize],
+        budget: f64,
+        work: &mut usize,
+        charge: &mut super::watch::Charge,
+        progress: bool,
+        watch: &Watch,
+    ) {
+        for (k, &t) in watch.watched(order.iter().enumerate()) {
+            if progress && k % WATCH_EVERY == 0 {
+                watch.progress(Stage::Painting, k, order.len());
+            }
+            if self.fill.owner.get(t) != Some(&usize::MAX) || mesh.degenerate.get(t) != Some(&false) {
+                continue;
+            }
+            if (*work as f64) < budget {
+                let seeded = self.seed(mesh, t, watch);
+                *work += self.explored;
+                if !progress && let Some(i) = seeded {
+                    let explored = self.explored;
+                    watch.note(|| {
+                        let Some(v) = self.fill.regions.get(i) else { return String::new() };
+                        format!(
+                            "  explored from facet {t}: typed {} on {explored} facets, its tolerance {:.2}x the mesh's; the fill starts again from the facet alone",
+                            v.surface.kind().name(),
+                            v.tol / mesh.exact().max(f64::MIN_POSITIVE)
+                        )
+                    });
+                }
+            } else {
+                let tol = mesh.exact();
+                let surface = Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] };
+                let v = Region { surface, support: Vec::new(), tol, kept: false };
+                self.fill.add(v, &[t], 1, mesh, &self.bar, watch);
+            }
+            self.run(mesh, charge, watch);
+        }
+    }
+
+    /// REMOVED. Each region's facets whose edges' midpoints lie farther from its surface than the face tolerance
+    /// allows past the region's own (Settings::face_tol, measurements::lies_along; the corners not judged), as the fill's refits, merges and claims left them, given up: no region's, the region keeping the
+    /// rest on its surface. The facets beside them reach their regions' borders again, so those regions take the
+    /// facets their surfaces hold (within their own limits), and the claims and the seeding at the pass's end the
+    /// rest. Returns the facets freed and the regions left with none.
+    fn remove_unheld(&mut self, mesh: &Mesh, pass: usize, watch: &Watch) -> (usize, usize) {
+        let (mut freed, mut emptied) = (Vec::new(), 0usize);
+        for i in watch.indices(self.fill.regions.len()) {
+            if self.fill.count.get(i).is_none_or(|&c| c == 0) {
+                continue;
+            }
+            let Some(v) = self.fill.regions.get(i) else { continue };
+            let (surface, tol) = (v.surface, v.tol);
+            let mine = self.fill.facets(i, watch);
+            let mut far: Vec<usize> = watch.watched(&mine).copied().filter(|&t| !lies_along(t, mesh, &surface, tol, self.fill.face_tol)).collect();
+            if far.is_empty() {
+                continue;
+            }
+            // another kind fitted on all of them that holds more (retyped): the region on it, giving up only the
+            // facets it does not hold
+            if let Some((s, unheld)) = self.better_kind(i, &mine, far.len(), mesh, watch) {
+                watch.note(|| {
+                    format!(
+                        "pass {pass} retypes region {i} from {} to {}: {} facets past the face tolerance, {} not held after",
+                        surface.kind().name(),
+                        s.kind().name(),
+                        far.len(),
+                        unheld.len()
+                    )
+                });
+                if let Some(r) = self.fill.regions.get_mut(i) {
+                    r.surface = s;
+                }
+                self.retyped += 1;
+                far = unheld;
+                if far.is_empty() {
+                    continue;
+                }
+            }
+            watch.note(|| {
+                format!(
+                    "pass {pass} removes {} of region {i}'s facets, their edges' midpoints past the face tolerance: {}",
+                    far.len(),
+                    self.region_says(i, mesh, watch)
+                )
+            });
+            self.fill.release(i, &far, mesh, watch);
+            if self.fill.count.get(i) == Some(&0) {
+                emptied += 1;
+            }
+            freed.extend(far);
+        }
+        for &t in watch.watched(&freed) {
+            for e in &mesh.adjacency[t] {
+                if self.fill.owner.get(e.neighbor).is_some_and(|&o| o != usize::MAX) {
+                    self.fill.reach(e.neighbor, mesh, &self.bar);
+                }
+            }
+        }
+        (freed.len(), emptied)
+    }
+
+    /// RETYPED. Region `i` (its facets `mine`, `far` of them past the face tolerance on its surface) fitted on all of
+    /// them as each other kind: the one holding the most of them (the simplest of equals), when it holds more than its
+    /// surface keeps (each facet within the region's tolerance at its corners and the face tolerance at its edges'
+    /// midpoints: holds_face), of a plausible size. Returns the surface and the facets it does not hold.
+    fn better_kind(&self, i: usize, mine: &[usize], far: usize, mesh: &Mesh, watch: &Watch) -> Option<(Surface, Vec<usize>)> {
+        let v = self.fill.regions.get(i)?;
+        let face_tol = self.fill.face_tol;
+        let mut best: Option<(Surface, Vec<usize>)> = None;
+        for kind in KINDS {
+            if kind == v.surface.kind() || watch.stopped() {
+                continue;
+            }
+            let Some(fit) = fit_region_as(kind, mine, mesh, watch) else { continue };
+            if !super::scaffold::surface_plausible(&fit.surface, mesh) {
+                continue;
+            }
+            let unheld: Vec<usize> = watch.watched(mine).copied().filter(|&t| !holds_face(t, mesh, &fit.surface, v.tol, face_tol)).collect();
+            if unheld.len() < best.as_ref().map_or(far, |b| b.1.len()) {
+                best = Some((fit.surface, unheld));
+            }
+        }
+        best
+    }
+
+    /// Region `i` told (the passes' debug): its kind, facets, own tolerance, its facets' deviation and face distance
+    /// (RMS by area, worst, x its tolerance), its outline's compactness (compact_score), the area share of its facets
+    /// its surface holds (holds_face), and a score: the compactness times the share held times how far the face
+    /// distance's RMS stays within the tolerance (1 - rms / tol, at least 0).
+    fn region_says(&self, i: usize, mesh: &Mesh, watch: &Watch) -> String {
+        let Some(v) = self.fill.regions.get(i) else { return String::new() };
+        let mine = self.fill.facets(i, watch);
+        let tol = v.tol.max(f64::MIN_POSITIVE);
+        let (mut area, mut held, mut sq, mut fsq, mut worst, mut fworst) = (0.0, 0.0, 0.0, 0.0, 0.0f64, 0.0f64);
+        for &t in watch.watched(&mine) {
+            let a = mesh.areas[t];
+            let (c, f) = (corner_dist(t, mesh, &v.surface), face_distance(t, mesh, &v.surface));
+            area += a;
+            sq += a * c * c;
+            fsq += a * f * f;
+            worst = worst.max(c);
+            fworst = fworst.max(f);
+            if holds_face(t, mesh, &v.surface, v.tol, self.fill.face_tol) {
+                held += a;
+            }
+        }
+        let area = area.max(f64::MIN_POSITIVE);
+        let (rms, frms, share) = ((sq / area).sqrt(), (fsq / area).sqrt(), held / area);
+        let (oa, op) = self.fill.outline.get(i).copied().unwrap_or((0.0, 0.0));
+        let compact = compact_score(oa, op);
+        let score = compact * share * (1.0 - frms / tol).max(0.0);
+        format!(
+            "{} on {} facets, tolerance {:.2}x the mesh's; deviation rms {:.2}x, worst {:.2}x; face distance rms {:.2}x, worst {:.2}x; held {:.1}%; perimeter {:.3}, compactness {:.3}; score {:.3}",
+            v.surface.kind().name(),
+            mine.len(),
+            v.tol / mesh.exact().max(f64::MIN_POSITIVE),
+            rms / tol,
+            worst / tol,
+            frms / tol,
+            fworst / tol,
+            100.0 * share,
+            op,
+            compact,
+            score
+        )
+    }
+
     /// The painting as the fill has it: the outlines' length (each edge between two regions, or a region and a facet
     /// none has, once), the facets' deviation from their regions' surfaces (each facet's farthest corner: the RMS, by
-    /// area, and the worst), and their face angles against them (the RMS, by area, and the worst).
+    /// area, and the worst), and their face distances from them (the RMS, by area, and the worst).
     fn score(&self, mesh: &Mesh, watch: &Watch) -> Score {
         let (mut sq, mut area, mut worst) = (0.0, 0.0, 0.0f64);
-        let (mut angle_sq, mut angle_worst) = (0.0, 0.0f64);
+        let (mut face_sq, mut face_worst) = (0.0, 0.0f64);
         let perimeter = owners_perimeter(mesh, &self.fill.owner, watch);
         for t in watch.indices(mesh.count) {
             let o = self.fill.owner[t];
@@ -939,13 +1138,13 @@ impl Game {
                 sq += mesh.areas[t] * d * d;
                 area += mesh.areas[t];
                 worst = worst.max(d);
-                let a = face_angle(t, mesh, &v.surface);
-                angle_sq += mesh.areas[t] * a * a;
-                angle_worst = angle_worst.max(a);
+                let f = face_distance(t, mesh, &v.surface);
+                face_sq += mesh.areas[t] * f * f;
+                face_worst = face_worst.max(f);
             }
         }
         let rms = |sq: f64| if area > 0.0 { (sq / area).sqrt() } else { 0.0 };
-        Score { perimeter, rms: rms(sq), worst, angle_rms: rms(angle_sq), angle_worst }
+        Score { perimeter, rms: rms(sq), worst, face_rms: rms(face_sq), face_worst }
     }
 
     /// The fill (and an overfill's claims) run until no region can go on, the fill's arrays in the ledger.
@@ -971,7 +1170,7 @@ impl Game {
     /// merges.
     fn merge_neighbours(&mut self, i: usize, mesh: &Mesh, watch: &Watch) {
         let tol = mesh.exact();
-        let cos_tol = self.fill.cos_tol;
+        let face_tol = self.fill.face_tol;
         let mut mine = self.fill.facets(i, watch);
         // the facets to look round for neighbours: all of this region's at first, then those each sweep merged
         let mut fresh = mine.clone();
@@ -1002,7 +1201,7 @@ impl Game {
                 // curved face, finely faceted: each held by a plane, the curve showing only across both). Farther, a
                 // fit of both is a flexible kind spanning two faces (a torus over a plane and the fillet beside it)
                 let reaches = |s: &Surface, set: &[usize]| {
-                    watch.watched(set).all(|&t| corner_dist(t, mesh, s) <= SHORT_REACH * tol && faces_along(t, mesh, s, cos_tol))
+                    watch.watched(set).all(|&t| corner_dist(t, mesh, s) <= SHORT_REACH * tol && lies_along(t, mesh, s, SHORT_REACH * tol, face_tol))
                 };
                 let strips = matches!((va.surface, vb.surface), (Surface::Plane { normal: na, .. }, Surface::Plane { normal: nb, .. })
                     if dot(na, nb) >= STRIP_BEND_MAX.to_radians().cos());
@@ -1013,7 +1212,7 @@ impl Game {
                 let mut surface: Option<(Surface, f64)> = None;
                 for kind in KINDS.into_iter().filter(|_| near) {
                     let Some(fit) = fit_region_as(kind, &both, mesh, watch) else { continue };
-                    if !super::scaffold::surface_plausible(&fit.surface, mesh) || !holds_all(&fit.surface, &both, mesh, tol, cos_tol, watch) {
+                    if !super::scaffold::surface_plausible(&fit.surface, mesh) || !holds_all_faces(&fit.surface, &both, mesh, tol, face_tol, watch) {
                         continue;
                     }
                     let worst = watch.watched(&both).map(|&t| corner_dist(t, mesh, &fit.surface)).fold(0.0, f64::max);
@@ -1049,14 +1248,14 @@ impl Game {
     }
 
     /// Whether facet `u` going from region `j` to region `i` leaves both within the mesh's tolerance (the one asked for:
-    /// the worst corner of each one's facets after it), `u` facing along `i`'s surface (faces_along, the regions' face
-    /// angle), and makes the two more compact (the sum of their perimeters over their areas goes down).
+    /// the worst corner of each one's facets after it), `u` lying along `i`'s surface (lies_along, by its face
+    /// distance), and makes the two more compact (the sum of their perimeters over their areas goes down).
     fn transfer_compacts(&self, u: usize, i: usize, j: usize, mesh: &Mesh, watch: &Watch) -> bool {
         let limit = mesh.exact();
         let (Some(a), Some(b)) = (self.fill.regions.get(i), self.fill.regions.get(j)) else { return false };
         let worst =
             |k: usize, s: &Surface| self.fill.facets(k, watch).into_iter().filter(|&t| t != u).map(|t| corner_dist(t, mesh, s)).fold(0.0, f64::max);
-        if !holds_facet(u, mesh, &a.surface, limit, self.fill.cos_tol) || worst(i, &a.surface) > limit || worst(j, &b.surface) > limit {
+        if !holds_face(u, mesh, &a.surface, limit, self.fill.face_tol) || worst(i, &a.surface) > limit || worst(j, &b.surface) > limit {
             return false;
         }
         let (Some(&oi), Some(&oj)) = (self.fill.outline.get(i), self.fill.outline.get(j)) else { return false };
@@ -1075,7 +1274,7 @@ impl Game {
         self.merge_neighbours(i, mesh, watch);
         let support = self.fill.facets(i, watch);
         let v = self.fill.regions.get(i)?;
-        let more = overfill_rings(&support, mesh, &v.surface, v.tol, self.fill.cos_tol, watch);
+        let more = overfill_rings(&support, mesh, &v.surface, v.tol, self.fill.face_tol, watch);
         let n = more.len();
         self.moved.clear();
         self.claims.extend(more.into_iter().map(|u| (u, i)));
@@ -1105,7 +1304,7 @@ const EXPLORE_BLIND: usize = 96;
 /// any was (a plane while the region is flat, a cylinder once it curves one way, ...); a region of fewer than
 /// CURVED_SEED facets, or none alive at the first size, a plane on fewer facets, down to the facet's own. Returns the
 /// surface and the facets it was picked on.
-fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers, cos_tol: f64, watch: &Watch) -> (Surface, Vec<usize>) {
+fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers, face_tol: FaceTol, watch: &Watch) -> (Surface, Vec<usize>) {
     use std::cmp::Reverse;
     let tol = mesh.exact();
     let reach = SHORT_REACH * tol;
@@ -1140,7 +1339,7 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
             .filter(|(s, _)| super::scaffold::surface_plausible(s, mesh))
             .map(|(s, _)| {
                 let far = watch.watched(tris).map(|&u| corner_dist(u, mesh, &s)).fold(0.0, f64::max);
-                let away = watch.watched(tris).filter(|&&u| !faces_along(u, mesh, &s, cos_tol)).count();
+                let away = watch.watched(tris).filter(|&&u| !lies_along(u, mesh, &s, reach, face_tol)).count();
                 (s, far, away)
             })
             .min_by(|a, b| a.2.cmp(&b.2).then(a.1.total_cmp(&b.1)))
@@ -1273,12 +1472,12 @@ const OVERFILL_RINGS: usize = 2;
 
 /// The facets joined to `seed` (through each other) that `s` holds, `seed`'s held ones among them; a curved `s` across
 /// no size crease (size_crease).
-fn grow_held(seed: &[usize], mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64, bar: &Barriers, watch: &Watch) -> Vec<usize> {
+fn grow_held(seed: &[usize], mesh: &Mesh, s: &Surface, tol: f64, face_tol: FaceTol, bar: &Barriers, watch: &Watch) -> Vec<usize> {
     // a curved surface stops at a size crease: a large flat facet beyond a fillet's chords can lie on a sphere through
     // their corners
     let curved = s.kind().curved();
     let mut seen: HashSet<usize> = HashSet::new();
-    let mut stack: Vec<usize> = watch.watched(seed).copied().filter(|&t| holds_facet(t, mesh, s, tol, cos_tol) && seen.insert(t)).collect();
+    let mut stack: Vec<usize> = watch.watched(seed).copied().filter(|&t| holds_face(t, mesh, s, tol, face_tol) && seen.insert(t)).collect();
     let mut out = Vec::new();
     while let Some(t) = stack.pop() {
         // each facet a tick: stopped, what it grew over so far
@@ -1291,7 +1490,7 @@ fn grow_held(seed: &[usize], mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64, b
             if !seen.contains(&u)
                 && !bar.blocks(t, k)
                 && !mesh.degenerate[u]
-                && holds_facet(u, mesh, s, tol, cos_tol)
+                && holds_face(u, mesh, s, tol, face_tol)
                 && !(curved && size_crease(t, u, mesh))
             {
                 seen.insert(u);

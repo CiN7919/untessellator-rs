@@ -227,14 +227,116 @@ pub(crate) fn faces_along(t: usize, mesh: &Mesh, s: &Surface, cos_tol: f64) -> b
     s.kind().curved() && angle <= corner_spread(t, mesh, s).min(MAX_CHORD_TILT)
 }
 
+/// How far a facet's edges' midpoints may lie from the surface holding it (lies_along).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FaceTol {
+    /// By the chord each edge is: the sag a chord of its length has on the surface, along the edge's direction
+    /// (chord_sag), CHORD_SAG_MARGIN times, past the corners' tolerance.
+    Chord,
+    /// Within this distance (mm), at least the corners' tolerance.
+    Within(f64),
+}
+
+/// A chord's midpoint may lie this many times as far off its surface as the chord would sag on it (FaceTol::Chord):
+/// a surface's curvature changes along a chord (a torus's, a cone's), and a fit leaves its corners a little off.
+pub const CHORD_SAG_MARGIN: f64 = 1.5;
+
+/// The sag of the chord from `a` to `b` of `s`: how far its midpoint lies from the surface were its ends on it, by the
+/// surface's curvature along the chord's direction where its midpoint falls on it (a cylinder curves round its axis,
+/// not along it). A chord spanning more than a quarter turn of that curve (a cap's edge across a rim) is no chord of
+/// it: no sag.
+pub fn chord_sag(s: &Surface, a: V3, b: V3) -> f64 {
+    let (m, e) = (scale(add(a, b), 0.5), sub(b, a));
+    let len = norm(e);
+    if len <= 0.0 || !len.is_finite() {
+        return 0.0;
+    }
+    let n = s.normal(m);
+    // the curvature where the chord's midpoint falls on the surface (the midpoint itself lies inside a convex curve)
+    let m = sub(m, scale(n, s.distance(m)));
+    let d = scale(e, 1.0 / len);
+    let tangent = sub(d, scale(n, dot(d, n)));
+    let tn = norm(tangent);
+    if tn <= 1e-12 {
+        return 0.0;
+    }
+    let tangent = scale(tangent, 1.0 / tn);
+    // the normal curvature along the chord: of a sphere its own; of a surface of revolution round the parallel
+    // (Meusnier: the normal's share pointing off the axis over the distance from it) and along the meridian
+    let revolution = |axis: V3, centre: V3, meridian: f64| {
+        let w = sub(m, centre);
+        let r = sub(w, scale(axis, dot(w, axis)));
+        let rho = norm(r);
+        if rho <= 1e-12 {
+            return f64::INFINITY;
+        }
+        let out = scale(r, 1.0 / rho);
+        let parallel = normalize(cross(axis, out));
+        let c = dot(tangent, parallel);
+        c * c * dot(n, out).abs() / rho + (1.0 - c * c) * meridian
+    };
+    let k = match *s {
+        Surface::Plane { .. } => 0.0,
+        Surface::Sphere { radius, .. } => 1.0 / radius.abs(),
+        Surface::Cylinder { axis, point, .. } => revolution(axis, point, 0.0),
+        Surface::Cone { axis, apex, .. } => revolution(axis, apex, 0.0),
+        Surface::Torus { axis, center, minor, .. } => revolution(axis, center, 1.0 / minor.abs()),
+    };
+    if !(k > 0.0) || !k.is_finite() {
+        return 0.0;
+    }
+    let (r, half) = (1.0 / k, 0.5 * len);
+    if half > r * std::f64::consts::FRAC_1_SQRT_2 * (1.0 + 1e-9) {
+        return 0.0;
+    }
+    r - (r * r - half * half).sqrt()
+}
+
+/// Facet `t` lies along `s` by its face distance (face_distances): each of its edges' midpoints within what `face`
+/// allows it past `tol` (FaceTol: the chord's own sag, or a set distance), as a facet's midpoints lie no farther off a
+/// plane than its corners. A chord of a curved surface sags off it at its midpoints, and a facet across a curved
+/// surface (a cap on a rim) sits far off it there. Its corners are not judged here (holds_face). A degenerate
+/// facet: true.
+pub(crate) fn lies_along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: FaceTol) -> bool {
+    if mesh.degenerate.get(t).copied().unwrap_or(true) {
+        return true;
+    }
+    let p = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
+    (0..3).all(|k| {
+        let (a, b) = (p[k], p[(k + 1) % 3]);
+        let allowed = match face {
+            FaceTol::Within(f) => f.max(tol),
+            FaceTol::Chord => tol + CHORD_SAG_MARGIN * chord_sag(s, a, b),
+        };
+        s.distance(scale(add(a, b), 0.5)).abs() <= allowed
+    })
+}
+
+/// `s` holds facet `t` by its face distance: its corners within `tol`, its edges' midpoints within what its lean allows
+/// (lies_along).
+pub(crate) fn holds_face(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face_tol: FaceTol) -> bool {
+    (0..3).all(|k| s.distance(mesh.corner(t, k)).abs() <= tol) && lies_along(t, mesh, s, tol, face_tol)
+}
+
+/// `s` is of a plausible size (surface_plausible) and holds every facet of `tris` by its face distance (holds_face).
+pub(crate) fn holds_all_faces(s: &Surface, tris: &[usize], mesh: &Mesh, tol: f64, face_tol: FaceTol, watch: &Watch) -> bool {
+    surface_plausible(s, mesh) && watch.watched(tris).all(|&t| holds_face(t, mesh, s, tol, face_tol))
+}
+
+/// The farthest of facet `t`'s six points (face_distances) from `s`.
+pub fn face_distance(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
+    face_distances(t, mesh, s).into_iter().fold(0.0, f64::max)
+}
+
+/// The farthest of facet `t`'s edges' midpoints (face_distances) from `s`: a chord's sag, its corners not judged.
+pub fn midpoint_distance(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
+    let d = face_distances(t, mesh, s);
+    d[1].max(d[3]).max(d[5])
+}
+
 /// `s` holds facet `t`: its corners within `tol`, facing along it.
 pub fn holds_facet(t: usize, mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64) -> bool {
     (0..3).all(|k| s.distance(mesh.corner(t, k)).abs() <= tol) && faces_along(t, mesh, s, cos_tol)
-}
-
-/// `s` is of a plausible size (surface_plausible) and holds every facet of `tris` (holds_facet).
-pub(crate) fn holds_all(s: &Surface, tris: &[usize], mesh: &Mesh, tol: f64, cos_tol: f64, watch: &Watch) -> bool {
-    surface_plausible(s, mesh) && watch.watched(tris).all(|&t| holds_facet(t, mesh, s, tol, cos_tol))
 }
 
 /// The distance of facet `t`'s farthest corner from `s` (corners at no number, NaN, left out).
@@ -513,8 +615,69 @@ mod tests {
         // the plane through the first chord's corners holds it, not the second, whose corners it misses
         let off = Surface::Plane { origin: [1.0, 0.0, 0.0], normal: [0.0, 1.0, 0.0] };
         assert!(worst_distance(&[1], &mesh, &off, f64::INFINITY, &Watch::none()) > 0.3);
-        assert!(holds_all(&CYLINDER, &[0, 1], &mesh, 1e-9, 15.0f64.to_radians().cos(), &Watch::none()));
-        assert!(!holds_all(&off, &[0, 1], &mesh, 1e-3, 15.0f64.to_radians().cos(), &Watch::none()));
+        assert!(holds_all_faces(&CYLINDER, &[0, 1], &mesh, 1e-9, FaceTol::Within(0.02), &Watch::none()));
+        assert!(!holds_all_faces(&off, &[0, 1], &mesh, 1e-3, FaceTol::Within(0.02), &Watch::none()));
+    }
+
+    #[test]
+    fn a_facet_s_midpoints_are_judged_by_the_face_tolerance_its_corners_by_the_tolerance() {
+        // turned 10 degrees about the x axis: the edge up the slope has its midpoint sin(10) / 2 = 0.087 off the plane
+        let a = 10.0f64.to_radians();
+        let mesh = mesh_of(&[[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, a.cos(), a.sin()]]]);
+        assert!((midpoint_distance(0, &mesh, &Z_PLANE) - a.sin() / 2.0).abs() < 1e-12);
+        assert!(!lies_along(0, &mesh, &Z_PLANE, 0.0, FaceTol::Within(0.08)));
+        assert!(lies_along(0, &mesh, &Z_PLANE, 0.0, FaceTol::Within(0.09)));
+        // never held tighter than the corners: a face tolerance under the tolerance is the tolerance
+        assert!(lies_along(0, &mesh, &Z_PLANE, 0.2, FaceTol::Within(0.01)));
+        // held only with its corners (the top one sin(10) = 0.17 off) within the tolerance as well
+        assert!(!holds_face(0, &mesh, &Z_PLANE, 0.1, FaceTol::Within(0.09)));
+        assert!(holds_face(0, &mesh, &Z_PLANE, 0.2, FaceTol::Within(0.09)));
+    }
+
+    #[test]
+    fn a_chord_lies_along_its_cylinder_while_its_sag_is_within_the_face_tolerance() {
+        // 20 degrees round a unit cylinder: its edges sag by 1 - cos(10) = 0.015 at their middles
+        let mesh = mesh_of(&[chord(20.0)]);
+        assert!(holds_face(0, &mesh, &CYLINDER, 1e-9, FaceTol::Within(0.02)));
+        assert!(!holds_face(0, &mesh, &CYLINDER, 1e-9, FaceTol::Within(0.01)));
+        // a quarter turn in one chord sags by 1 - cos(45) = 0.29
+        let p = |deg: f64, z: f64| [deg.to_radians().cos(), deg.to_radians().sin(), z];
+        let coarse = mesh_of(&[[p(0.0, 0.0), p(90.0, 0.0), p(45.0, 0.5)]]);
+        assert!(!lies_along(0, &coarse, &CYLINDER, 1e-9, FaceTol::Within(0.2)));
+        assert!(lies_along(0, &coarse, &CYLINDER, 1e-9, FaceTol::Within(0.3)));
+    }
+
+    #[test]
+    fn a_chord_is_allowed_its_own_sag_and_no_more() {
+        // 20 degrees round a unit cylinder: its circumferential edge sags 1 - cos(10), the one along the axis none
+        let mesh = mesh_of(&[chord(20.0)]);
+        let p = [mesh.corner(0, 0), mesh.corner(0, 1), mesh.corner(0, 2)];
+        let sags: Vec<f64> = (0..3).map(|k| chord_sag(&CYLINDER, p[k], p[(k + 1) % 3])).collect();
+        assert!(sags.iter().any(|&g| (g - (1.0 - 10.0f64.to_radians().cos())).abs() < 2e-3), "{sags:?}");
+        assert!(holds_face(0, &mesh, &CYLINDER, 1e-9, FaceTol::Chord));
+        // a coarse quarter-turn chord too: it sags as a chord of the circle does
+        let q = |deg: f64, z: f64| [deg.to_radians().cos(), deg.to_radians().sin(), z];
+        let coarse = mesh_of(&[[q(0.0, 0.0), q(90.0, 0.0), q(45.0, 0.5)]]);
+        assert!(lies_along(0, &coarse, &CYLINDER, 1e-9, FaceTol::Chord));
+        // a plane has no sag to allow: a facet leaning from it is refused at its midpoints
+        let a = 10.0f64.to_radians();
+        let leaning = mesh_of(&[[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, a.cos(), a.sin()]]]);
+        assert!(!lies_along(0, &leaning, &Z_PLANE, 0.01, FaceTol::Chord));
+        // a cylinder too flat for the chord: its midpoint lies off by more than the chord's sag on it
+        let wide = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0, 0.0, 0.0], radius: 1.05 };
+        assert!(!lies_along(0, &coarse, &wide, 1e-9, FaceTol::Chord));
+    }
+
+    #[test]
+    fn a_cap_with_its_corners_on_the_rim_lies_off_the_cylinder_at_its_midpoints() {
+        // across the circle: the edge from 0 to 180 degrees passes through the axis, a radius off at its middle
+        let p = |deg: f64| [deg.to_radians().cos(), deg.to_radians().sin(), 0.0];
+        let mesh = mesh_of(&[[p(0.0), p(90.0), p(180.0)]]);
+        assert!(corner_dist(0, &mesh, &CYLINDER) < 1e-12);
+        assert!((face_distance(0, &mesh, &CYLINDER) - 1.0).abs() < 1e-12);
+        assert!(!holds_face(0, &mesh, &CYLINDER, 1e-9, FaceTol::Within(0.5)));
+        // and by its chords: the edge across the circle spans half a turn, no chord of it
+        assert!(!holds_face(0, &mesh, &CYLINDER, 1e-9, FaceTol::Chord));
     }
 
     /// Two triangles making a unit square in the plane z = 0, sharing the diagonal from (1, 0) to (0, 1).

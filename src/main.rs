@@ -18,7 +18,7 @@ const CANCELLED: u8 = 130;
 const OVER_QUOTA: u8 = 3;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--scaffold] [--passes <n>] [--max-face-angle <deg>] [--no-html] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--scaffold] [--passes <n>] [--face-tol <mm>] [--no-html] [-q]
 
 Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
 the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol,
@@ -50,10 +50,10 @@ Options:
                     either way)
   --passes <n>      at most n regions passes: the first fill, then passes reclaiming neighbours while one makes
                     the outlines shorter or the deviation lower (default 8; 1: the fill alone)
-  --max-face-angle <deg>
-                    the most a facet may lean from the surface holding it: its normal against the surface's at
-                    its centre, in degrees (default 15); a chord of a curved surface may lean as far as the
-                    surface's normals at its corners spread
+  --face-tol <mm>   the face tolerance: how far a facet's edges' midpoints may lie from the surface holding it
+                    (default: each edge by its own sag as a chord of the surface, 1.5x, past the region's tolerance;
+                    never under a region's own tolerance); a chord of a curved surface sags
+                    off it at its midpoints. A region with a facet past it is taken apart and repainted
   --no-html         skip the HTML viewer
   -q, --quiet       no progress or summary on stderr
 ";
@@ -130,12 +130,12 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            "--max-face-angle" => {
+            "--face-tol" => {
                 i += 1;
                 match args.get(i).and_then(|v| v.parse::<f64>().ok()) {
-                    Some(a) if a > 0.0 && a <= 90.0 => settings.max_face_angle = Some(a),
+                    Some(a) if a > 0.0 && a.is_finite() => settings.face_tol = Some(a),
                     _ => {
-                        eprint!("--max-face-angle needs an angle in degrees, above 0 and at most 90\n\n{USAGE}");
+                        eprint!("--face-tol needs a positive length in model units\n\n{USAGE}");
                         return ExitCode::from(2);
                     }
                 }
