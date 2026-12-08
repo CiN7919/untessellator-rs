@@ -1429,13 +1429,21 @@ const STRIP_BEND_MAX: f64 = 20.0;
 
 /// The most facets exploring grows over while no kind is alive yet (see [`explore`]).
 const EXPLORE_BLIND: usize = 96;
+/// Exploring grows on blind only while some kind's fit comes within this many times the reach (SHORT_REACH x the
+/// tolerance) of every corner at the first size: farther, the facets are no one surface's however many more join
+/// (several faces meeting at slight bends), and the region falls back to a plane on fewer (see [`explore`]).
+const BLIND_NEAR: f64 = 4.0;
+/// Exploring grows on blind only while the nearest fit comes no more than this many times farther from the farthest
+/// corner than at the size before: farther, the region has grown off whatever surface it began on (see [`explore`]).
+const BLIND_DRIFT: f64 = 2.0;
 
 /// EXPLORING. From facet `t`, a region grown with no surface yet: the best-joined facet on its border first
 /// ([`join_score`]), across no wall, no edge bending more than BEND_MAX and no size crease, onto facets no region has
 /// (`owner`). At CURVED_SEED facets, then at each doubling, every kind is fitted on the region (freely, and a curved
 /// kind about each axis near it): alive while a fit holds all of it within SHORT_REACH times the tolerance. The
-/// region grows until no kind is alive after one was (none alive yet, up to EXPLORE_BLIND facets), or it can grow
-/// no more. The pick: the simplest kind alive at the last size
+/// region grows until no kind is alive after one was (none alive yet, up to EXPLORE_BLIND facets, and only while some
+/// fit comes within BLIND_NEAR times that of every corner at the first size and no more than BLIND_DRIFT times
+/// farther than at the size before), or it can grow no more. The pick: the simplest kind alive at the last size
 /// any was (a plane while the region is flat, a cylinder once it curves one way, ...); a region of fewer than
 /// CURVED_SEED facets, or none alive at the first size, a plane on fewer facets, down to the facet's own. Returns the
 /// surface and the facets it was picked on.
@@ -1481,6 +1489,8 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
     };
     let mut last: Option<(usize, Surface)> = None;
     let mut want = CURVED_SEED;
+    // the nearest any kind's fit came at the size before (BLIND_DRIFT)
+    let mut before = f64::INFINITY;
     loop {
         while region.len() < want {
             if watch.ticks(1) {
@@ -1500,11 +1510,12 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
             break;
         }
         let mut alive: Option<Surface> = None;
+        // the nearest any kind's fit comes to the farthest corner
+        let mut nearest = f64::INFINITY;
         for kind in KINDS {
-            if let Some((s, far, away)) = fitted(kind, &region)
-                && far <= reach
-                && away == 0
-            {
+            let Some((s, far, away)) = fitted(kind, &region) else { continue };
+            nearest = nearest.min(far);
+            if far <= reach && away == 0 {
                 // the simplest kind alive: the pick at this size (the kinds tried simplest first), the rest not tried
                 alive = Some(s);
                 break;
@@ -1517,13 +1528,16 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
             None if last.is_some() && !curve_unseen(&region, mesh, face_tol, watch) => break,
             None if last.is_some() => {}
             // none yet: a small region is read wrong as often as not (a strip along a fillet gives any axis);
-            // grown further, up to EXPLORE_BLIND
+            // grown further, up to EXPLORE_BLIND, while some fit comes near it (BLIND_NEAR) at the first size
             None if region.len() >= EXPLORE_BLIND => break,
+            None if want == CURVED_SEED && nearest > BLIND_NEAR * reach => break,
+            None if nearest > BLIND_DRIFT * before => break,
             None => {}
         }
         if ended {
             break;
         }
+        before = nearest;
         want *= 2;
     }
     let picked = last.map(|(n, s)| (s, region[..n].to_vec()));
