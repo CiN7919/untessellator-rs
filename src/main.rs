@@ -195,6 +195,23 @@ fn main() -> ExitCode {
     }
 }
 
+/// The bends' table on stderr: each bucket's pairs of edges, their lengths and the vertices' sags.
+fn say_bends(b: &untessellator::bends::Bends) {
+    eprintln!("bends: {} vertices; pairs of edges by the angle they meet at (180 straight on)", b.vertices);
+    eprintln!(
+        "{:>9} {:>8} {:>12} {:>9} {:>11} {:>10} {:>13} {:>10}",
+        "angle", "pairs", "length sum", "mean len", "sag median", "sag p95", "chord median", "chord p95"
+    );
+    for k in &b.buckets {
+        let mean = if k.pairs > 0 { k.length / 2.0 / k.pairs as f64 } else { 0.0 };
+        eprintln!(
+            "{:>4}-{:<4} {:>8} {:>12.3} {:>9.4} {:>11.3e} {:>10.3e} {:>13.3e} {:>10.3e}",
+            k.from, k.to, k.pairs, k.length, mean, k.sag_median, k.sag_p95, k.chord_median, k.chord_p95
+        );
+    }
+    eprintln!("bends: chord sag p95 from {} degrees on {:.3e}", untessellator::bends::CURVE_BEND, b.curve_chord_p95);
+}
+
 fn run(
     input: &Path,
     out_dir: Option<&Path>,
@@ -244,8 +261,27 @@ fn run(
     if let Some(t) = tol {
         mesh.set_tolerance(t)?;
     }
+    // the first pass, before any other: the mesh's bends, and from them the least a facet's midpoints may stray
+    // where the caller gave no face tolerance
+    let mut settings = *settings;
+    if settings.face_tol.is_none() {
+        let (bends, floor) = untessellator::bends::auto_tolerances(&mesh, &watch)?;
+        if !quiet {
+            say_bends(&bends);
+            if floor.is_none() {
+                eprintln!("bends: too few chords of curves to read a face tolerance from");
+            }
+        }
+        settings.face_floor = floor;
+    }
+    let settings = &settings;
     if !quiet {
         eprintln!("{}: {} triangles, tolerance {:.3e} ({:.1e} x the diagonal)", input.display(), mesh.count, mesh.exact(), mesh.on_rel);
+        match (settings.face_tol, settings.face_floor) {
+            (Some(f), _) => eprintln!("face tolerance {f:.3e}"),
+            (None, Some(f)) => eprintln!("face tolerance: each chord's own sag, at least {f:.3e}"),
+            (None, None) => eprintln!("face tolerance: each chord's own sag"),
+        }
     }
     // a solid asked for of a mesh that is no solid (open, not manifold): refused before it is painted
     if solid {

@@ -183,14 +183,17 @@ fn score_regions(mesh: &Mesh, truth: &Truth, regions: &[Region]) -> Row {
     row
 }
 
-/// The part's regions and their scores, at the default tolerance (or the part's tol= hint): each region sets its own.
+/// The part's regions and their scores, at the default tolerance (or the part's tol= hint), the face tolerance's floor
+/// its bends' (hints::auto_settings): each region sets its own.
 fn region_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<(Row, f64), String> {
     let mut mesh = Mesh::new(stl::load(&step::mesh_path(dir).ok_or("no input.stl or input.ctm")?)?)?;
     let name = dir.file_name().unwrap().to_string_lossy();
     hints::apply(hints, &name, &mut mesh);
     let text = step::read_original(dir)?;
     let truth = label(&mesh, &step::parse(&text)?)?;
-    let (regions, seconds) = timing::on_one_thread(|| surfaces(&mesh, &Watch::none()));
+    let settings = hints::auto_settings(&mesh);
+    let (regions, seconds) =
+        timing::on_one_thread(|| untessellator::painting::surfaces_set(&mesh, &Watch::none(), &settings, &untessellator::scaffold::Trace::off()));
     let regions = regions.map_err(|e| e.to_string())?;
     // REGION_PAGES=<dir>: each part's page, the regions' painting with the regions as helpers, each saying which true face
     // it recalls, beside the CAD view

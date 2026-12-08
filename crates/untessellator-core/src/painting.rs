@@ -84,13 +84,21 @@ pub struct Settings {
     /// a chord of a curved surface sags off it at its midpoints, by how coarsely the surface was faceted, not by how
     /// precisely its vertices were placed. None: by each chord's own sag on the surface (FaceTol::Chord).
     pub face_tol: Option<f64>,
+    /// With no face_tol: the least a facet's edges' midpoints may stray, each chord otherwise by its own sag
+    /// (FaceTol::ChordAtLeast; bends::auto_tolerances reads it from the mesh). None: by each chord's sag alone.
+    pub face_floor: Option<f64>,
 }
 
 impl Settings {
-    /// The face tolerance: within face_tol, or by each chord's sag when it is none or not a length (not finite, not
-    /// above 0).
+    /// The face tolerance: within face_tol; else by each chord's sag, at least face_floor (each when it is a length:
+    /// finite, above 0).
     pub fn face_tol(&self) -> FaceTol {
-        self.face_tol.filter(|a| a.is_finite() && *a > 0.0).map_or(FaceTol::Chord, FaceTol::Within)
+        let length = |a: &f64| a.is_finite() && *a > 0.0;
+        match (self.face_tol.filter(length), self.face_floor.filter(length)) {
+            (Some(f), _) => FaceTol::Within(f),
+            (None, Some(f)) => FaceTol::ChordAtLeast(f),
+            (None, None) => FaceTol::Chord,
+        }
     }
 }
 
@@ -99,7 +107,7 @@ pub const PASSES: usize = 8;
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { scaffold: false, passes: PASSES, face_tol: None }
+        Settings { scaffold: false, passes: PASSES, face_tol: None, face_floor: None }
     }
 }
 

@@ -235,6 +235,9 @@ pub enum FaceTol {
     Chord,
     /// Within this distance (mm), at least the corners' tolerance.
     Within(f64),
+    /// By the chord each edge is (as Chord), or within this distance (mm) where that allows more: a mesh whose
+    /// vertices stray off their surfaces strays at its midpoints too, whatever its chords' sag.
+    ChordAtLeast(f64),
 }
 
 /// A chord's midpoint may lie this many times as far off its surface as the chord would sag on it (FaceTol::Chord):
@@ -308,7 +311,7 @@ pub(crate) fn lies_along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: Fac
         let (a, b) = (p[k], p[(k + 1) % 3]);
         let allowed = match face {
             FaceTol::Within(f) => f.max(tol),
-            FaceTol::Chord => {
+            FaceTol::Chord | FaceTol::ChordAtLeast(_) => {
                 let sag = chord_sag(s, a, b);
                 // half the angle the chord spans of its curve: its half length over the curve's radius, the radius
                 // from the sag (r = (h^2 + g^2) / 2g)
@@ -317,7 +320,8 @@ pub(crate) fn lies_along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: Fac
                     let r = (half * half + sag * sag) / (2.0 * sag);
                     span = span.max((half / r).min(1.0).asin());
                 }
-                tol + CHORD_SAG_MARGIN * sag
+                let chord = tol + CHORD_SAG_MARGIN * sag;
+                if let FaceTol::ChordAtLeast(f) = face { chord.max(f) } else { chord }
             }
         };
         s.distance(scale(add(a, b), 0.5)).abs() <= allowed
@@ -325,7 +329,7 @@ pub(crate) fn lies_along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: Fac
     // a chord faces as its surface does to within half the angle its edges span: a facet whose edges are each a chord of
     // one curve but that lies across it (a cap with its corners on a rim) faces far off it
     along
-        && (face != FaceTol::Chord || {
+        && (matches!(face, FaceTol::Within(_)) || {
             let c = s.normal(mesh.centroids[t]);
             let lean = dot(mesh.normals[t], c).abs().min(1.0).acos();
             lean <= span + CHORD_LEAN_SLACK.to_radians()

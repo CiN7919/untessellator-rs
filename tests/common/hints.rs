@@ -77,11 +77,22 @@ pub fn ci_file(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("ci").join(name)
 }
 
-/// The mesh painted by the regions at its tolerance (painting::surfaces, painting::painted).
+/// The painting's settings with the face tolerance's floor the mesh's bends show (bends::auto_tolerances), as the
+/// CLI's without --face-tol.
+pub fn auto_settings(mesh: &Mesh) -> untessellator::painting::Settings {
+    let watch = untessellator::watch::Watch::none();
+    let (_, face_floor) = untessellator::bends::auto_tolerances(mesh, &watch).expect("never cancelled");
+    untessellator::painting::Settings { face_floor, ..Default::default() }
+}
+
+/// The mesh painted by the regions at its tolerance, the face tolerance's floor its bends' (auto_settings,
+/// painting::surfaces_set, painting::painted).
 pub fn painted(mesh: &Mesh) -> untessellator::paint::Painted {
     use untessellator::watch::Watch;
-    let regions = untessellator::painting::surfaces(mesh, &Watch::none()).expect("never cancelled");
-    untessellator::painting::painted(mesh, &regions, &Watch::none()).expect("never cancelled")
+    let watch = Watch::none();
+    let settings = auto_settings(mesh);
+    let regions = untessellator::painting::surfaces_set(mesh, &watch, &settings, &untessellator::scaffold::Trace::off()).expect("never cancelled");
+    untessellator::painting::painted(mesh, &regions, &watch).expect("never cancelled")
 }
 
 /// Paints a part as CI does, after its hints: by the regions, at the tolerance recorded (`recorded`, x the diagonal)
@@ -131,10 +142,11 @@ pub fn paint_full(
         ),
         _ => e.to_string(),
     };
+    let (_, face_floor) = untessellator::bends::auto_tolerances(mesh, &watch).map_err(&why)?;
     let regions = untessellator::painting::surfaces_set(
         mesh,
         &watch,
-        &untessellator::painting::Settings { scaffold: scaffolded(), ..Default::default() },
+        &untessellator::painting::Settings { scaffold: scaffolded(), face_floor, ..Default::default() },
         &trace,
     )
     .map_err(&why)?;

@@ -22,6 +22,7 @@
     )
 )]
 
+pub mod bends;
 pub mod brep;
 pub mod fit;
 pub mod freeform;
