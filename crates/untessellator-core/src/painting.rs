@@ -33,7 +33,8 @@ pub struct Region {
 /// Facets between two progress reports.
 const WATCH_EVERY: usize = 4096;
 /// A facet both regions' surfaces hold moves to the one it lies closer to by its face distance by more than this
-/// fraction of the mesh's tolerance (Game::step_watched): closer by less is the mesh's rounding, left to compactness.
+/// fraction of the mesh's tolerance, never to one it lies farther from by more (Game::step_watched): between, the
+/// mesh's rounding, compactness decides.
 const CLAIM_MARGIN: f64 = 0.1;
 const CURVED_SEED: usize = 6;
 /// A patch spreads across edges bending up to this (degrees); more is a crease between two surfaces.
@@ -844,7 +845,8 @@ impl Game {
     /// [`Game::step`], asking `watch`.
     ///
     /// A facet both regions' surfaces hold moves to the one it lies closer to by its face distance by more than
-    /// CLAIM_MARGIN of the tolerance; the reverse is then farther, so never made.
+    /// CLAIM_MARGIN of the tolerance, never to one it lies farther from by more; the reverse is then farther, so never
+    /// made.
     fn step_watched(&mut self, mesh: &Mesh, watch: &Watch) -> Option<(usize, usize)> {
         while let Some((u, i)) = self.claims.pop_front() {
             if watch.ticks(1) {
@@ -852,8 +854,8 @@ impl Game {
             }
             // ONE WAY. A facet no region has, this region's surface holding it; or another region's: where its own
             // surface no longer holds it and it lies closer to this one; where both hold it and it lies clearly closer
-            // to this one by its face distance; or where both hold it, this one within the mesh's tolerance, and the two
-            // outlines get more compact (compacts: the outline outranks how close each surface lies, within tolerance). The reverse of a move is so
+            // to this one by its face distance; or where both hold it, it lies about as close to either, this one within
+            // the mesh's tolerance, and the two outlines get more compact (compacts: the outline outranks how close each surface lies, within tolerance). The reverse of a move is so
             // refused (its outlines less compact, or a facet its claimer does not hold), and a facet never goes back to
             // the region it was claimed from; each facet once an overfill, so the claims end
             let j = self.fill.owner.get(u).copied().unwrap_or(usize::MAX);
@@ -871,15 +873,23 @@ impl Game {
                     if corner_dist(u, mesh, &a.surface) >= corner_dist(u, mesh, &b.surface) {
                         continue;
                     }
-                } else if face_distance(u, mesh, &a.surface) + CLAIM_MARGIN * mesh.exact() >= face_distance(u, mesh, &b.surface) {
-                    // both holding it, and it lies not clearly closer to this one by its face distance (its edges'
-                    // midpoints too: a facet with its corners on a rim lies off the curve between them): for
-                    // compactness alone, only onto a surface within the mesh's tolerance of it (a region's own may be
-                    // wider): the outline bought with no deviation past the one asked for
-                    if !holds_face(u, mesh, &a.surface, mesh.exact(), face_tol) || !self.compacts(u, i, j, mesh) {
+                } else {
+                    // both holding it: by its face distance (its edges' midpoints too: a facet with its corners on a
+                    // rim lies off the curve between them), onto this one where it lies clearly closer to it; never
+                    // where clearly farther; about as close (the mesh's rounding), for compactness alone, only onto a
+                    // surface within the mesh's tolerance of it (a region's own may be wider): the outline bought with
+                    // no deviation past the one asked for
+                    let (fa, fb) = (face_distance(u, mesh, &a.surface), face_distance(u, mesh, &b.surface));
+                    let margin = CLAIM_MARGIN * mesh.exact();
+                    if fa > fb + margin {
                         continue;
                     }
-                    self.compacted += 1;
+                    if fa + margin >= fb {
+                        if !holds_face(u, mesh, &a.surface, mesh.exact(), face_tol) || !self.compacts(u, i, j, mesh) {
+                            continue;
+                        }
+                        self.compacted += 1;
+                    }
                 }
             }
             if j != usize::MAX
@@ -1093,21 +1103,35 @@ impl Game {
         retyped
     }
 
-    /// Each region with fewer vertices inside it (each a corner of 3 or more of its facets) than its kind needs
-    /// (inner_corners) given up, its facets unpainted: claims took the facets it was read on, and a surface of that kind
+    /// Each connected part of a region (each becomes a group of its own) with fewer vertices inside it (each a corner of 3
+    /// or more of its facets) than its kind needs (inner_corners), or whose profile circle is not seen in them
+    /// (profile_seen), given up, its facets unpainted: claims took the facets it was read on, and a surface of that kind
     /// is no longer seen in the rest.
     fn release_unsupported(&mut self, mesh: &Mesh, pass: usize, watch: &Watch) {
         for i in watch.indices(self.fill.regions.len()) {
             if self.fill.count.get(i).is_none_or(|&c| c == 0) {
                 continue;
             }
-            let Some(kind) = self.fill.regions.get(i).map(|v| v.surface.kind()) else { continue };
-            let mine = self.fill.facets(i, watch);
-            if mesh.shared_corners(&mine, inner_corners(kind), watch) {
+            let Some(surface) = self.fill.regions.get(i).map(|v| v.surface) else { continue };
+            let kind = surface.kind();
+            if kind == Kind::Plane {
                 continue;
             }
-            watch.note(|| format!("pass {pass} gives up region {i}: a {} on {} facets, too few inner vertices for it", kind.name(), mine.len()));
-            self.fill.release(i, &mine, mesh, watch);
+            // each connected part on its own: each becomes a group of its own (parts_painted)
+            let mine = self.fill.facets(i, watch);
+            for part in mesh.parts(&mine, watch) {
+                if mesh.shared_corners(&part, inner_corners(kind), watch) && profile_seen(&surface, &part, mesh, watch) {
+                    continue;
+                }
+                watch.note(|| {
+                    format!(
+                        "pass {pass} gives up {} of region {i}'s facets: a {} part too few inner vertices or profile points for it",
+                        part.len(),
+                        kind.name()
+                    )
+                });
+                self.fill.release(i, &part, mesh, watch);
+            }
         }
     }
 
@@ -1324,29 +1348,13 @@ impl Game {
                 // the two as one, fitted as every kind; of the fits holding every facet of both, the simplest, unless
                 // a more complex one is at least MERGE_DEVIATION_GAIN times closer (its worst corner); none: no merge
                 let both: Vec<usize> = if near { mine.iter().chain(&theirs).copied().collect() } else { Vec::new() };
-                let mut surface: Option<(Surface, f64)> = None;
-                for kind in KINDS.into_iter().filter(|_| near) {
-                    let Some(fit) = fit_region_as(kind, &both, mesh, watch) else { continue };
-                    if !super::scaffold::surface_plausible(&fit.surface, mesh) || !holds_all_faces(&fit.surface, &both, mesh, tol, face_tol, watch) {
-                        continue;
-                    }
-                    let worst = watch.watched(&both).map(|&t| corner_dist(t, mesh, &fit.surface)).fold(0.0, f64::max);
-                    if surface.is_none_or(|(_, w)| w >= MERGE_DEVIATION_GAIN * worst) {
-                        surface = Some((fit.surface, worst));
-                    }
-                    // a fit this close is the mesh's rounding: a more complex kind closer still is not seen in the
-                    // facets, and is not fitted
-                    if surface.is_some_and(|(_, w)| w < MERGE_NOISE * tol) {
-                        break;
-                    }
-                }
-                let surface = surface.map(|(s, _)| Some(s));
+                let surface = if near { merged_fit(&both, mesh, face_tol, watch) } else { None };
                 let Some(surface) = surface else {
                     let at = self.fill.count.get(j).copied().unwrap_or(0);
                     self.unmerged.insert((i, j), (at, a));
                     continue;
                 };
-                self.fill.merge(j, i, surface, &theirs, mesh, &self.bar, watch);
+                self.fill.merge(j, i, Some(surface), &theirs, mesh, &self.bar, watch);
                 self.merged += 1;
                 mine.extend_from_slice(&theirs);
                 if self.fill.regions.get(i).is_some_and(|v| v.surface.kind() != a) {
@@ -1484,8 +1492,10 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
         }
         match alive {
             Some(s) => last = Some((region.len(), s)),
-            // dead after living: the region crossed into another surface
-            None if last.is_some() => break,
+            // dead after living: the region crossed into another surface, unless a curve holds it all but is not yet
+            // seen in it (curve_unseen: two bands of one curved face, each flat or conical); grown on
+            None if last.is_some() && !curve_unseen(&region, mesh, face_tol, watch) => break,
+            None if last.is_some() => {}
             // none yet: a small region is read wrong as often as not (a strip along a fillet gives any axis);
             // grown further, up to EXPLORE_BLIND
             None if region.len() >= EXPLORE_BLIND => break,
@@ -1663,13 +1673,91 @@ fn inner_corners(kind: Kind) -> usize {
     }
 }
 
+/// Regions merged as one (Game::merge_neighbours): `tris` fitted as every kind; of the fits holding every facet within
+/// the tolerance (facing along), the simplest, unless a more complex one is at least MERGE_DEVIATION_GAIN times closer
+/// (its worst corner); none tried past one within MERGE_NOISE of the tolerance.
+fn merged_fit(tris: &[usize], mesh: &Mesh, face_tol: FaceTol, watch: &Watch) -> Option<Surface> {
+    let tol = mesh.exact();
+    let mut surface: Option<(Surface, f64)> = None;
+    for kind in KINDS {
+        let Some(fit) = fit_region_as(kind, tris, mesh, watch) else { continue };
+        if !super::scaffold::surface_plausible(&fit.surface, mesh) || !holds_all_faces(&fit.surface, tris, mesh, tol, face_tol, watch) {
+            continue;
+        }
+        let worst = watch.watched(tris).map(|&t| corner_dist(t, mesh, &fit.surface)).fold(0.0, f64::max);
+        if surface.is_none_or(|(_, w)| w >= MERGE_DEVIATION_GAIN * worst) {
+            surface = Some((fit.surface, worst));
+        }
+        // a fit this close is the mesh's rounding: a more complex kind closer still is not seen in the facets, and is
+        // not fitted
+        if surface.is_some_and(|(_, w)| w < MERGE_NOISE * tol) {
+            break;
+        }
+    }
+    surface.map(|(s, _)| s)
+}
+
+/// Whether a curve with a profile circle (a cylinder, a torus) holds every facet of `tris` within the tolerance but
+/// passes through too few distinct points of them to be seen in them (profile_seen).
+fn curve_unseen(tris: &[usize], mesh: &Mesh, face_tol: FaceTol, watch: &Watch) -> bool {
+    [Kind::Cylinder, Kind::Torus].into_iter().any(|kind| {
+        mesh.shared_corners(tris, inner_corners(kind), watch)
+            && fit_freely(kind, tris, mesh, watch).is_some_and(|f| {
+                super::scaffold::surface_plausible(&f.surface, mesh)
+                    && !profile_seen(&f.surface, tris, mesh, watch)
+                    && holds_all_faces(&f.surface, tris, mesh, mesh.exact(), face_tol, watch)
+            })
+    })
+}
+
+/// The distinct points a circle of a surface's profile needs among a patch's vertices before the patch is read as it:
+/// one more than pass through it whatever it is (any 3 points lie on a circle), so the circle is seen in the facets,
+/// not made up between them (two strips of flat facets read as a cylinder, a frustum's two rims as a torus).
+const PROFILE_POINTS: usize = 4;
+
+/// Whether `s`'s profile circle (a cylinder's cross-section, a torus's tube) passes through at least PROFILE_POINTS
+/// distinct points of `tris`' vertices (apart by more than SHORT_REACH x the tolerance); any other kind: true.
+fn profile_seen(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool {
+    let flat = |q: V3| -> Option<V3> {
+        match *s {
+            Surface::Cylinder { axis, point, .. } => {
+                let d = sub(q, point);
+                Some(sub(d, scale(axis, dot(d, axis))))
+            }
+            Surface::Torus { axis, center, .. } => {
+                let d = sub(q, center);
+                let z = dot(d, axis);
+                Some([norm(sub(d, scale(axis, z))), z, 0.0])
+            }
+            Surface::Plane { .. } | Surface::Cone { .. } | Surface::Sphere { .. } => None,
+        }
+    };
+    if flat(mesh.corner(0, 0)).is_none() || mesh.count == 0 {
+        return true;
+    }
+    let apart = SHORT_REACH * mesh.exact();
+    let mut seen: Vec<V3> = Vec::new();
+    for &t in watch.watched(tris) {
+        for k in 0..3 {
+            let Some(p) = flat(mesh.corner(t, k)) else { return true };
+            if seen.iter().all(|&o| norm(sub(o, p)) > apart) {
+                seen.push(p);
+                if seen.len() >= PROFILE_POINTS {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// `kind` fitted on `tris` (fit::fit_region_as), none where the patch has fewer inner vertices than the kind needs
-/// (inner_corners).
+/// (inner_corners) or its profile circle is not seen in them (profile_seen).
 fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
     if !mesh.shared_corners(tris, inner_corners(kind), watch) {
         return None;
     }
-    fit_freely(kind, tris, mesh, watch)
+    fit_freely(kind, tris, mesh, watch).filter(|f| profile_seen(&f.surface, tris, mesh, watch))
 }
 
 /// `kind` fitted on `tris` about `axis` (sketch::about), none where the patch has fewer inner vertices than the kind
@@ -1678,7 +1766,7 @@ fn about(kind: Kind, tris: &[usize], mesh: &Mesh, axis: &Axis, watch: &Watch) ->
     if !mesh.shared_corners(tris, inner_corners(kind), watch) {
         return None;
     }
-    about_freely(kind, tris, mesh, axis, watch)
+    about_freely(kind, tris, mesh, axis, watch).filter(|s| profile_seen(s, tris, mesh, watch))
 }
 
 /// `kind` fitted on `tris` freely, then (a curved kind) about each of the axes `near` (indices into `axes`), each with
