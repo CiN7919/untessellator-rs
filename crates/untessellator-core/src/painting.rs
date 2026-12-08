@@ -790,6 +790,9 @@ struct Game {
     /// The regions that did not merge into a region (Game::merge_neighbours): (it, the neighbour), the neighbour's size and
     /// this region's kind then.
     unmerged: HashMap<(usize, usize), (usize, Kind)>,
+    /// Each region no simpler kind held (Game::simplify_kinds), with its facet count then: tried again only once it
+    /// has changed.
+    unsimplified: HashMap<usize, usize>,
 }
 
 impl Game {
@@ -807,6 +810,7 @@ impl Game {
             retyped: 0,
             explored: 0,
             unmerged: HashMap::new(),
+            unsimplified: HashMap::new(),
         }
     }
 
@@ -919,6 +923,7 @@ impl Game {
         let mut work = 0usize;
         let mut charge = watch.charge("the game's fill");
         self.run(mesh, &mut charge, watch);
+        self.simplify_kinds(mesh, 1, watch);
         self.release_unsupported(mesh, 1, watch);
         self.seed_unpainted(mesh, order, budget, &mut work, &mut charge, true, watch);
         // the passes: the first, the fill above; then, up to `passes` in all, reclaiming each region's neighbours (each
@@ -941,6 +946,7 @@ impl Game {
             }
             // last, the regions left too small for their kind given up, and the facets no region took seeded as in the
             // first pass, and filled
+            self.simplify_kinds(mesh, pass, watch);
             self.release_unsupported(mesh, pass, watch);
             let regions_before = self.fill.regions.len();
             self.seed_unpainted(mesh, order, budget, &mut work, &mut charge, false, watch);
@@ -1027,6 +1033,61 @@ impl Game {
             }
             self.run(mesh, charge, watch);
         }
+    }
+
+    /// Each region with a facet past its tolerance by face distance (its chords' sag) on a simpler kind where one holds
+    /// every facet it has (within its tolerance, by face distance too) and lies closer to them by the farthest face
+    /// distance: claims leave a region with fewer facets than it was read
+    /// on, and those may be flat or round however the whole was. The simplest such kind (fit_region_as: none on too few
+    /// inner vertices). Returns how many were retyped.
+    fn simplify_kinds(&mut self, mesh: &Mesh, pass: usize, watch: &Watch) -> usize {
+        let face_tol = self.fill.face_tol;
+        let mut retyped = 0;
+        for i in watch.indices(self.fill.regions.len()) {
+            if self.fill.count.get(i).is_none_or(|&c| c == 0) {
+                continue;
+            }
+            let Some(v) = self.fill.regions.get(i) else { continue };
+            let (surface, tol) = (v.surface, v.tol);
+            let kind = surface.kind();
+            let count = self.fill.count.get(i).copied().unwrap_or(0);
+            if kind == Kind::Plane || self.unsimplified.get(&i) == Some(&count) {
+                continue;
+            }
+            let mine = self.fill.facets(i, watch);
+            let farthest = |s: &Surface| watch.watched(&mine).map(|&t| face_distance(t, mesh, s)).fold(0.0, f64::max);
+            let now = farthest(&surface);
+            // within its tolerance everywhere: no simpler kind lies much closer
+            if now <= tol {
+                self.unsimplified.insert(i, count);
+                continue;
+            }
+            let simpler = KINDS.into_iter().filter(|k| k.rank() < kind.rank()).find_map(|k| {
+                let fit = fit_region_as(k, &mine, mesh, watch)?;
+                (super::scaffold::surface_plausible(&fit.surface, mesh)
+                    && holds_all_faces(&fit.surface, &mine, mesh, tol, face_tol, watch)
+                    && farthest(&fit.surface) < now)
+                    .then_some(fit.surface)
+            });
+            let Some(s) = simpler else {
+                self.unsimplified.insert(i, count);
+                continue;
+            };
+            watch.note(|| {
+                format!(
+                    "pass {pass} retypes region {i} from {} to {} on its {} facets: a simpler kind holds them",
+                    kind.name(),
+                    s.kind().name(),
+                    mine.len()
+                )
+            });
+            if let Some(r) = self.fill.regions.get_mut(i) {
+                r.surface = s;
+            }
+            retyped += 1;
+        }
+        self.retyped += retyped;
+        retyped
     }
 
     /// Each region with fewer vertices inside it (each a corner of 3 or more of its facets) than its kind needs
