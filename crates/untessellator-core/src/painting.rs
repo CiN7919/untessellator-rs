@@ -1355,6 +1355,18 @@ impl Game {
                 let near = strips || reaches(&va.surface, &theirs) || reaches(&vb.surface, &mine);
                 // the two as one, fitted as every kind; of the fits holding every facet of both, the simplest, unless
                 // a more complex one is at least MERGE_DEVIATION_GAIN times closer (its worst corner); none: no merge
+                // this region's own surface already holding every facet of the neighbour within the mesh's tolerance
+                // (facing along): it takes them on it, not fitted again (the fill refits it as it grows)
+                if near && holds_all_faces(&va.surface, &theirs, mesh, tol, face_tol, watch) {
+                    self.fill.merge(j, i, None, &theirs, mesh, &self.bar, watch);
+                    self.merged += 1;
+                    mine.extend_from_slice(&theirs);
+                    fresh.extend_from_slice(&theirs);
+                    if watch.stopped() {
+                        return;
+                    }
+                    continue;
+                }
                 let both: Vec<usize> = if near { mine.iter().chain(&theirs).copied().collect() } else { Vec::new() };
                 let surface = if near { merged_fit(&both, mesh, face_tol, watch) } else { None };
                 let Some(surface) = surface else {
