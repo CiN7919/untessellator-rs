@@ -71,9 +71,9 @@ pub fn surfaces_traced(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<
 /// How the regions are read ([`surfaces_set`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
-    /// Whether the sketch's scaffold planes play a part (by default not): each face plane set aside as a region of its
-    /// own, and walls for the fill, every scaffold plane as if it went on without end (without them, the sketch's
-    /// axes, profiles and fillet strips still seed regions).
+    /// Whether the sketch (sketch.rs) is read at all (by default not): its scaffold planes, each face plane set aside
+    /// as a region of its own and walls for the fill, every scaffold plane as if it went on without end, and its axes,
+    /// profiles and fillet strips seeding regions. Without it every region is explored from the facets alone.
     pub scaffold: bool,
     /// The most regions passes ([`PASSES`]): the first fill, then reclaiming passes while one makes the outlines
     /// shorter or the deviation lower (1: the fill alone).
@@ -118,12 +118,15 @@ pub fn surfaces_set(mesh: &Mesh, watch: &Watch, settings: &Settings, trace: &Tra
 /// Error::Cancelled once `watch` says so.
 pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings: &Settings, trace: &Trace) -> Result<(Vec<Region>, f64), Error> {
     watch.hold(Holder::Mesh, mesh.bytes())?;
-    // the sketch (sketch.rs): its scaffold face planes are regions of their own, the rest is painted without them
-    let sketched = super::sketch::sketch(mesh, watch, trace)?;
+    // the sketch (sketch.rs), with the scaffold only: its scaffold face planes are regions of their own, the rest is
+    // painted without them; without it, nothing sketched
+    let sketched = if settings.scaffold {
+        super::sketch::sketch(mesh, watch, trace)?
+    } else {
+        super::sketch::Sketch { axes: Vec::new(), profiles: Vec::new(), fillets: Vec::new(), face_planes: Vec::new(), loop_planes: Vec::new() }
+    };
     watch.hold(Holder::Sketch, sketched.bytes(watch))?;
     let super::sketch::Sketch { axes, profiles, fillets, face_planes: planes, loop_planes } = sketched;
-    // without the scaffold: no face plane set aside, no walls
-    let (planes, loop_planes) = if settings.scaffold { (planes, loop_planes) } else { (Vec::new(), Vec::new()) };
     // the first fill's walls: every scaffold plane, as if it went on without end
     let walls: Vec<Surface> = watch.watched(&planes).map(|f| f.surface).chain(watch.watched(&loop_planes).map(|l| l.surface)).collect();
     let tol = mesh.exact();

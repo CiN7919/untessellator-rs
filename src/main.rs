@@ -45,9 +45,9 @@ Options:
                     and report the solid. A mesh that is no solid (open, not manifold, a body enclosing no
                     volume) is refused first, before painting, its defects counted, and nothing is written
   --threads <n>     paint on n threads (default: $RAYON_NUM_THREADS, else every core); the result is the same
-  --scaffold        paint with the scaffold planes: each face plane set aside as a region of its own, and walls for
-                    the fill (by default without them; the sketch's axes, profiles and fillet strips seed regions
-                    either way)
+  --scaffold        paint with the sketch: each scaffold face plane set aside as a region of its own, walls for
+                    the fill, and its axes, profiles and fillet strips seeding regions (by default no sketch: every
+                    region explored from the facets alone)
   --passes <n>      at most n regions passes: the first fill, then passes reclaiming neighbours while one makes
                     the outlines shorter or the deviation lower (default 8; 1: the fill alone)
   --face-tol <mm>   the face tolerance: how far a facet's edges' midpoints may lie from the surface holding it
