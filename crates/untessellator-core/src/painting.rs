@@ -5,7 +5,7 @@
 //! where one fit holds both, facets claimed past it where they fit it better or make the two more compact. The regions
 //! go to the painting as those passes leave them.
 
-use super::fit::{Fit, fit_region_as};
+use super::fit::{Fit, fit_region_as as fit_freely};
 use super::geom::*;
 use super::measurements::{
     FaceTol, corner_dist, face_distance, grown_outline, holds_all_faces, holds_face, lies_along, outline_ratio, owners_perimeter, shared_edge,
@@ -14,7 +14,7 @@ use super::measurements::{
 use super::mesh::{Mesh, exact_key};
 use super::paint::{Group, Painted};
 use super::scaffold::{Outcome, Step, Trace, built};
-use super::sketch::{Axis, about, axes_near};
+use super::sketch::{Axis, about as about_freely, axes_near};
 use super::surface::{Kind, Surface};
 use super::watch::{Error, Holder, Stage, Watch};
 use std::collections::{HashMap, HashSet};
@@ -910,6 +910,7 @@ impl Game {
         let mut work = 0usize;
         let mut charge = watch.charge("the game's fill");
         self.run(mesh, &mut charge, watch);
+        self.release_unsupported(mesh, 1, watch);
         self.seed_unpainted(mesh, order, budget, &mut work, &mut charge, true, watch);
         // the passes: the first, the fill above; then, up to `passes` in all, reclaiming each region's neighbours (each
         // region in turn overfilling, then the fill), while one makes the outlines shorter, the deviation or the face
@@ -929,7 +930,9 @@ impl Game {
                 moved += self.claims.len();
                 self.run(mesh, &mut charge, watch);
             }
-            // last, the facets no region took seeded as in the first pass, and filled
+            // last, the regions left too small for their kind given up, and the facets no region took seeded as in the
+            // first pass, and filled
+            self.release_unsupported(mesh, pass, watch);
             let regions_before = self.fill.regions.len();
             self.seed_unpainted(mesh, order, budget, &mut work, &mut charge, false, watch);
             if !watch.stopped() {
@@ -1014,6 +1017,24 @@ impl Game {
                 self.fill.add(v, &[t], 1, mesh, &self.bar, watch);
             }
             self.run(mesh, charge, watch);
+        }
+    }
+
+    /// Each region with fewer vertices inside it (each a corner of 3 or more of its facets) than its kind needs
+    /// (inner_corners) given up, its facets unpainted: claims took the facets it was read on, and a surface of that kind
+    /// is no longer seen in the rest.
+    fn release_unsupported(&mut self, mesh: &Mesh, pass: usize, watch: &Watch) {
+        for i in watch.indices(self.fill.regions.len()) {
+            if self.fill.count.get(i).is_none_or(|&c| c == 0) {
+                continue;
+            }
+            let Some(kind) = self.fill.regions.get(i).map(|v| v.surface.kind()) else { continue };
+            let mine = self.fill.facets(i, watch);
+            if mesh.shared_corners(&mine, inner_corners(kind), watch) {
+                continue;
+            }
+            watch.note(|| format!("pass {pass} gives up region {i}: a {} on {} facets, too few inner vertices for it", kind.name(), mine.len()));
+            self.fill.release(i, &mine, mesh, watch);
         }
     }
 
@@ -1556,6 +1577,35 @@ fn size_crease(t: usize, u: usize, mesh: &Mesh) -> bool {
     }
     let (wt, wu) = (local_width(t, mesh), local_width(u, mesh));
     wt.min(wu) > 0.0 && wt.max(wu) > SIZE_CREASE * wt.min(wu)
+}
+
+/// The vertices a curved kind of two curvatures needs inside a patch (each a corner of 3 or more of its facets) before
+/// a patch is read as it: a sphere bends every way at once, so a strip of facets one wide, each edge a chord of some
+/// circle, fits one; a torus bends two ways, so needs a vertex inside its patch along each.
+fn inner_corners(kind: Kind) -> usize {
+    match kind {
+        Kind::Sphere => 1,
+        Kind::Torus => 2,
+        Kind::Plane | Kind::Cylinder | Kind::Cone => 0,
+    }
+}
+
+/// `kind` fitted on `tris` (fit::fit_region_as), none where the patch has fewer inner vertices than the kind needs
+/// (inner_corners).
+fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
+    if !mesh.shared_corners(tris, inner_corners(kind), watch) {
+        return None;
+    }
+    fit_freely(kind, tris, mesh, watch)
+}
+
+/// `kind` fitted on `tris` about `axis` (sketch::about), none where the patch has fewer inner vertices than the kind
+/// needs (inner_corners).
+fn about(kind: Kind, tris: &[usize], mesh: &Mesh, axis: &Axis, watch: &Watch) -> Option<Surface> {
+    if !mesh.shared_corners(tris, inner_corners(kind), watch) {
+        return None;
+    }
+    about_freely(kind, tris, mesh, axis, watch)
 }
 
 /// `kind` fitted on `tris` freely, then (a curved kind) about each of the axes `near` (indices into `axes`), each with

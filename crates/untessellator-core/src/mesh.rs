@@ -193,6 +193,29 @@ impl Mesh {
         out
     }
 
+    /// Whether at least `need` vertices of `tris` are each a corner of 3 or more of them (a vertex inside the patch, the
+    /// facets round it), counted until `need` are found (its loop counted to `watch`).
+    pub fn shared_corners(&self, tris: &[usize], need: usize, watch: &Watch) -> bool {
+        if need == 0 {
+            return true;
+        }
+        let mut seen: HashMap<[u64; 3], u8> = HashMap::new();
+        let mut found = 0;
+        for &t in watch.watched(tris) {
+            for k in 0..3 {
+                let n = seen.entry(exact_key(self.corner(t, k))).or_insert(0);
+                *n = n.saturating_add(1);
+                if *n == 3 {
+                    found += 1;
+                    if found >= need {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     #[inline]
     pub fn corner(&self, t: usize, k: usize) -> V3 {
         let o = t * 9 + k * 3;
