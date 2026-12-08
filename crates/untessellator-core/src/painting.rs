@@ -32,6 +32,9 @@ pub struct Region {
 
 /// Facets between two progress reports.
 const WATCH_EVERY: usize = 4096;
+/// A facet both regions' surfaces hold moves to the one it lies closer to by its face distance by more than this
+/// fraction of the mesh's tolerance (Game::step_watched): closer by less is the mesh's rounding, left to compactness.
+const CLAIM_MARGIN: f64 = 0.1;
 const CURVED_SEED: usize = 6;
 /// A patch spreads across edges bending up to this (degrees); more is a crease between two surfaces.
 const BEND_MAX: f64 = 75.0;
@@ -832,13 +835,17 @@ impl Game {
     }
 
     /// [`Game::step`], asking `watch`.
+    ///
+    /// A facet both regions' surfaces hold moves to the one it lies closer to by its face distance by more than
+    /// CLAIM_MARGIN of the tolerance; the reverse is then farther, so never made.
     fn step_watched(&mut self, mesh: &Mesh, watch: &Watch) -> Option<(usize, usize)> {
         while let Some((u, i)) = self.claims.pop_front() {
             if watch.ticks(1) {
                 return None;
             }
             // ONE WAY. A facet no region has, this region's surface holding it; or another region's: where its own
-            // surface no longer holds it and it lies closer to this one, or where both hold it, this one within the mesh's tolerance, and the two
+            // surface no longer holds it and it lies closer to this one; where both hold it and it lies clearly closer
+            // to this one by its face distance; or where both hold it, this one within the mesh's tolerance, and the two
             // outlines get more compact (compacts: the outline outranks how close each surface lies, within tolerance). The reverse of a move is so
             // refused (its outlines less compact, or a facet its claimer does not hold), and a facet never goes back to
             // the region it was claimed from; each facet once an overfill, so the claims end
@@ -857,8 +864,10 @@ impl Game {
                     if corner_dist(u, mesh, &a.surface) >= corner_dist(u, mesh, &b.surface) {
                         continue;
                     }
-                } else {
-                    // for compactness alone, only onto a surface within the mesh's tolerance of it (a region's own may be
+                } else if face_distance(u, mesh, &a.surface) + CLAIM_MARGIN * mesh.exact() >= face_distance(u, mesh, &b.surface) {
+                    // both holding it, and it lies not clearly closer to this one by its face distance (its edges'
+                    // midpoints too: a facet with its corners on a rim lies off the curve between them): for
+                    // compactness alone, only onto a surface within the mesh's tolerance of it (a region's own may be
                     // wider): the outline bought with no deviation past the one asked for
                     if !holds_face(u, mesh, &a.surface, mesh.exact(), face_tol) || !self.compacts(u, i, j, mesh) {
                         continue;
