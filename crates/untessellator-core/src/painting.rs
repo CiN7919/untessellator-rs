@@ -471,6 +471,8 @@ pub struct Fill {
     members: Vec<Vec<usize>>,
     /// The regions that gained or lost facets to claims since they were last fitted (Fill::settle).
     unsettled: std::collections::BTreeSet<usize>,
+    /// Each facet's region it was last claimed from (Game::step_watched), usize::MAX when none: it never goes back.
+    left: Vec<usize>,
 }
 
 impl Fill {
@@ -488,6 +490,7 @@ impl Fill {
             refitted: 0,
             members: Vec::new(),
             unsettled: Default::default(),
+            left: vec![usize::MAX; mesh.count],
         }
     }
 
@@ -716,7 +719,7 @@ impl Fill {
 
     fn bytes(&self) -> usize {
         self.border.capacity() * std::mem::size_of::<(u64, std::cmp::Reverse<u64>, usize, usize)>()
-            + self.owner.len() * std::mem::size_of::<usize>()
+            + (self.owner.len() + self.left.len()) * std::mem::size_of::<usize>()
             + self.members.iter().map(|m| m.len() * std::mem::size_of::<usize>()).sum::<usize>()
     }
 
@@ -772,7 +775,7 @@ struct Game {
     fill: Fill,
     /// Facets an overfill claims, each for its region, the nearest ring first (taken before the fill goes on).
     claims: std::collections::VecDeque<(usize, usize)>,
-    /// The claims made for compactness alone (Game::transfer_compacts); the facets claimed this overfill.
+    /// The claims made for compactness (Game::compacts); the facets claimed this overfill.
     compacted: usize,
     moved: HashSet<usize>,
     /// How many groups merged whole into another (Game::merge_neighbours).
@@ -834,21 +837,39 @@ impl Game {
             if watch.ticks(1) {
                 return None;
             }
-            // another region's facet where it lies closer to this region's surface than to its own (its deviation goes
-            // down, and the region it leaves loses a facet it held worse), or where both regions stay within the mesh's
-            // tolerance after it and the two outlines get more compact (transfer_compacts); each facet once an
-            // overfill, so the claims end
+            // ONE WAY. A facet no region has, this region's surface holding it; or another region's: where its own
+            // surface no longer holds it and it lies closer to this one, or where both hold it, this one within the mesh's tolerance, and the two
+            // outlines get more compact (compacts: the outline outranks how close each surface lies, within tolerance). The reverse of a move is so
+            // refused (its outlines less compact, or a facet its claimer does not hold), and a facet never goes back to
+            // the region it was claimed from; each facet once an overfill, so the claims end
             let j = self.fill.owner.get(u).copied().unwrap_or(usize::MAX);
-            if j == i || !self.moved.insert(u) {
+            if j == i || !self.moved.insert(u) || self.fill.left.get(u) == Some(&i) {
                 continue;
             }
-            if let (Some(a), Some(b)) = (self.fill.regions.get(i), self.fill.regions.get(j))
-                && corner_dist(u, mesh, &a.surface) >= corner_dist(u, mesh, &b.surface)
-            {
-                if !self.transfer_compacts(u, i, j, mesh, watch) {
-                    continue;
+            let face_tol = self.fill.face_tol;
+            let Some(a) = self.fill.regions.get(i) else { continue };
+            if !holds_face(u, mesh, &a.surface, a.tol, face_tol) {
+                continue;
+            }
+            if let Some(b) = self.fill.regions.get(j) {
+                // its own surface no longer holding it: onto this one only if it lies closer to it
+                if !holds_face(u, mesh, &b.surface, b.tol, face_tol) {
+                    if corner_dist(u, mesh, &a.surface) >= corner_dist(u, mesh, &b.surface) {
+                        continue;
+                    }
+                } else {
+                    // for compactness alone, only onto a surface within the mesh's tolerance of it (a region's own may be
+                    // wider): the outline bought with no deviation past the one asked for
+                    if !holds_face(u, mesh, &a.surface, mesh.exact(), face_tol) || !self.compacts(u, i, j, mesh) {
+                        continue;
+                    }
+                    self.compacted += 1;
                 }
-                self.compacted += 1;
+            }
+            if j != usize::MAX
+                && let Some(l) = self.fill.left.get_mut(u)
+            {
+                *l = j;
             }
             self.fill.claim(u, i, mesh, &self.bar);
             // and on: each neighbour of it another region has that this region's surface holds (decided as it comes up)
@@ -1247,17 +1268,9 @@ impl Game {
         }
     }
 
-    /// Whether facet `u` going from region `j` to region `i` leaves both within the mesh's tolerance (the one asked for:
-    /// the worst corner of each one's facets after it), `u` lying along `i`'s surface (lies_along, by its face
-    /// distance), and makes the two more compact (the sum of their perimeters over their areas goes down).
-    fn transfer_compacts(&self, u: usize, i: usize, j: usize, mesh: &Mesh, watch: &Watch) -> bool {
-        let limit = mesh.exact();
-        let (Some(a), Some(b)) = (self.fill.regions.get(i), self.fill.regions.get(j)) else { return false };
-        let worst =
-            |k: usize, s: &Surface| self.fill.facets(k, watch).into_iter().filter(|&t| t != u).map(|t| corner_dist(t, mesh, s)).fold(0.0, f64::max);
-        if !holds_face(u, mesh, &a.surface, limit, self.fill.face_tol) || worst(i, &a.surface) > limit || worst(j, &b.surface) > limit {
-            return false;
-        }
+    /// Whether facet `u` going from region `j` to region `i` makes the two more compact: the sum of their perimeters
+    /// over their areas (outline_ratio) goes down.
+    fn compacts(&self, u: usize, i: usize, j: usize, mesh: &Mesh) -> bool {
         let (Some(&oi), Some(&oj)) = (self.fill.outline.get(i), self.fill.outline.get(j)) else { return false };
         let ni = grown_outline(oi, u, mesh, |n| self.fill.owner.get(n) == Some(&i));
         let nj = shrunk_outline(oj, u, mesh, |n| self.fill.owner.get(n) == Some(&j));
@@ -1266,9 +1279,9 @@ impl Game {
 
     /// The overfill of facet `t`'s region: first each group beside it merged whole where one fit holds both within the
     /// tolerance ([`Game::merge_neighbours`]); then OVERFILL_RINGS rings of facets past where it stopped, walls or not, every
-    /// one its surface holds (overfill_rings), claimed a step each ([`Game::step`]): one no region has, or another
-    /// region's that lies closer to this region's surface than to its own; from each, the region fills on, and claims on
-    /// into the other regions' facets beside it that it fits more closely, until none is left (the equilibrium). Returns how many facets it will claim, None when no region has `t`.
+    /// one its surface holds (overfill_rings), claimed a step each ([`Game::step_watched`], one way): one no region has,
+    /// or another region's its own surface no longer holds, or that makes the two outlines more compact; from each, the
+    /// region fills on, and claims on into the other regions' facets beside it, until none is left (the equilibrium). Returns how many facets it will claim, None when no region has `t`.
     fn overfill(&mut self, mesh: &Mesh, t: usize, watch: &Watch) -> Option<usize> {
         let i = *self.fill.owner.get(t).filter(|&&i| i != usize::MAX)?;
         self.merge_neighbours(i, mesh, watch);
