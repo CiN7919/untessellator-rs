@@ -718,7 +718,14 @@ fn run_set(set: &Set) {
     // the face scores over the annotated parts only (not a STEP that is a mesh or has no faces)
     let ok: Vec<&Row> = all_ok.iter().copied().filter(|r| r["labelled"] > 0.0).collect();
     let sum = |k: &str| ok.iter().map(|r| r[k]).sum::<f64>();
-    println!(
+    // the run's coverage, from its totals to the end, printed and kept for ci/coverage/ (coverage_file)
+    let mut coverage = String::new();
+    let mut say = |text: String| {
+        println!("{text}");
+        coverage.push_str(&text);
+        coverage.push('\n');
+    };
+    say(format!(
         "\n{}{}: {} parts in {:.0} s ({} not annotated: their STEP is a mesh or has no faces): {} faces found whole of {} \
          ({:.1}%), {} parts painted face for face, mean clean {:.1}%, typed {:.1}%, {} errors",
         set.name,
@@ -733,7 +740,7 @@ fn run_set(set: &Set) {
         100.0 * sum("clean") / ok.len() as f64,
         100.0 * sum("typed") / ok.len() as f64,
         results.len() - all_ok.len()
-    );
+    ));
     let header = format!(
         "# Deep CI baseline for tests/gallery ({}):\n\
          # shares of the labelled area; whole and faces are faces, counts 1 when groups match the STEP's faces by\n\
@@ -745,7 +752,7 @@ fn run_set(set: &Set) {
     // the parts to look at: not the original's faces, or with area doubtful, likely wrong or with no surface
     let review = review(&results);
     if !review.is_empty() {
-        println!("\nto review ({}):\n  {}", review.len(), review.join("\n  "));
+        say(format!("\nto review ({}):\n  {}", review.len(), review.join("\n  ")));
     }
     println!("this run: {}", report.display());
 
@@ -783,9 +790,10 @@ fn run_set(set: &Set) {
         rows.extend(groups::kept(&old, ran, exists).into_iter().map(|(n, r)| (n, Ok(r))));
         std::fs::write(set.baseline(), table(&rows, &header)).unwrap();
         if !stopped.is_empty() {
-            println!("\n{} part(s) over a limit, written as empty rows (0%):\n  {}", stopped.len(), stopped.join("\n  "));
+            say(format!("\n{} part(s) over a limit, written as empty rows (0%):\n  {}", stopped.len(), stopped.join("\n  ")));
         }
-        println!("wrote {}", set.baseline().display());
+        say(format!("wrote ci/{}", set.baseline));
+        write_coverage(set, only.is_none(), &coverage);
         return;
     }
     let (mut worse, mut notes) = (errors, time_notes);
@@ -807,8 +815,14 @@ fn run_set(set: &Set) {
         }
     }
     if !notes.is_empty() {
-        println!("\n{} change(s), not worse:\n  {}", notes.len(), notes.join("\n  "));
+        say(format!("\n{} change(s), not worse:\n  {}", notes.len(), notes.join("\n  ")));
     }
+    if worse.is_empty() {
+        say("\nno regression".to_string());
+    } else {
+        say(format!("\n{} regression(s) against ci/{}:\n  {}", worse.len(), set.baseline, worse.join("\n  ")));
+    }
+    write_coverage(set, only.is_none(), &coverage);
     assert!(
         worse.is_empty(),
         "\n{} regression(s) against ci/{}:\n  {}\nIf the change is intended, regenerate with \
@@ -817,6 +831,29 @@ fn run_set(set: &Set) {
         set.baseline,
         worse.join("\n  ")
     );
+}
+
+/// The file a set's coverage for this run's groups is kept in: ci/coverage/<set>-<groups>.txt (tracked by git, so
+/// a change's effect on the sets shows in its diff).
+fn coverage_file(set: &Set) -> PathBuf {
+    let stem = set.baseline.trim_end_matches("-baseline.tsv");
+    root().join(format!("ci/coverage/{stem}-{}.txt", groups::file_label()))
+}
+
+/// Writes `coverage` (a run's totals to its end) to the set's coverage file, for a run of whole groups (`whole`: no
+/// GALLERY_ONLY, which takes some parts only and would leave a partial account).
+fn write_coverage(set: &Set, whole: bool, coverage: &str) {
+    if !whole {
+        return;
+    }
+    let path = coverage_file(set);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match std::fs::write(&path, coverage.trim_start()) {
+        Ok(()) => println!("wrote {}", path.display()),
+        Err(e) => println!("note: {}: {e}", path.display()),
+    }
 }
 
 /// Whether the part in `dir` has a STEP whose faces are all analytic (groups::all_analytic); one that cannot be read

@@ -90,6 +90,13 @@ pub fn label() -> String {
     format!(" ({names}{})", if analytic_only() { "" } else { ", with freeform" })
 }
 
+/// What this run takes, for a file's name: "small", "small-medium", "all-freeform".
+pub fn file_label() -> String {
+    let names: Vec<&str> = selected().iter().map(|g| g.name()).collect();
+    let names = if names.len() == Group::ALL.len() { "all".to_string() } else { names.join("-") };
+    format!("{names}{}", if analytic_only() { "" } else { "-freeform" })
+}
+
 /// Whether a part of `triangles` is in a group this run takes.
 pub fn takes(triangles: u64) -> bool {
     selected().contains(&Group::of(triangles))

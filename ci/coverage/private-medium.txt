@@ -1,0 +1,240 @@
+private set (medium): 81 parts in 123 s (0 not annotated: their STEP is a mesh or has no faces): 56761 faces found whole of 71460 (79.4%), 23 parts painted face for face, mean clean 96.7%, typed 96.9%, 0 errors
+
+to review (58):
+  00001028_000     clean   5.0%  whole 10717/20664 groups 30372  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000643_000     clean  64.8%  whole   2/11  groups 197  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000384_005     clean  67.8%  whole  22/27  groups 286  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000985_008     clean  80.1%  whole 7246/10570 groups 13109  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001148_003     clean  88.1%  whole 220/235 groups 222  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000457_005     clean  90.5%  whole 14172/14825 groups 15214  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000529_001     clean  91.4%  whole 13594/13977 groups 14267  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001119_002     clean  91.9%  whole  29/30  groups 163  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000592_005     clean  93.9%  whole 435/459 groups 456  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000477_002     clean  94.0%  whole  46/50  groups 288  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000224_002     clean  94.0%  whole  48/52  groups 290  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000103_000     clean  94.9%  whole  12/13  groups  12  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000652_000     clean  95.1%  whole 117/119 groups 123  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000551_002     clean  96.2%  whole  29/29  groups  29  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000169_000     clean  97.6%  whole 260/287 groups 277  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000744_002     clean  97.6%  whole 117/131 groups 119  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000136_001     clean  97.8%  whole  22/26  groups  55  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000532_004     clean  98.9%  whole  68/68  groups  68  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000554_005     clean  99.4%  whole 107/109 groups 108  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000115_007     clean  99.4%  whole 181/187 groups 210  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001066_000     clean  99.5%  whole 179/179 groups 180  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000759_006     clean  99.7%  whole  25/27  groups  31  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000376_009     clean  99.7%  whole 203/233 groups 207  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000682_000     clean  99.7%  whole  36/37  groups 295  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000353_009     clean  99.7%  whole 398/408 groups 398  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000385_006     clean  99.7%  whole  27/27  groups  27  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000701_000     clean  99.8%  whole  51/53  groups  93  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000327_000     clean  99.8%  whole 113/119 groups 115  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001145_000     clean  99.8%  whole 174/193 groups 191  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000528_000     clean  99.8%  whole 167/179 groups 169  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001082_005     clean  99.9%  whole  81/92  groups 120  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000947_006     clean 100.0%  whole  89/162 groups  93  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001131_003     clean 100.0%  whole 153/170 groups 154  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000553_004     clean 100.0%  whole 103/103 groups 223  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001101_005     clean 100.0%  whole  71/71  groups  72  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000332_000     clean 100.0%  whole   7/9   groups 122  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001059_000     clean 100.0%  whole 179/183 groups 180  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001072_006     clean 100.0%  whole 121/128 groups 141  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000322_017     clean 100.0%  whole 112/120 groups 124  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000350_006     clean 100.0%  whole 142/143 groups 145  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001068_002     clean 100.0%  whole 144/145 groups 155  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000965_004     clean 100.0%  whole 245/263 groups 245  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001110_000     clean 100.0%  whole 129/129 groups 159  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000628_000     clean 100.0%  whole 1322/1322 groups 1322  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001112_000     clean 100.0%  whole  41/41  groups  45  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001150_005     clean 100.0%  whole 115/118 groups 115  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000913_000     clean 100.0%  whole  26/26  groups  30  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001118_001     clean 100.0%  whole  29/29  groups  37  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001100_004     clean 100.0%  whole 139/139 groups 139  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000760_007     clean 100.0%  whole  10/10  groups  11  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000211_000     clean 100.0%  whole 101/101 groups 102  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000589_002     clean 100.0%  whole 118/118 groups 122  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000128_003     clean 100.0%  whole  57/57  groups  65  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000490_007     clean 100.0%  whole  36/36  groups  36  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000235_000     clean 100.0%  whole 329/329 groups 329  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000351_007     clean 100.0%  whole 211/211 groups 211  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000607_000     clean 100.0%  whole 998/998 groups 998  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000051_000     clean 100.0%  whole 117/117 groups 117  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+
+101 change(s), not worse:
+  private set: times not checked (CI, or UNTESSELLATOR_TIMING=off)
+  00000103_000: turns 12.000000000000036 -> 11.000000000000039 (smoother)
+  00000103_000: perimeter 0.40771762912396836 -> 0.3738076503206407 (shorter)
+  00000103_000: groups 13 -> 12
+  00000115_007: whole 177 -> 181 (better)
+  00000115_007: clean 0.9892685691540883 -> 0.9944643254118202 (better)
+  00000115_007: typed 0.9892685691540883 -> 0.9944643254118202 (better)
+  00000115_007: perimeter 2.297036926337599 -> 2.2799905708471777 (shorter)
+  00000115_007: groups 218 -> 210
+  00000128_003: turns 51.929057822563934 -> 48.311324454270206 (smoother)
+  00000128_003: perimeter 4.926288045344239 -> 4.926100413768517 (shorter)
+  00000136_001: turns 31.213354978450724 -> 29.275798148244267 (smoother)
+  00000136_001: groups 24 -> 55
+  00000169_000: turns 138.7071461433321 -> 133.79838369162476 (smoother)
+  00000169_000: perimeter 5.701416698166318 -> 5.633615161582331 (shorter)
+  00000169_000: groups 283 -> 277
+  00000224_002: whole 38 -> 48 (better)
+  00000224_002: perimeter 9.678909667525675 -> 8.750922453304744 (shorter)
+  00000224_002: groups 430 -> 290
+  00000238_001: perimeter 1.791304156092238 -> 1.791303093768327 (shorter)
+  00000321_016: counts 0 -> 1 (now the original's faces)
+  00000321_016: perimeter 1.7546228817440421 -> 1.753355675601937 (shorter)
+  00000321_016: groups 13 -> 12
+  00000322_017: turns 37.249268000941065 -> 37.23884443517103 (smoother)
+  00000322_017: groups 121 -> 124
+  00000327_000: whole 109 -> 113 (better)
+  00000327_000: clean 0.9948548358230177 -> 0.9981625342483036 (better)
+  00000327_000: turns 32.28028469075937 -> 27.36745423975187 (smoother)
+  00000327_000: perimeter 5.632063039541479 -> 5.612162976741385 (shorter)
+  00000327_000: groups 133 -> 115
+  00000332_000: groups 55 -> 122
+  00000350_006: turns 91.35413489533036 -> 91.33231146795822 (smoother)
+  00000350_006: groups 143 -> 145
+  00000376_009: clean 0.9695629599715004 -> 0.9973031956800464 (better)
+  00000376_009: typed 0.9695629599715004 -> 0.9973031956800464 (better)
+  00000384_005: groups 33 -> 286
+  00000391_000: whole 940 -> 996 (better)
+  00000391_000: clean 0.9944980084747329 -> 1.0000000000000249 (better)
+  00000457_005: perimeter 9.7151799514564 -> 9.52513957025356 (shorter)
+  00000457_005: groups 15429 -> 15214
+  00000477_002: whole 36 -> 46 (better)
+  00000477_002: perimeter 9.359673088978267 -> 8.431686046275452 (shorter)
+  00000477_002: groups 428 -> 288
+  00000528_000: turns 104.599356738297 -> 97.03542621220522 (smoother)
+  00000528_000: perimeter 36.96150818238002 -> 36.71728644865032 (shorter)
+  00000528_000: groups 179 -> 169
+  00000529_001: whole 13580 -> 13594 (better)
+  00000529_001: clean 0.912117525649621 -> 0.9138014117593254 (better)
+  00000529_001: turns 65.82736829092102 -> 65.7814303986214 (smoother)
+  00000529_001: perimeter 2.0914456117038442 -> 2.078660930388766 (shorter)
+  00000529_001: groups 14289 -> 14267
+  00000553_004: whole 100 -> 103 (better)
+  00000553_004: turns 177.8724859053914 -> 175.74566674149779 (smoother)
+  00000553_004: perimeter 14.417232566120898 -> 13.787170695747877 (shorter)
+  00000553_004: groups 430 -> 223
+  00000589_002: whole 98 -> 118 (better)
+  00000589_002: clean 0.9975729044318131 -> 0.9999997691181761 (better)
+  00000589_002: typed 0.9975729044318131 -> 0.9999997691181761 (better)
+  00000589_002: turns 29.777801185593397 -> 20.787693444370074 (smoother)
+  00000589_002: perimeter 23.441456833113257 -> 20.680602296806263 (shorter)
+  00000589_002: groups 174 -> 122
+  00000592_005: whole 404 -> 435 (better)
+  00000592_005: clean 0.9282533757593654 -> 0.9386628888545131 (better)
+  00000592_005: typed 0.9282533757593654 -> 0.9386628888545131 (better)
+  00000592_005: perimeter 15.645277431112772 -> 14.489330899177256 (shorter)
+  00000592_005: groups 482 -> 456
+  00000607_000: whole 853 -> 998 (better)
+  00000607_000: clean 0.9981106788179559 -> 0.9999999999999998 (better)
+  00000607_000: typed 0.9981106788179559 -> 0.9999999999999998 (better)
+  00000643_000: turns 31.61872136962622 -> 30.2067173815757 (smoother)
+  00000643_000: groups 21 -> 197
+  00000652_000: turns 74.48274630418159 -> 39.445229043267055 (smoother)
+  00000652_000: perimeter 4.638962439556474 -> 4.637402445622358 (shorter)
+  00000652_000: groups 125 -> 123
+  00000701_000: paints now (its baseline row is empty)
+  00000744_002: turns 69.77409889538387 -> 55.77409889538306 (smoother)
+  00000744_002: perimeter 5.732906645974582 -> 4.7555013655829965 (shorter)
+  00000744_002: groups 133 -> 119
+  00000985_008: clean 0.7840804557105222 -> 0.8013823169724031 (better)
+  00000985_008: typed 0.784366161928585 -> 0.802508197871684 (better)
+  00000985_008: perimeter 1.725048359141081 -> 1.2927379272943398 (shorter)
+  00000985_008: groups 13119 -> 13109
+  00001028_000: perimeter 49.147202250473704 -> 49.140211866740096 (shorter)
+  00001028_000: groups 30374 -> 30372
+  00001066_000: whole 175 -> 179 (better)
+  00001068_002: whole 141 -> 144 (better)
+  00001068_002: clean 0.9682516736693566 -> 0.999932853112819 (better)
+  00001068_002: typed 0.9692212665053694 -> 0.999932853112819 (better)
+  00001068_002: turns 123.32340427042992 -> 119.81157618748989 (smoother)
+  00001068_002: perimeter 2.2999795855708 -> 2.2404294104347926 (shorter)
+  00001068_002: groups 175 -> 155
+  00001072_006: whole 115 -> 121 (better)
+  00001072_006: turns 104.73198046808048 -> 95.91263508063295 (smoother)
+  00001072_006: perimeter 4.357924727786089 -> 4.203088316093014 (shorter)
+  00001072_006: groups 175 -> 141
+  00001082_005: groups 84 -> 120
+  00001100_004: perimeter 31.246470781786172 -> 31.244967274243542 (shorter)
+  00001101_005: perimeter 3.9849732848871215 -> 3.984356194658172 (shorter)
+  00001119_002: turns 62.63093167021993 -> 47.694381994819004 (smoother)
+  00001119_002: perimeter 4.892161432914752 -> 4.7828939568300814 (shorter)
+  00001145_000: turns 105.19910362180411 -> 105.19163387969883 (smoother)
+
+74 regression(s) against ci/private-baseline.tsv:
+  00000103_000: whole 13 -> 12 (fewer faces found whole)
+  00000103_000: counts 1 -> 0 (no longer the original's faces)
+  00000103_000: clean 1.0000000000000036 -> 0.9493484136157134 (lower)
+  00000103_000: typed 1.0000000000000036 -> 0.9493484136157134 (lower)
+  00000115_007: turns 65.04945899187072 -> 65.68713304525649 (outlines less smooth)
+  00000136_001: whole 23 -> 22 (fewer faces found whole)
+  00000136_001: perimeter 3.630809473485809 -> 3.8104765998467696 (outlines longer)
+  00000136_001: worst_rel 0.00000453332406152132 -> 0.000020378030087660452 (further from the surfaces)
+  00000136_001: rms_rel 0.000000010998480015709885 -> 0.00000013138595162008579 (further from the surfaces)
+  00000169_000: whole 266 -> 260 (fewer faces found whole)
+  00000169_000: clean 0.9855744565636111 -> 0.9757248120282002 (lower)
+  00000169_000: typed 0.9944059209026352 -> 0.9845562763672243 (lower)
+  00000169_000: worst_rel 0.000010356612272956367 -> 0.000021699584045236815 (further from the surfaces)
+  00000169_000: rms_rel 0.000000041047268378364995 -> 0.00000042412146085057113 (further from the surfaces)
+  00000224_002: clean 0.9972782544112898 -> 0.9398879916526748 (lower)
+  00000224_002: typed 0.998843665809916 -> 0.9401001942670478 (lower)
+  00000224_002: turns 95.3325822446649 -> 130.57244089049465 (outlines less smooth)
+  00000321_016: turns 14.126337401337118 -> 14.607831577568257 (outlines less smooth)
+  00000321_016: worst_rel 0.00000003487814943380784 -> 0.000004488185169948313 (further from the surfaces)
+  00000322_017: perimeter 17.016029398148905 -> 17.02427702420068 (outlines longer)
+  00000332_000: whole 8 -> 7 (fewer faces found whole)
+  00000332_000: turns 40.1586142602414 -> 53.167839538729616 (outlines less smooth)
+  00000332_000: perimeter 8.990006117909159 -> 11.294452590938059 (outlines longer)
+  00000332_000: rms_rel 0.00000012420959174220288 -> 0.0000028707295870014787 (further from the surfaces)
+  00000350_006: whole 143 -> 142 (fewer faces found whole)
+  00000350_006: perimeter 5.756504936034612 -> 5.761585935031759 (outlines longer)
+  00000384_005: whole 26 -> 22 (fewer faces found whole)
+  00000384_005: clean 0.9967275486631294 -> 0.6777141250739178 (lower)
+  00000384_005: typed 0.9967275486631294 -> 0.6777141250739178 (lower)
+  00000384_005: turns 20.904761579500036 -> 24.45508580875979 (outlines less smooth)
+  00000384_005: perimeter 1.0136032430562245 -> 8.968580281552457 (outlines longer)
+  00000384_005: worst_rel 0.000008599490280634928 -> 0.000019228989639540628 (further from the surfaces)
+  00000384_005: rms_rel 0.00000009458721006201333 -> 0.0000005063383042872149 (further from the surfaces)
+  00000391_000: turns 311.30580535537825 -> 314.9869881989439 (outlines less smooth)
+  00000457_005: whole 14216 -> 14172 (fewer faces found whole)
+  00000457_005: clean 0.9096212751718575 -> 0.9054881810976362 (lower)
+  00000457_005: typed 0.9096874026904701 -> 0.9055543086162483 (lower)
+  00000457_005: turns 54.27268123790175 -> 58.84632596095553 (outlines less smooth)
+  00000477_002: clean 0.9972766290426425 -> 0.939852094038293 (lower)
+  00000477_002: typed 0.9988429752717009 -> 0.9400644233755593 (lower)
+  00000477_002: turns 91.33258224466478 -> 126.5724408904947 (outlines less smooth)
+  00000528_000: whole 170 -> 167 (fewer faces found whole)
+  00000528_000: clean 0.9998338084184943 -> 0.9984733249512731 (lower)
+  00000528_000: typed 0.9998338084184943 -> 0.9984733249512731 (lower)
+  00000592_005: turns 40.09340516965752 -> 49.38049188915548 (outlines less smooth)
+  00000607_000: turns 84.80076191204574 -> 86.3185525318446 (outlines less smooth)
+  00000643_000: whole 11 -> 2 (fewer faces found whole)
+  00000643_000: clean 0.999960138721824 -> 0.6480221441593724 (lower)
+  00000643_000: typed 0.999960138721824 -> 0.6482637589517167 (lower)
+  00000643_000: perimeter 0.08573923873591305 -> 4.921337800888255 (outlines longer)
+  00000643_000: rms_rel 0.00000024064603105342277 -> 0.0000006343817759059558 (further from the surfaces)
+  00000744_002: whole 131 -> 117 (fewer faces found whole)
+  00000744_002: counts 1 -> 0 (no longer the original's faces)
+  00000744_002: clean 0.9998859966537589 -> 0.9764355307650919 (lower)
+  00000744_002: typed 0.9998859966537589 -> 0.9764355307650919 (lower)
+  00000744_002: worst_rel 0.00000256045771443068 -> 0.000021847364861498744 (further from the surfaces)
+  00000744_002: rms_rel 0.000000027422972721358455 -> 0.000002898054241955834 (further from the surfaces)
+  00000947_006: turns 16.418912546955717 -> 16.429001367488336 (outlines less smooth)
+  00000947_006: perimeter 15.127617136990937 -> 15.127641381083546 (outlines longer)
+  00000985_008: whole 7315 -> 7246 (fewer faces found whole)
+  00000985_008: turns 54.869663065907545 -> 62.81912376167273 (outlines less smooth)
+  00001028_000: turns 66.26844930134709 -> 66.30003213105347 (outlines less smooth)
+  00001066_000: perimeter 3.1758658008674527 -> 3.1759281221461317 (outlines longer)
+  00001082_005: whole 84 -> 81 (fewer faces found whole)
+  00001082_005: counts 1 -> 0 (no longer the original's faces)
+  00001082_005: turns 55.34757660623082 -> 72.9919640967345 (outlines less smooth)
+  00001082_005: perimeter 3.4937266577407073 -> 3.8674096952175074 (outlines longer)
+  00001082_005: worst_rel 0.000004624395942541694 -> 0.000022103486982086287 (further from the surfaces)
+  00001082_005: rms_rel 0.000000024842581113277423 -> 0.00000015620977833284552 (further from the surfaces)
+  00001112_000: turns 19.63089886424175 -> 19.66217542297994 (outlines less smooth)
+  00001112_000: perimeter 3.2619603822686924 -> 3.263432848704819 (outlines longer)
+  00001145_000: whole 175 -> 174 (fewer faces found whole)
+  00001148_003: turns 256.63491232132765 -> 256.7249671933909 (outlines less smooth)
+  00001148_003: perimeter 54.020156721329414 -> 54.020392090150246 (outlines longer)

@@ -1,0 +1,91 @@
+gallery (medium): 218 parts in 114 s (1 not annotated: their STEP is a mesh or has no faces): 9116 faces found whole of 9279 (98.2%), 165 parts painted face for face, mean clean 99.6%, typed 99.6%, 0 errors
+
+to review (44):
+  00007881_009     clean  76.9%  whole   8/8   groups   8  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00008178_017     clean  87.9%  whole 225/225 groups 225  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  p-00008178_017   clean  87.9%  whole 225/225 groups 225  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00003357_004     clean  92.9%  whole 682/682 groups 682  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  p-00003357_004   clean  92.9%  whole 682/682 groups 682  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00005703_001     clean  94.2%  whole  20/20  groups  20  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00006724_000     clean  95.7%  whole 142/142 groups 384  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000620_006     clean  95.8%  whole  48/58  groups 108  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00004300_012     clean  97.6%  whole  34/36  groups  38  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00007917_001     clean  97.9%  whole  37/53  groups  94  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00002056_000     clean  98.0%  whole  15/15  groups  15  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00005134_007     clean  98.0%  whole  95/105 groups 149  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00005406_001     clean  98.8%  whole 156/166 groups 192  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00006897_024     clean  99.0%  whole  19/19  groups  19  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00007005_007     clean  99.2%  whole  97/103 groups 109  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00009079_017     clean  99.2%  whole  74/82  groups 142  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00008690_011     clean  99.2%  whole 141/141 groups 153  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00004366_027     clean  99.3%  whole  28/32  groups  58  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001002_004     clean  99.4%  whole  34/42  groups 260  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00006268_006     clean  99.4%  whole  65/77  groups  97  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00003456_007     clean  99.4%  whole  65/77  groups  97  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00004361_022     clean  99.5%  whole  24/24  groups  35  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00005260_009     clean  99.6%  whole 142/146 groups 146  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00003395_000     clean  99.6%  whole 154/162 groups 182  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00007170_010     clean  99.7%  whole  39/42  groups  66  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00004906_000     clean  99.8%  whole  29/32  groups  34  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001129_001     clean  99.8%  whole  90/95  groups 105  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00007663_000     clean  99.9%  whole  24/27  groups  30  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00005828_013     clean 100.0%  whole 114/116 groups 115  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00003838_001     clean 100.0%  whole  63/63  groups  64  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00003189_003     clean 100.0%  whole  67/67  groups  73  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001168_001     clean 100.0%  whole   8/9   groups   8  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00006266_004     clean 100.0%  whole  52/54  groups  61  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00008313_000     clean 100.0%  whole  41/45  groups  41  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00009784_000     clean 100.0%  whole  63/68  groups  63  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000034_014     clean 100.0%  whole  41/42  groups  56  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00008948_003     clean 100.0%  whole  68/68  groups  70  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00002906_002     clean 100.0%  whole  14/14  groups  16  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00004757_003     clean 100.0%  whole  24/24  groups  24  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00005493_012     clean 100.0%  whole  52/52  groups  52  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00008408_000     clean 100.0%  whole 114/114 groups 114  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00004062_001     clean 100.0%  whole   6/6   groups   6  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00003994_029     clean 100.0%  whole  36/36  groups  36  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00002468_000     clean 100.0%  whole  27/27  groups  27  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+
+36 change(s), not worse:
+  gallery: times not checked (CI, or UNTESSELLATOR_TIMING=off)
+  00002906_002: turns 0.8810727373091974 -> 0.8796607805921655 (smoother)
+  00002906_002: perimeter 11891.81916792343 -> 11887.91854001885 (shorter)
+  00003395_000: perimeter 1631.9191573046548 -> 1628.8212730360267 (shorter)
+  00003395_000: groups 190 -> 182
+  00003456_007: turns 24.97173416146138 -> 23.833378991416073 (smoother)
+  00003456_007: perimeter 1666.6518529852635 -> 1663.8935215156798 (shorter)
+  00003456_007: groups 100 -> 97
+  00003772_008: counts 0 -> 1 (now the original's faces)
+  00003772_008: clean 0.9985222283603644 -> 0.9999999999999977 (better)
+  00003772_008: typed 0.9985222283603644 -> 0.9999999999999977 (better)
+  00005134_007: whole 93 -> 95 (better)
+  00005134_007: clean 0.9787981540712862 -> 0.9804126492454638 (better)
+  00005134_007: typed 0.9797100656185459 -> 0.9813245607927233 (better)
+  00005134_007: turns 49.88471660630922 -> 48.73347021510853 (smoother)
+  00005134_007: perimeter 3551.737929088378 -> 3508.10739859604 (shorter)
+  00005134_007: groups 165 -> 149
+  00005260_009: paints now (its baseline row is empty)
+  00005828_013: whole 106 -> 114 (better)
+  00005828_013: clean 0.9942070417962534 -> 0.9997227013052286 (better)
+  00005828_013: typed 0.9942070417962534 -> 0.9997227013052286 (better)
+  00005828_013: perimeter 11365.772974215222 -> 10935.679490387383 (shorter)
+  00005828_013: groups 257 -> 115
+  00006268_006: turns 24.971734161461395 -> 23.833378991416094 (smoother)
+  00006268_006: perimeter 1666.6562967766515 -> 1663.8979653070678 (shorter)
+  00006268_006: groups 100 -> 97
+  00007005_007: turns 35.189756442687646 -> 34.575447035101256 (smoother)
+  00007005_007: perimeter 3728.4077875518183 -> 3712.3448967290547 (shorter)
+  00007005_007: groups 113 -> 109
+  00008046_007: turns 13.246167734800807 -> 12.982875273945638 (smoother)
+  00008046_007: perimeter 2394.4290350419847 -> 2394.3967691746284 (shorter)
+  00008269_002: paints now (its baseline row is empty)
+  00008948_003: turns 58.26932023301769 -> 57.59056843220432 (smoother)
+  00008948_003: perimeter 3346.7277976231667 -> 3336.9485180224847 (shorter)
+  00008948_003: groups 76 -> 70
+  00009079_017: turns 48.36849213401721 -> 45.871697449927666 (smoother)
+
+4 regression(s) against ci/gallery-baseline.tsv:
+  00000620_006: worst_rel 0.00000005534421819057544 -> 0.00000016562425997194181 (further from the surfaces)
+  00003395_000: turns 11.82124735787418 -> 12.434845478551777 (outlines less smooth)
+  00005828_013: turns 31.724795165519595 -> 35.52726950550987 (outlines less smooth)
+  00009079_017: perimeter 905.3749733077632 -> 905.5835106259008 (outlines longer)
