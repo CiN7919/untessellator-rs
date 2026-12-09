@@ -58,6 +58,8 @@ pub struct Gather<'w> {
     pub kmajor: Option<f64>,
     /// What a cone fit needs whatever the axis: found once.
     cone: std::sync::OnceLock<ConeBase>,
+    /// What a cylinder fit needs whatever the axis: found once.
+    cylinder: std::sync::OnceLock<CylinderBase>,
 }
 
 pub fn gather<'w>(tris: &[usize], mesh: &Mesh, watch: &'w Watch<'w>) -> Gather<'w> {
@@ -113,9 +115,10 @@ pub fn gather<'w>(tris: &[usize], mesh: &Mesh, watch: &'w Watch<'w>) -> Gather<'
             pmean,
             kmajor,
             cone: Default::default(),
+            cylinder: Default::default(),
         };
     }
-    Gather { watch, n, p, nn, w, wsum, vp, vw, vwsum, pmean, kmajor, cone: Default::default() }
+    Gather { watch, n, p, nn, w, wsum, vp, vw, vwsum, pmean, kmajor, cone: Default::default(), cylinder: Default::default() }
 }
 
 /// The positional sample: the region's vertices.
@@ -152,6 +155,71 @@ fn fit_plane(g: &Gather) -> Fit {
     Fit::new(Surface::Plane { origin, normal }, (e / pos.wsum).sqrt())
 }
 
+/// The positional sample's weighted moments about its centre (Gather::cylinder), d each point less the centre: the sum
+/// of the weights, of w d, of w d d^T and of w d_i d_j d_k. A circle fit across any axis is made of them: the point's
+/// coordinates across the axis are d's along two directions square to it, and its squared distance from the axis
+/// |d|^2 less its square along it, so every sum the fit takes is a sum of these.
+struct CylinderBase {
+    w: f64,
+    d: V3,
+    dd: [[f64; 3]; 3],
+    ddd: [[[f64; 3]; 3]; 3],
+}
+
+fn cylinder_base(g: &Gather) -> CylinderBase {
+    let pos = positional(g);
+    let origin = g.pmean;
+    let mut m = CylinderBase { w: 0.0, d: [0.0; 3], dd: [[0.0; 3]; 3], ddd: [[[0.0; 3]; 3]; 3] };
+    for (q, &w) in g.watch.watched(pos.p.iter().zip(pos.w)) {
+        let d = sub(*q, origin);
+        m.w += w;
+        for i in 0..3 {
+            let wi = w * d[i];
+            m.d[i] += wi;
+            for j in 0..3 {
+                let wij = wi * d[j];
+                m.dd[i][j] += wij;
+                for k in 0..3 {
+                    m.ddd[i][j][k] += wij * d[k];
+                }
+            }
+        }
+    }
+    m
+}
+
+/// The normal equations of the circle fit across `axis` (its frame `xh`, `yh`): for the rows [2u, 2v, 1] against
+/// u^2 + v^2 of every point, from the moments alone.
+#[allow(clippy::needless_range_loop)] // the moments' indices, taken together
+fn cylinder_equations(m: &CylinderBase, axis: V3, xh: V3, yh: V3) -> ([[f64; 3]; 3], [f64; 3]) {
+    let quad = |a: V3, b: V3| (0..3).map(|i| (0..3).map(|j| a[i] * m.dd[i][j] * b[j]).sum::<f64>()).sum::<f64>();
+    let cubic = |a: V3, b: V3, c: V3| {
+        let mut s = 0.0;
+        for i in 0..3 {
+            for j in 0..3 {
+                for k in 0..3 {
+                    s += a[i] * b[j] * c[k] * m.ddd[i][j][k];
+                }
+            }
+        }
+        s
+    };
+    // sum of w |d|^2 d, and of w |d|^2
+    let mut norm_d = [0.0; 3];
+    for k in 0..3 {
+        norm_d[k] = (0..3).map(|i| m.ddd[i][i][k]).sum();
+    }
+    let trace: f64 = (0..3).map(|i| m.dd[i][i]).sum();
+    // sum of w s u (s = |d|^2 - z^2, u = d . xh), and likewise along yh
+    let su = dot(norm_d, xh) - cubic(axis, axis, xh);
+    let sv = dot(norm_d, yh) - cubic(axis, axis, yh);
+    let s = trace - quad(axis, axis);
+    let (du, dv) = (dot(m.d, xh), dot(m.d, yh));
+    let (uv, uu, vv) = (quad(xh, yh), quad(xh, xh), quad(yh, yh));
+    let a = [[4.0 * uu, 4.0 * uv, 2.0 * du], [4.0 * uv, 4.0 * vv, 2.0 * dv], [2.0 * du, 2.0 * dv, m.w]];
+    (a, [2.0 * su, 2.0 * sv, s])
+}
+
 fn fit_cylinder(g: &Gather, axis: V3) -> Option<Fit> {
     let pos = positional(g);
     let origin = g.pmean;
@@ -163,12 +231,8 @@ fn fit_cylinder(g: &Gather, axis: V3) -> Option<Fit> {
         let r = sub(d, scale(axis, z));
         (dot(r, xh), dot(r, yh))
     };
-    let mut a = [[0.0; 3]; 3];
-    let mut b = [0.0; 3];
-    for (q, &w) in g.watch.watched(pos.p.iter().zip(pos.w)) {
-        let (u, v) = across(*q);
-        accumulate(&mut a, &mut b, [2.0 * u, 2.0 * v, 1.0], w, u * u + v * v);
-    }
+    // the circle across the axis from the moments, found once for every axis tried
+    let (a, b) = cylinder_equations(g.cylinder.get_or_init(|| cylinder_base(g)), axis, xh, yh);
     let sol = solve3(a, b)?;
     let r2 = sol[2] + sol[0] * sol[0] + sol[1] * sol[1];
     if !(r2 > 0.0) || !r2.is_finite() {
