@@ -1,45 +1,13 @@
-gallery (small): 68 parts in 11 s (0 not annotated: their STEP is a mesh or has no faces): 2101 faces found whole of 2141 (98.1%), 53 parts painted face for face, mean clean 99.6%, typed 99.6%, 0 errors
+gallery (small): 68 parts in 11 s (0 not annotated: their STEP is a mesh or has no faces): 2100 faces found whole of 2141 (98.1%), 52 parts painted face for face, mean clean 99.5%, typed 99.5%, 0 errors
 
-to review (8):
+to review (9):
   00002311_011     clean  97.2%  whole 133/133 groups 145  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00004411_009     clean  99.8%  whole  62/66  groups  67  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00006879_006     clean  99.2%  whole  25/26  groups  36  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00003819_009     clean  99.4%  whole  24/26  groups 274  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00004411_009     clean  99.8%  whole  63/66  groups  67  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00006774_036     clean  99.8%  whole  28/34  groups  52  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00003819_009     clean  99.9%  whole  25/26  groups  46  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00008335_005     clean 100.0%  whole   5/5   groups   9  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00003073_002     clean 100.0%  whole  42/44  groups  42  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000909_002     clean 100.0%  whole 314/314 groups 314  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00004002_001     clean 100.0%  whole  30/30  groups  30  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-
-26 change(s), not worse:
-  gallery: times not checked (CI, or UNTESSELLATOR_TIMING=off)
-  00002311_011: whole 111 -> 133 (better)
-  00002311_011: perimeter 42326.7864338212 -> 42255.071794276824 (shorter)
-  00002311_011: groups 192 -> 145
-  00002313_013: whole 72 -> 128 (better)
-  00002313_013: clean 0.9445788124251356 -> 0.9478097407098163 (better)
-  00002313_013: typed 0.9445788124251356 -> 0.9478097407098163 (better)
-  00002313_013: perimeter 88012.86603407672 -> 87436.18412027639 (shorter)
-  00002313_013: groups 356 -> 212
-  00003819_009: whole 24 -> 25 (better)
-  00003819_009: clean 0.9935509577128899 -> 0.9987057080187619 (better)
-  00003819_009: typed 0.9935509577128899 -> 0.9987057080187619 (better)
-  00003819_009: perimeter 1210.678798964514 -> 913.8977018547884 (shorter)
-  00003819_009: groups 274 -> 46
-  00006879_006: whole 25 -> 26 (better)
-  00006879_006: counts 0 -> 1 (now the original's faces)
-  00006879_006: clean 0.992166891539172 -> 1.0000000000000002 (better)
-  00006879_006: typed 0.992166891539172 -> 1.0000000000000002 (better)
-  00006879_006: turns 16.26364204981273 -> 14.703296260958604 (smoother)
-  00006879_006: perimeter 1984.3160367981166 -> 1932.193970559374 (shorter)
-  00006879_006: groups 36 -> 26
-  00008272_005: perimeter 1594.6049534517635 -> 1593.7389255300984 (shorter)
-  00008272_005: groups 70 -> 65
-  00008869_006: perimeter 2160.3640056548243 -> 2160.339929358887 (shorter)
-  00009841_002: turns 3.7374893403712237 -> 3.487007459647971 (smoother)
-  00009841_002: perimeter 556.6771384949461 -> 556.1572585520717 (shorter)
-
-4 regression(s) against ci/gallery-baseline.tsv:
-  00002311_011: turns 45.83839077650558 -> 79.33839077650546 (outlines less smooth)
-  00002313_013: turns 25.999999999999957 -> 112.00000000000078 (outlines less smooth)
-  00003819_009: turns 16.929563513820572 -> 28.719488700016758 (outlines less smooth)
-  00008869_006: turns 31.314541304951742 -> 32.7585992339709 (outlines less smooth)
+wrote ci/gallery-baseline.tsv
