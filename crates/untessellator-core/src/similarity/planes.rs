@@ -3,8 +3,16 @@
 //! Settings::plane_angle of the plane's and each corner within the reach of it. The plane is its facets' area-weighted
 //! mean normal through their area-weighted centroid, so it follows its facets and never bends. A plane of fewer than
 //! Settings::plane_min facets is none (a flat band of a curve's facets, or the two halves of a quad) unless it stands
-//! apart ([`stands_apart`]) and is a whole polygon ([`is_polygon`]); a single facet is no plane: k facets a polygon of k + 2
-//! corners, none inside, its corners' angles all alike (two facets a rectangle, three a pentagon, four a hexagon).
+//! apart ([`stands_apart`]) and is a whole polygon ([`is_polygon`]: k facets a polygon of k + 2 corners, none inside,
+//! its corners' angles all alike: two facets a rectangle, three a pentagon, four a hexagon); a single facet is no
+//! plane, nor one with a facet beside it (across a side that is no wall) alike the facet it borders ([`alike_beside`]):
+//! a band of a faceted curve has, its next band. No plane, of any size, is an open strip ([`open_strip`]): each facet
+//! on its outline, beside a facet across no wall, as a row of a faceted curve is (a flat face holds facets away from
+//! its outline; a narrow one, a chamfer, meets its neighbours at creases), nor meets its neighbours gently over much
+//! of its outline ([`gentle_outline`]: a flat panel of a faceted curve, the next panels a chord's angle round), nor is
+//! a chord of a curve ([`chord_of_curve`]: with the facets beside it gently, on one cylinder or cone). A
+//! larger plane may border alike facets: an evenly meshed face meets a gentle curve's facets of its own shape here and
+//! there.
 
 use super::super::geom::{V3, dot, norm, normalize, sub};
 use super::super::mesh::{Mesh, exact_key};
@@ -117,7 +125,15 @@ pub fn planes(mesh: &Mesh, facets: &[usize], settings: &Settings, watch: &Watch)
             return Ok(Vec::new());
         }
         let small = grown.len() < settings.plane_min;
-        if small && (grown.len() < 2 || !stands_apart(mesh, &grown, &plane, id, settings) || !is_polygon(mesh, &grown, settings.polygon_angle)) {
+        let rejected = open_strip(mesh, &grown, &plane, id, settings)
+            || gentle_outline(mesh, &grown, &plane, id, settings)
+            || (small
+                && (grown.len() < 2
+                    || alike_beside(mesh, &grown, &plane, id, settings)
+                    || !stands_apart(mesh, &grown, &plane, id, settings)
+                    || !is_polygon(mesh, &grown, settings.polygon_angle)))
+            || chord_of_curve(mesh, &grown, &plane, id, settings, reach, watch);
+        if rejected {
             for &t in &grown {
                 plane[t] = REJECTED;
             }
@@ -180,6 +196,131 @@ pub fn is_polygon(mesh: &Mesh, facets: &[usize], tolerance: f64) -> bool {
     at == 0
 }
 
+/// Whether plane `id` (its `facets`; `plane` each facet's plane) has a facet beside it, across a side that is no
+/// wall (a bend below Settings::wall), alike the facet it borders (its score Settings::stop or more): a plane's facets
+/// are none like their neighbours, a band of a faceted curve is (its next band, turned by a chord's angle).
+pub fn alike_beside(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings) -> bool {
+    facets.iter().any(|&t| {
+        mesh.adjacency[t].iter().any(|e| {
+            let u = e.neighbor;
+            plane.get(u) != Some(&id) && bend(mesh, t, u) < settings.wall && score(mesh, t, u) >= settings.stop
+        })
+    })
+}
+
+/// How many kinds of corner the outline of `facets` (of one plane, its unit `normal`) has: the angle inside it at each
+/// corner of each loop of the outline (holes too; 0 to 360, the inside on the left of the facets' sides along it), a
+/// corner within `tolerance` degrees of straight (180) none, and corners within `tolerance` of the first of a kind
+/// that kind. Corners match by their exact position. A flat face's outline turns at a few kinds of corner (a
+/// rectangle's 90 degrees, a faceted circle's one angle again and again); a patch of a curve flat within the plane's
+/// tolerance ends wherever its facets stop lying on it, at corners of every angle. Watched: counts what it walked
+/// once the watch says to stop.
+pub fn corner_kinds(mesh: &Mesh, facets: &[usize], normal: V3, tolerance: f64, watch: &Watch) -> usize {
+    use std::collections::{HashMap, HashSet};
+    let key = |t: usize, k: usize| exact_key(mesh.corner(t, k));
+    // every side of the facets, by its corners; the outline's: those no other facet has the other way along
+    let mut all: HashSet<([u64; 3], [u64; 3])> = HashSet::new();
+    for &t in watch.watched(facets) {
+        if t < mesh.count {
+            for k in 0..3 {
+                all.insert((key(t, k), key(t, (k + 1) % 3)));
+            }
+        }
+    }
+    let mut next: HashMap<[u64; 3], (V3, V3)> = HashMap::new();
+    for &t in watch.watched(facets) {
+        if t >= mesh.count {
+            continue;
+        }
+        for k in 0..3 {
+            let (a, b) = (key(t, k), key(t, (k + 1) % 3));
+            if !all.contains(&(b, a)) {
+                next.insert(a, (mesh.corner(t, k), mesh.corner(t, (k + 1) % 3)));
+            }
+        }
+    }
+    // each outline corner's inside angle: from the side into it to the side out of it, turned about the normal
+    let mut angles: Vec<f64> = Vec::new();
+    for (pa, pb) in watch.watched(next.values()) {
+        let Some(&(_, pc)) = next.get(&exact_key(*pb)) else { continue };
+        let (u, w) = (sub(*pb, *pa), sub(pc, *pb));
+        let turn = dot(normal, super::super::geom::cross(u, w)).atan2(dot(u, w)).to_degrees();
+        let inside = 180.0 - turn;
+        if (inside - 180.0).abs() > tolerance {
+            angles.push(inside);
+        }
+    }
+    angles.sort_unstable_by(f64::total_cmp);
+    let mut kinds = 0;
+    let mut first = f64::NEG_INFINITY;
+    for &a in &angles {
+        if a - first > tolerance {
+            kinds += 1;
+            first = a;
+        }
+    }
+    kinds
+}
+
+/// The most of a plane's outline (its sides, by number) that may bend into its neighbours gently ([`gentle_outline`]).
+pub const GENTLE_MOST: f64 = 0.4;
+
+/// Whether plane `id` (its `facets`; `plane` each facet's plane) meets its neighbours gently: GENTLE_MOST of its
+/// outline's sides or more across no wall (a bend below Settings::wall; a side with no neighbour is a wall). A flat face
+/// meets the faces round it at creases, gently only where a fillet or a curve runs on from it tangent; a flat panel of
+/// a faceted curve meets the next panels a chord's angle round, gently nearly all round.
+pub fn gentle_outline(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings) -> bool {
+    let (mut gentle, mut outline) = (0usize, 0usize);
+    for &t in facets {
+        let sides = &mesh.adjacency[t];
+        outline += 3usize.saturating_sub(sides.len());
+        for e in sides {
+            if plane.get(e.neighbor) != Some(&id) {
+                outline += 1;
+                if bend(mesh, t, e.neighbor) < settings.wall {
+                    gentle += 1;
+                }
+            }
+        }
+    }
+    outline > 0 && gentle as f64 >= GENTLE_MOST * outline as f64
+}
+
+/// Whether plane `id` (its `facets`; `plane` each facet's plane) is an open strip: each of its facets on its outline
+/// with a side of it into a facet across no wall (a bend below Settings::wall), so none inside it and none walled all
+/// round. A row of a faceted curve is one, between its next rows turned a chord's angle either side, whatever walls
+/// end it; a flat face holds facets away from its outline, a narrow one (a chamfer) meets its neighbours at creases.
+pub fn open_strip(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings) -> bool {
+    facets.iter().all(|&t| mesh.adjacency[t].iter().any(|e| plane.get(e.neighbor) != Some(&id) && bend(mesh, t, e.neighbor) < settings.wall))
+}
+
+/// Whether plane `id` (its `facets`; `plane` each facet's plane) is a chord of a curve: with the facets beside it across
+/// no wall (a bend below Settings::wall), every corner within `reach` of one cylinder or cone. A faceted cylinder's or
+/// cone's flat panel and the panels either side have their corners on it, a chord's angle round; a flat face's corners
+/// spread over it, off any cylinder that holds a tangent fillet's first row beside it.
+pub fn chord_of_curve(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings, reach: f64, watch: &Watch) -> bool {
+    use super::super::fit::fit_region_as;
+    use super::super::measurements::corner_dist;
+    use super::super::surface::Kind;
+    let mut all: Vec<usize> = facets.to_vec();
+    for &t in watch.watched(facets) {
+        for e in &mesh.adjacency[t] {
+            let u = e.neighbor;
+            if plane.get(u) != Some(&id) && bend(mesh, t, u) < settings.wall {
+                all.push(u);
+            }
+        }
+    }
+    if all.len() == facets.len() {
+        return false;
+    }
+    all.sort_unstable();
+    all.dedup();
+    [Kind::Cylinder, Kind::Cone].into_iter().any(|k| {
+        fit_region_as(k, &all, mesh, watch).is_some_and(|f| !f.start_only && watch.watched(&all).all(|&t| corner_dist(t, mesh, &f.surface) <= reach))
+    })
+}
+
 /// Whether plane `id` (its `facets`; `plane` each facet's plane) stands apart: every side of its outline a wall (a
 /// bend of Settings::wall or more, or no neighbour), or no facet beside it alike (its score against the facet it
 /// borders below Settings::apart).
@@ -240,8 +381,16 @@ mod tests {
         // walls of 90 degrees no more: the faces' neighbours are alike, so none stands apart
         let s = Settings { wall: 120.0, ..Settings::default() };
         assert!(planes(&m, &all, &s, &Watch::none()).unwrap().is_empty());
-        // a plane needs no more than two facets
+        // nor as planes of any size: each face borders squares alike its own across sides no longer walls (a band of
+        // a faceted curve)
         let s = Settings { wall: 120.0, plane_min: 2, ..Settings::default() };
+        assert!(planes(&m, &all, &s, &Watch::none()).unwrap().is_empty());
+        // nor with alike neighbours no matter: each face, both its facets on its outline and no wall round it, is an
+        // open strip
+        let s = Settings { wall: 120.0, plane_min: 2, stop: 1.1, ..Settings::default() };
+        assert!(planes(&m, &all, &s, &Watch::none()).unwrap().is_empty());
+        // a plane needs no more than two facets: at walls of 90 degrees again, six
+        let s = Settings { plane_min: 2, stop: 1.1, ..Settings::default() };
         assert_eq!(planes(&m, &all, &s, &Watch::none()).unwrap().len(), 6);
     }
 
@@ -296,8 +445,11 @@ mod tests {
         // the two alone, a region (the facets beside them on the mesh all the same); the reach on the whole part
         let s = Settings { reach: Some(0.0174927), ..Settings::default() };
         assert!(planes(&m, &PATCH_1354_PAIR, &s, &Watch::none()).unwrap().is_empty());
-        // without the polygon rule they are one: they stand apart, unlike every facet beside them
+        // nor without the polygon rule: both beside the fillet's next facets across no wall, an open strip
         let s = Settings { polygon_angle: 180.0, ..s };
+        assert!(planes(&m, &PATCH_1354_PAIR, &s, &Watch::none()).unwrap().is_empty());
+        // with every side a wall as well they are one: walled round, they stand apart
+        let s = Settings { wall: 0.0, ..s };
         let found = planes(&m, &PATCH_1354_PAIR, &s, &Watch::none()).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].facets.len(), 2);
@@ -308,5 +460,35 @@ mod tests {
         // one facet, walled all round (no neighbour): standing apart, but alone
         let m = Mesh::new(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]).unwrap();
         assert!(planes(&m, &[0], &Settings::default(), &Watch::none()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_band_of_a_faceted_cone_is_no_plane() {
+        use super::super::examples::{PATCH_BAND, PATCH_BAND_FACETS, PATCH_BAND_REACH};
+        let m = Mesh::new(PATCH_BAND.to_vec()).unwrap();
+        let all: Vec<usize> = (0..m.count).collect();
+        let s = Settings { reach: Some(PATCH_BAND_REACH), ..Settings::default() };
+        let holds_band = |found: &[Plane]| found.iter().any(|p| PATCH_BAND_FACETS.iter().all(|t| p.facets.contains(t)));
+        // each facet of it on its outline, beside its next bands across 2.8 degrees (no wall): an open strip, no plane
+        let found = planes(&m, &all, &s, &Watch::none()).unwrap();
+        assert!(!holds_band(&found));
+        // with walls below those bends it is one, of all twelve
+        let found = planes(&m, &all, &Settings { wall: 2.0, ..s }, &Watch::none()).unwrap();
+        assert!(holds_band(&found));
+    }
+
+    #[test]
+    fn a_row_of_a_faceted_fillet_is_no_plane() {
+        use super::super::examples::{PATCH_STRIP, PATCH_STRIP_FACETS, PATCH_STRIP_REACH};
+        let m = Mesh::new(PATCH_STRIP.to_vec()).unwrap();
+        let all: Vec<usize> = (0..m.count).collect();
+        let s = Settings { reach: Some(PATCH_STRIP_REACH), ..Settings::default() };
+        let holds_strip = |found: &[Plane]| found.iter().any(|p| PATCH_STRIP_FACETS.iter().any(|t| p.facets.contains(t)));
+        // each facet of it on its outline, beside the flat face or the next row across no wall: no plane
+        assert!(!holds_strip(&planes(&m, &all, &s, &Watch::none()).unwrap()));
+        // with walls at every bend round it (1 degree and more) it is no open strip and meets nothing gently: a plane
+        // of all ten
+        let found = planes(&m, &all, &Settings { wall: 1.0, ..s }, &Watch::none()).unwrap();
+        assert!(found.iter().any(|p| p.facets.len() == PATCH_STRIP_FACETS.len() && PATCH_STRIP_FACETS.iter().all(|t| p.facets.contains(t))));
     }
 }

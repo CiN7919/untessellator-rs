@@ -1,6 +1,9 @@
 //! How alike two facets are, 0 to 1 ([`score`]): their sides sorted by length (so a facet mirrored or turned over an
-//! edge, the other half of a quad, is the same), the worst relative difference of a side, and of their areas, against
-//! UNLIKE (a facet differing by that much scores 0). Two facets side by side with a pair of parallel sides (besides
+//! edge, the other half of a quad, is the same), the worst difference of a side, and of their areas, against UNLIKE (a
+//! facet differing by that much scores 0). The differences are measured against the facets' size: a side's against the
+//! longest side of the two, the area's against the equilateral triangle on that side. So two near equilateral facets
+//! compare as by their own sides and areas, and two long thin ones (rows of a ruled surface, cut across its curve
+//! unevenly) by their length: a needle twice as wide as another is as much a needle. Two facets side by side with a pair of parallel sides (besides
 //! the one they share, within PARALLEL degrees: a quad's halves, a row along a curve, a trapezoid strip) are one band
 //! of a strip: their sizes count PARALLEL_EASE times less.
 
@@ -30,14 +33,16 @@ pub fn score(mesh: &Mesh, f: usize, g: usize) -> f64 {
     if f >= mesh.count || g >= mesh.count {
         return 0.0;
     }
-    let rel = |a: f64, b: f64| {
-        let m = a.max(b);
-        if m > 0.0 { (a - b).abs() / m } else { 0.0 }
-    };
     let (a, b) = (sides(mesh, f), sides(mesh, g));
-    let mut worst = rel(mesh.areas[f], mesh.areas[g]);
+    // the facets' size: the longest side of the two, and the equilateral triangle's area on it
+    let longest = a[2].max(b[2]);
+    let full = 3f64.sqrt() / 4.0 * longest * longest;
+    if longest <= 0.0 || full <= 0.0 {
+        return if a == b { 1.0 } else { 0.0 };
+    }
+    let mut worst = (mesh.areas[f] - mesh.areas[g]).abs() / full;
     for k in 0..3 {
-        worst = worst.max(rel(a[k], b[k]));
+        worst = worst.max((a[k] - b[k]).abs() / longest);
     }
     if parallel(mesh, f, g) <= PARALLEL {
         worst /= PARALLEL_EASE;
@@ -111,6 +116,31 @@ mod tests {
         assert!((score(&m, 0, 1) - 1.0).abs() < 1e-12);
         assert!(parallel(&m, 0, 1) < 1e-9);
         assert!(bend(&m, 0, 1) < 1e-9);
+    }
+
+    #[test]
+    fn needles_of_one_length_are_alike_however_wide() {
+        // two rows of a ruled surface side by side, 0.94 long, one 0.001 wide and one 0.0005 (as an arc cut unevenly)
+        #[rustfmt::skip]
+        let p = vec![
+            0.0, 0.0, 0.0, 0.94, 0.0, 0.0, 0.0, 0.001, 0.0,
+            0.94, 0.0, 0.0, 0.0, 0.0, 0.0, 0.94, -0.0005, 0.0,
+        ];
+        let m = Mesh::new(p).unwrap();
+        assert!(score(&m, 0, 1) > 0.99);
+        // two equilateral facets scaled by a tenth: their area a fifth apart, as compared by their own size
+        let e = |s: f64, x: f64| vec![x, 0.0, 0.0, x + s, 0.0, 0.0, x + s / 2.0, s * 3f64.sqrt() / 2.0, 0.0];
+        let m = Mesh::new([e(1.0, 0.0), e(0.9, 5.0)].concat()).unwrap();
+        assert!((score(&m, 0, 1) - (1.0 - 0.19 / UNLIKE)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rows_of_an_unevenly_cut_arc_are_alike() {
+        use super::super::examples::{PATCH_51, PATCH_51_PAIR};
+        let m = Mesh::new(PATCH_51.to_vec()).unwrap();
+        let [wide, narrow] = PATCH_51_PAIR;
+        // twice as wide, as long: alike (by their own widths only 0.5)
+        assert!(score(&m, wide, narrow) > 0.99, "{}", score(&m, wide, narrow));
     }
 
     #[test]

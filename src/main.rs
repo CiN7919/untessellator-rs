@@ -18,7 +18,7 @@ const CANCELLED: u8 = 130;
 const OVER_QUOTA: u8 = 3;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--scaffold] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-html] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--scaffold] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-similarity] [--no-html] [-q]
 
 Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
 the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol,
@@ -53,6 +53,9 @@ Options:
   --tol-rounds <n>  at most n rounds of the tolerance game, before the painting: trial regions seeded at the
                     tolerances and at 1.5x both, both kept 1.5x wider while that lets most of them hold 10% more
                     area (default 20; 0: no game, the tolerances as given; none with --tol)
+  --no-similarity   no first stage from the facets' likeness (by default: the planes among the facets and the
+                    fills of alike facets, each on the simplest primitive holding it, straight to the reclaiming
+                    passes, no tolerance game); instead the tolerance game, then the regions explored and filled
   --face-tol <mm>   the face tolerance: how far a facet's edges' midpoints may lie from the surface holding it
                     (default: each edge by its own sag as a chord of the surface, 1.5x, past the region's tolerance;
                     never under a region's own tolerance); a chord of a curved surface sags
@@ -123,6 +126,7 @@ fn main() -> ExitCode {
             "--no-html" => html = false,
             "--solid" => solid = true,
             "--scaffold" => settings.scaffold = true,
+            "--no-similarity" => settings.similarity = false,
             "--passes" => {
                 i += 1;
                 match args.get(i).and_then(|v| v.parse::<usize>().ok()) {

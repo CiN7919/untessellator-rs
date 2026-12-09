@@ -1890,19 +1890,20 @@ function simBuild() {
   simClear();
 }
 
-// how alike facets f and g are, 0 to 1: their sides sorted, the worst relative difference of a side, and of their areas,
-// against the "unlike" difference (a quarter: a facet whose sides differ by a quarter scores 0). Two facets side by
+// how alike facets f and g are, 0 to 1: their sides sorted, the worst difference of a side, and of their areas, against
+// the "unlike" difference (a quarter: a facet whose sides differ by a quarter scores 0); each measured against the
+// facets' size (a side's against the longest side of the two, the area's against the equilateral triangle on it), so
+// long thin facets compare by their length, near equilateral ones as by their own sides and areas. Two facets side by
 // side with a pair of parallel sides (besides the one they share, within SIM_PARALLEL) are one band of a strip (a
 // quad's halves, a row along a curve, a trapezoid's): their sizes count SIM_PARALLEL_EASE times less.
 const SIM_PARALLEL = 4;
 const SIM_PARALLEL_EASE = 4;
 function simAlike(f, g) {
   const { L, area } = sim;
-  let worst = Math.abs(area[f] - area[g]) / Math.max(area[f], area[g], 1e-300);
-  for (let k = 0; k < 3; k++) {
-    const a = L[3 * f + k], b = L[3 * g + k];
-    worst = Math.max(worst, Math.abs(a - b) / Math.max(a, b, 1e-300));
-  }
+  const longest = Math.max(L[3 * f + 2], L[3 * g + 2]), full = (Math.sqrt(3) / 4) * longest * longest;
+  if (!(longest > 0) || !(full > 0)) return 0;
+  let worst = Math.abs(area[f] - area[g]) / full;
+  for (let k = 0; k < 3; k++) worst = Math.max(worst, Math.abs(L[3 * f + k] - L[3 * g + k]) / longest);
   if (simParallel(f, g) <= SIM_PARALLEL) worst /= SIM_PARALLEL_EASE;
   return Math.max(0, 1 - worst / 0.25);
 }
@@ -1990,6 +1991,10 @@ function simStatus(now) {
 // unless it stands apart (simApart): walled all round by bends of SIM_WALL or more, or no facet beside it alike. Each plane is outlined, outside and
 // round every hole, in a colour of its own.
 const SIM_PLANE_ANGLE = 1;
+// the most of a plane's outline (its sides) that may bend into its neighbours gently
+const SIM_GENTLE_MOST = 0.4;
+// the most pocket passes after a fill
+const SIM_POCKET_PASSES = 1;
 // a sliver: a facet narrower than the reach (twice its area over its longest side), a seam of no width where a quad
 // was split unevenly; fills step over it
 const simSliver = (f, reach) => sim.L[3 * f + 2] > reach && (2 * sim.area[f]) / sim.L[3 * f + 2] < reach;
@@ -2010,8 +2015,10 @@ function simPlanes() {
   const order = Array.from({ length: nf }, (_, i) => i).sort((a, b) => area[b] - area[a]);
   const cen = (f, k) => (P[3 * T[3 * f] + k] + P[3 * T[3 * f + 1] + k] + P[3 * T[3 * f + 2] + k]) / 3;
   const planes = [];
+  // each facet in one growth at most: one on a plane, or on one rejected (-2), seeds none and joins no other (so the
+  // detection is linear in the facets, after their sort)
   for (const seed of order) {
-    if (plane[seed] >= 0 || !(area[seed] > 0)) continue;
+    if (plane[seed] !== -1 || !(area[seed] > 0)) continue;
     const id = planes.length, facets = [seed];
     plane[seed] = id;
     // the plane: area-weighted sums of its facets' normals and centroids
@@ -2021,7 +2028,7 @@ function simPlanes() {
       const f = facets[i];
       for (let e = 0; e < 3; e++) {
         const g = nbr[3 * f + e];
-        if (g < 0 || plane[g] >= 0 || !(area[g] > 0)) continue;
+        if (g < 0 || plane[g] !== -1 || !(area[g] > 0)) continue;
         const nl = Math.hypot(...sn) || 1, n = sn.map((x) => x / nl), c = sc.map((x) => x / sa);
         if (n[0] * N[3 * g] + n[1] * N[3 * g + 1] + n[2] * N[3 * g + 2] < cosMax) continue;
         let on = true;
@@ -2038,7 +2045,31 @@ function simPlanes() {
     // a small plane (a strip, a quad) is one only when it stands apart (simApart) and is a whole polygon (simPolygon);
     // a single facet is none
     const small = facets.length < sim.planeMin;
-    if (small && (facets.length < 2 || !simApart(facets, plane, id) || !simPolygon(facets))) { for (const f of facets) plane[f] = -2; continue; }
+    // nor a small one with a facet beside it (across a side that is no wall) alike the facet it borders (a band of a
+    // faceted curve has: its next band); a larger one may (an evenly meshed face meets a gentle curve's facets of its
+    // own shape here and there)
+    const alikeBeside = facets.some((f) => [0, 1, 2].some((k) => {
+      const g = nbr[3 * f + k];
+      return g >= 0 && plane[g] !== id && simBend(f, g) < SIM_WALL && simAlike(f, g) >= sim.stop;
+    }));
+    // nor is it an open strip: each facet on its outline, beside a facet across no wall (a row of a faceted curve,
+    // whatever walls end it; a flat face holds facets away from its outline, a narrow one, a chamfer, meets its
+    // neighbours at creases)
+    const openStrip = facets.every((f) => [0, 1, 2].some((k) => {
+      const g = nbr[3 * f + k];
+      return g >= 0 && plane[g] !== id && simBend(f, g) < SIM_WALL;
+    }));
+    // nor does it meet its neighbours gently over SIM_GENTLE_MOST of its outline or more (sides across no wall; a side
+    // with no neighbour is a wall): a flat panel of a faceted curve, the next panels a chord's angle round
+    let outline = 0, gentle = 0;
+    for (const f of facets) for (let k = 0; k < 3; k++) {
+      const g = nbr[3 * f + k];
+      if (g >= 0 && plane[g] === id) continue;
+      outline++;
+      if (g >= 0 && simBend(f, g) < SIM_WALL) gentle++;
+    }
+    const gentleOutline = outline > 0 && gentle >= SIM_GENTLE_MOST * outline;
+    if (openStrip || gentleOutline || (small && (facets.length < 2 || alikeBeside || !simApart(facets, plane, id) || !simPolygon(facets)))) { for (const f of facets) plane[f] = -2; continue; }
     planes.push(facets);
   }
   sim.planes = planes;
@@ -2121,19 +2152,60 @@ async function simPockets() {
   const left = (f) => sim.owner[f] < 0 && !(sim.planeOf?.[f] >= 0) && sim.area[f] > 0;
   const order = Array.from({ length: sim.nf }, (_, f) => f).filter(left).sort((a, b) => sim.area[b] - sim.area[a]);
   let rounds = 0;
+  // each pocket walked once in this run (simEnclosing), so the walks cost the facets once
+  const looked = new Uint8Array(sim.nf);
   for (const seed of order) {
     if (sim.halted) return;
     if (!left(seed)) continue;
-    await simFill(seed);
+    await simFill(seed, looked);
     rounds++;
   }
   if (sim.halted) return;
   const still = order.filter(left).length;
   simStatus(`pockets painted: ${rounds} rounds, ${sim.fills.filter((f) => !f.deleted).length} fills, ${still} facets left`);
 }
-// a fill from facet `seed`; a facet in a fill already goes on with that fill
-async function simFill(seed) {
+// the pocket facet `seed` is in, when a fill closes it: the free facets (in no fill, on no plane) joined to it across
+// sides that are no wall, every other side of theirs across a wall or into one fill, none onto a plane or the mesh's
+// edge, and that fill larger by area. Returns { id, pocket }, or null. `looked` (optional) marks the facets walked.
+function simEnclosing(seed, looked) {
+  const free = (g) => sim.owner[g] < 0 && !(sim.planeOf?.[g] >= 0);
+  const pocket = [seed], inPocket = new Set(pocket);
+  if (looked) looked[seed] = 1;
+  let id = -1, closed = true, area = 0;
+  for (let i = 0; i < pocket.length; i++) {
+    const g = pocket[i];
+    area += sim.area[g];
+    for (let k = 0; k < 3; k++) {
+      const u = sim.nbr[3 * g + k];
+      if (u < 0) { closed = false; continue; }
+      if (inPocket.has(u) || simBend(g, u) >= SIM_WALL) continue;
+      if (free(u)) { inPocket.add(u); pocket.push(u); if (looked) looked[u] = 1; continue; }
+      const o = sim.owner[u];
+      if (o < 0 || (id >= 0 && o !== id)) closed = false;
+      else id = o;
+    }
+  }
+  if (!closed || id < 0) return null;
+  const fillArea = sim.fills[id].facets.reduce((sum, g) => sum + sim.area[g], 0);
+  return fillArea > area ? { id, pocket } : null;
+}
+// a fill from facet `seed`; a facet in a fill already goes on with that fill; a facet in a pocket a fill closes
+// (simEnclosing) starts none: that fill takes the pocket. `looked` (from Paint pockets): pockets walked already
+async function simFill(seed, looked) {
   if (sim.owner[seed] >= 0) return simGrow(sim.owner[seed]);
+  const enclosing = looked?.[seed] ? null : simEnclosing(seed, looked);
+  if (enclosing) {
+    const { id, pocket } = enclosing, fill = sim.fills[id];
+    for (const g of pocket) {
+      const beside = [0, 1, 2].map((j) => sim.nbr[3 * g + j]).filter((u) => u >= 0 && sim.owner[u] === id);
+      sim.score[g] = beside.length ? Math.max(...beside.map((u) => simAlike(u, g))) : 0;
+    }
+    for (const g of pocket) { sim.owner[g] = id; fill.facets.push(g); simPaint(g); }
+    sim.mesh.geometry.attributes.color.needsUpdate = true;
+    simOutline();
+    simStatus(`facet ${seed}: in a pocket fill ${id + 1} closes (${pocket.length} facets): fill ${id + 1} takes it, no new fill`);
+    return;
+  }
   const id = sim.fills.length;
   sim.fills.push({ facets: [seed], stopped: 0, walls: 0 });
   sim.owner[seed] = id; sim.score[seed] = 1; simPaint(seed);
@@ -2188,11 +2260,11 @@ async function simGrow(id) {
   }
   if (token !== sim.token) return;
   // a pocket (facets in no fill and on no plane, any number, joined across sides that are no wall, each beside the
-  // fill or a wall) the fill and walls close
+  // fill or a wall, less area than the fill) the fill and walls close
   // all round joins it, however unlike, each facet scored by its best likeness to the fill's beside it
-  // passes until one takes none (a pocket taken may close another)
+  // SIM_POCKET_PASSES passes at most, until one takes none (a pocket taken may close another)
   let surrounded = 0, passes = 0;
-  for (let before = -1; before !== surrounded; ) {
+  for (let before = -1; before !== surrounded && passes < SIM_POCKET_PASSES; ) {
   before = surrounded; passes++;
   const tried = new Set();
   for (const f of fill.facets.slice()) for (let k = 0; k < 3; k++) {
@@ -2216,6 +2288,10 @@ async function simGrow(id) {
       }
     }
     if (!closed) continue;
+    // and the fill larger by area too: its facets may be far smaller than the pocket's (another tessellation of another
+    // surface, meeting it), so more of them can cover less
+    const areaOf = (fl) => fl.reduce((sum, g) => sum + sim.area[g], 0);
+    if (areaOf(fill.facets) <= areaOf(pocket)) continue;
     for (const g of pocket) {
       const beside = [0, 1, 2].map((j) => sim.nbr[3 * g + j]).filter((u) => u >= 0 && sim.owner[u] === id);
       sim.score[g] = beside.length ? Math.max(...beside.map((u) => simAlike(u, g))) : 0;
