@@ -164,12 +164,14 @@ struct CylinderBase {
     d: V3,
     dd: [[f64; 3]; 3],
     ddd: [[[f64; 3]; 3]; 3],
+    /// and of w d_i d_j d_k d_l, for the algebraic residual (cylinder_algebraic)
+    dddd: [[[[f64; 3]; 3]; 3]; 3],
 }
 
 fn cylinder_base(g: &Gather) -> CylinderBase {
     let pos = positional(g);
     let origin = g.pmean;
-    let mut m = CylinderBase { w: 0.0, d: [0.0; 3], dd: [[0.0; 3]; 3], ddd: [[[0.0; 3]; 3]; 3] };
+    let mut m = CylinderBase { w: 0.0, d: [0.0; 3], dd: [[0.0; 3]; 3], ddd: [[[0.0; 3]; 3]; 3], dddd: [[[[0.0; 3]; 3]; 3]; 3] };
     for (q, &w) in g.watch.watched(pos.p.iter().zip(pos.w)) {
         let d = sub(*q, origin);
         m.w += w;
@@ -180,7 +182,11 @@ fn cylinder_base(g: &Gather) -> CylinderBase {
                 let wij = wi * d[j];
                 m.dd[i][j] += wij;
                 for k in 0..3 {
-                    m.ddd[i][j][k] += wij * d[k];
+                    let wijk = wij * d[k];
+                    m.ddd[i][j][k] += wijk;
+                    for l in 0..3 {
+                        m.dddd[i][j][k][l] += wijk * d[l];
+                    }
                 }
             }
         }
@@ -218,6 +224,33 @@ fn cylinder_equations(m: &CylinderBase, axis: V3, xh: V3, yh: V3) -> ([[f64; 3];
     let (uv, uu, vv) = (quad(xh, yh), quad(xh, xh), quad(yh, yh));
     let a = [[4.0 * uu, 4.0 * uv, 2.0 * du], [4.0 * uv, 4.0 * vv, 2.0 * dv], [2.0 * du, 2.0 * dv, m.w]];
     (a, [2.0 * su, 2.0 * sv, s])
+}
+
+/// The algebraic residual of the circle fit across `axis`, from the moments alone: the weighted mean of
+/// (u^2 + v^2 - 2 a u - 2 b v - c)^2 at the circle's least squares, Sum w s^2 less the solution against the right-hand
+/// side (s = u^2 + v^2). The squared distance to the circle times about 4 R^2 for points near it: it ranks axes as the
+/// fit's own residual does, without a pass over the points. None where the equations are singular.
+#[allow(clippy::needless_range_loop)] // the moments' indices, taken together
+fn cylinder_algebraic(m: &CylinderBase, axis: V3) -> Option<f64> {
+    let (xh, yh) = tangent_frame(axis);
+    let (a, b) = cylinder_equations(m, axis, xh, yh);
+    let sol = solve3(a, b)?;
+    // Sum w s^2, s = |d|^2 - z^2: Sum w |d|^4 - 2 Sum w |d|^2 z^2 + Sum w z^4
+    let (mut pp, mut pz, mut zz) = (0.0, 0.0, 0.0);
+    for i in 0..3 {
+        for j in 0..3 {
+            pp += m.dddd[i][i][j][j];
+            for k in 0..3 {
+                pz += m.dddd[i][i][j][k] * axis[j] * axis[k];
+                for l in 0..3 {
+                    zz += m.dddd[i][j][k][l] * axis[i] * axis[j] * axis[k] * axis[l];
+                }
+            }
+        }
+    }
+    let ss = pp - 2.0 * pz + zz;
+    let e = (ss - (sol[0] * b[0] + sol[1] * b[1] + sol[2] * b[2])).max(0.0) / m.w;
+    e.is_finite().then_some(e)
 }
 
 fn fit_cylinder(g: &Gather, axis: V3) -> Option<Fit> {
@@ -1320,7 +1353,7 @@ fn axis_cost(f: Option<&Fit>) -> f64 {
 }
 
 /// Pattern search over the axis direction of a cylinder or a cone: steps on the tangent plane, halved when nothing
-/// improves. A cone's axis cost is its axis_spread, which depends on the axis alone: a candidate is fitted only when
+/// improves; a cylinder's by its algebraic residual (cylinder_algebraic), then fitted once. A cone's axis cost is its axis_spread, which depends on the axis alone: a candidate is fitted only when
 /// that beats the best, as the fit would not be taken otherwise.
 fn refine_axis(g: &Gather, axis0: V3, kind: Kind) -> Option<Fit> {
     let fit = |axis: V3, spread: Option<f64>| match kind {
@@ -1328,8 +1361,36 @@ fn refine_axis(g: &Gather, axis0: V3, kind: Kind) -> Option<Fit> {
         _ => fit_cylinder(g, axis),
     };
     let mut axis = normalize(axis0);
-    let mut best = fit(axis, None);
     let mut step = 0.2;
+    // a cylinder's axis searched by the algebraic residual (no pass over the points; cylinder_algebraic), to the
+    // search's finest step: the fit below is made once, on the axis found, and the search by fits has nothing left
+    if kind != Kind::Cone {
+        let m = g.cylinder.get_or_init(|| cylinder_base(g));
+        let cost = |a: V3| cylinder_algebraic(m, a).unwrap_or(f64::INFINITY);
+        let mut best = cost(axis);
+        let mut it = 0;
+        while it < 80 && step > 1e-7 {
+            it += 1;
+            let (t1, t2) = tangent_frame(axis);
+            let mut improved = false;
+            for (du, dv) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                let cand = normalize(add(axis, scale(add(scale(t1, du), scale(t2, dv)), step)));
+                let c = cost(cand);
+                if c < best {
+                    best = c;
+                    axis = cand;
+                    improved = true;
+                }
+            }
+            if !improved {
+                step *= 0.5;
+            }
+        }
+        if g.watch.stopped() {
+            return None;
+        }
+    }
+    let mut best = fit(axis, None);
     let mut it = 0;
     while it < 80 && step > 1e-7 {
         it += 1;
