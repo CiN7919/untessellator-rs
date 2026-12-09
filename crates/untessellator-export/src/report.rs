@@ -777,7 +777,7 @@ const VIEWER: &str = r##"<!doctype html>
     <header>
       <h1>__TITLE__</h1>
       <div class="meta" id="meta"></div>
-      <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="angle" aria-pressed="false" title="Each facet's normal against its group's surface normal">Face angle</button><button data-by="face" aria-pressed="false" title="Each facet's interior (its centre and edge midpoints) against its group's surface, in mm">Face distance</button><button data-by="surface" aria-pressed="false">Surface</button><button data-by="cad" aria-pressed="false" hidden>CAD</button><button data-by="original" aria-pressed="false" hidden>Original CAD</button>__X_BUTTONS__</div>
+      <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="angle" aria-pressed="false" title="Each facet's normal against its group's surface normal">Face angle</button><button data-by="face" aria-pressed="false" title="Each facet's interior (its centre and edge midpoints) against its group's surface, in mm">Face distance</button><button data-by="surface" aria-pressed="false">Surface</button><button data-by="cad" aria-pressed="false" hidden>CAD</button><button data-by="original" aria-pressed="false" hidden>Original CAD</button><button data-by="similar" aria-pressed="false" title="A game: click a facet, and the facets beside it alike in size and shape fill from it">Similar</button>__X_BUTTONS__</div>
       <label class="guide"><input type="checkbox" id="showMesh"> Show mesh, every facet's edges</label>
       <details class="guidebox construction" id="construction" hidden><summary>Construction geometry <span class="num" id="cgCount"></span></summary>
       <div class="guidebox" id="guide" hidden>
@@ -797,6 +797,9 @@ __X_PANEL__      </details>
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { LineSegments2 as SimLineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry as SimLineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
+import { LineMaterial as SimLineMaterial } from 'three/addons/lines/LineMaterial.js';
 
 const report = JSON.parse(document.getElementById('report').textContent);
 // the original CAD's faces, when the page was made with them (the gallery): the CAD view
@@ -1081,6 +1084,7 @@ function colorOf(o) {
   return colorBy === 'type' && t !== 'unpainted' ? typeColor(t)
     : colorBy === 'fit' ? new THREE.Color(VERDICTS[g === null || g === undefined ? 'none' : verdictOf.get(g)][0])
     : colorBy === 'deviation' || colorBy in FACET_VIEWS || colorBy === 'cad'__X_VC__ ? new THREE.Color(0xffffff)
+    : colorBy === 'similar' ? new THREE.Color(0xc9c3d1)
     : o.userData.groupColor;
 }
 // the surface view: the selected group's whole surface, half transparent
@@ -1164,8 +1168,9 @@ function showSurface() {
 function paint() {
   showSurface();
   const hi = highlighted();
-  // the original CAD view shows the original STEP instead of the painting
-  root.visible = colorBy !== 'original';
+  // the original CAD view shows the original STEP instead of the painting; the similar view its own facets (the
+  // part's hidden: still hit by a click's ray)
+  root.visible = colorBy !== 'original' && colorBy !== 'similar';
   stepRoot.visible = colorBy === 'original';
   root.traverse((o) => {
     if (!o.isMesh) return;
@@ -1184,7 +1189,7 @@ function paint() {
     if (o.material.transparent !== ghost) { o.material.transparent = ghost; o.material.needsUpdate = true; }
     o.material.opacity = ghost ? 0.12 : 1;
     o.material.depthWrite = !ghost;
-    for (const c of o.children) if (c.isLineSegments) c.material.opacity = ghost ? 0.08 : 0.6;
+    for (const c of o.children) if (c.isLineSegments) c.material.opacity = ghost ? 0.08 : colorBy === 'similar' ? 0.15 : 0.6;
   });
   // the list's swatches follow the view (in the deviation view, the group's own colour)
   for (const li of list.children) {
@@ -1606,6 +1611,10 @@ __X_LEGEND__  if (colorBy === 'type') {
     document.getElementById('cadZoom').addEventListener('click', () => cadIndex >= 0 && zoomTo(cadItems[cadIndex].box));
     document.getElementById('cadAll').addEventListener('click', () => { cadIndex = -1; cadHi = null; zoomTo(null); cadMark(); paint(); });
     cadMark();
+  } else if (colorBy === 'similar') {
+    simBuild();
+    legend.replaceChildren(simPanel());
+    simStatus();
   } else if (colorBy === 'fit') {
     const row = (k) => `<span class="sw" style="background:${VERDICTS[k][0]}"></span><span>${VERDICTS[k][1]}</span><span class="num">${pct(d[k])}</span>`;
     legend.innerHTML = `Each group by its farthest corner: on its surface up to ${d.onBar.toExponential(0)} × the diagonal, likely wrong past ${d.offBar.toExponential(0)}; share of the area` +
@@ -1766,6 +1775,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   ray.setFromCamera(ptr, camera);
   const hit = ray.intersectObject(root, true).find((h) => h.object.isMesh);
   const id = hit?.object.userData.group;
+  if (colorBy === 'similar') { if (e.button === 0) simClick(hit); return; }
   if (colorBy === 'original') {
     const sh = ray.intersectObject(stepRoot, true).find((h) => h.object.isMesh);
     const f = sh?.object.userData.faces.find((x) => sh.faceIndex >= x.first && sh.faceIndex <= x.last);
@@ -1779,6 +1789,616 @@ function resize() {
   renderer.setSize(w, h, false);
   camera.aspect = w / Math.max(1, h);
   camera.updateProjectionMatrix();
+}
+// The Similar view, a game on the mesh's facets. A click on a facet starts a fill there: a facet beside the filled ones
+// is taken when it is like the facet it is reached from, in size and shape (its sides' lengths sorted, so a facet
+// mirrored or turned over the shared edge, the other half of a quad, is alike), and only across an edge whose two
+// facets bend apart by less than the wall angle (30 degrees); a facet less alike than the stop score is not taken, and
+// the fill goes no further that way. The most alike facet on the border is taken first, one a step, with the pause
+// set between steps. Each facet is painted by its score (how alike it is, 1 the same), each fill's outline drawn.
+const sim = { built: false, running: false, token: 0, fills: [], owner: null, score: null, panel: null };
+const SIM_WALL = 30;
+const simGroup = new THREE.Group();
+simGroup.visible = false;
+scene.add(simGroup);
+const simEdgeMat = new SimLineMaterial({ vertexColors: true, linewidth: 3, depthTest: true });
+simEdgeMat.polygonOffset = true; simEdgeMat.polygonOffsetFactor = -4; simEdgeMat.polygonOffsetUnits = -4;
+const simEdges = new SimLineSegments2(new SimLineSegmentsGeometry(), simEdgeMat);
+simEdges.renderOrder = 3;
+const simPlaneMat = new SimLineMaterial({ vertexColors: true, linewidth: 3, depthTest: true });
+simPlaneMat.polygonOffset = true; simPlaneMat.polygonOffsetFactor = -4; simPlaneMat.polygonOffsetUnits = -4;
+const simPlaneEdges = new SimLineSegments2(new SimLineSegmentsGeometry(), simPlaneMat);
+simPlaneEdges.renderOrder = 3;
+simPlaneEdges.visible = false;
+function simRes() { for (const m of [simEdgeMat, simPlaneMat]) m.resolution.set(view.clientWidth, view.clientHeight); }
+new ResizeObserver(simRes).observe(view);
+simRes();
+for (const b of document.querySelectorAll('.seg button')) b.addEventListener('click', () => {
+  simGroup.visible = b.dataset.by === 'similar';
+  if (b.dataset.by !== 'similar') { sim.token++; sim.running = false; }
+});
+
+// the mesh, welded: its facets (world positions), each facet's neighbour across each side, its sides sorted by length,
+// its normal; and a mesh of its own, every facet three corners of its own, coloured by its score
+function simBuild() {
+  if (sim.built) return;
+  root.updateMatrixWorld(true);
+  const ids = new Map(), P = [], T = [], v = new THREE.Vector3();
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const g = o.userData.baseGeom ?? o.geometry, pos = g.getAttribute('position'), idx = g.index;
+    const map = new Int32Array(pos.count);
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      const k = `${v.x},${v.y},${v.z}`;
+      let id = ids.get(k);
+      if (id === undefined) { id = P.length / 3; ids.set(k, id); P.push(v.x, v.y, v.z); }
+      map[i] = id;
+    }
+    const n = idx ? idx.count : pos.count, at = (i) => map[idx ? idx.getX(i) : i];
+    for (let i = 0; i + 2 < n; i += 3) {
+      const a = at(i), b = at(i + 1), c = at(i + 2);
+      if (a !== b && b !== c && c !== a) T.push(a, b, c);
+    }
+  });
+  const nv = P.length / 3, nf = T.length / 3;
+  const N = new Float64Array(3 * nf), L = new Float64Array(3 * nf), area = new Float64Array(nf);
+  const nbr = new Int32Array(3 * nf).fill(-1), sideOf = new Map();
+  const len = (a, b) => Math.hypot(P[3 * a] - P[3 * b], P[3 * a + 1] - P[3 * b + 1], P[3 * a + 2] - P[3 * b + 2]);
+  for (let f = 0; f < nf; f++) {
+    const a = T[3 * f], b = T[3 * f + 1], c = T[3 * f + 2];
+    const u = [0, 1, 2].map((k) => P[3 * b + k] - P[3 * a + k]), w = [0, 1, 2].map((k) => P[3 * c + k] - P[3 * a + k]);
+    const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+    const l = Math.hypot(...n);
+    area[f] = l / 2;
+    for (let k = 0; k < 3; k++) N[3 * f + k] = n[k] / (l || 1);
+    const s = [len(a, b), len(b, c), len(c, a)].sort((x, y) => x - y);
+    L.set(s, 3 * f);
+    [[a, b], [b, c], [c, a]].forEach(([x, y], k) => {
+      const key = Math.min(x, y) * nv + Math.max(x, y);
+      const o = sideOf.get(key);
+      if (o === undefined) sideOf.set(key, 3 * f + k);
+      else if (o >= 0) { nbr[3 * f + k] = Math.floor(o / 3); nbr[o] = f; sideOf.set(key, -1); }
+    });
+  }
+  // the facets' own mesh, a little off the surface towards the eye, painted by score
+  const pos = new Float32Array(9 * nf), col = new Float32Array(9 * nf);
+  for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) for (let d = 0; d < 3; d++) pos[9 * f + 3 * k + d] = P[3 * T[3 * f + k] + d];
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, roughness: 0.8 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.renderOrder = 2;
+  // the mesh's edges ("Show mesh"), the view's own: each facet's sides where they are (the facets drawn a little
+  // behind them by their depth offset, the part's own hidden in this view)
+  const wire = new Float32Array(18 * nf);
+  for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) for (const [j, c] of [[0, k], [1, (k + 1) % 3]]) {
+    for (let d = 0; d < 3; d++) wire[18 * f + 6 * k + 3 * j + d] = P[3 * T[3 * f + c] + d];
+  }
+  const wireGeo = new THREE.BufferGeometry();
+  wireGeo.setAttribute('position', new THREE.BufferAttribute(wire, 3));
+  const simWire = new THREE.LineSegments(wireGeo, new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.45 }));
+  simWire.raycast = () => {};
+  simWire.renderOrder = 3;
+  const show = document.getElementById('showMesh');
+  simWire.visible = show.checked;
+  show.addEventListener('change', () => { simWire.visible = show.checked; });
+  simGroup.add(mesh, simEdges, simPlaneEdges, simWire);
+  Object.assign(sim, { built: true, P, T, N, L, area, nbr, nf, mesh, col, owner: new Int32Array(nf).fill(-1), proxy: new Int32Array(nf).fill(-1), score: new Float32Array(nf), mark: new Int8Array(nf).fill(-1), marked: [], markKind: 0, share: false });
+  simClear();
+}
+
+// how alike facets f and g are, 0 to 1: their sides sorted, the worst relative difference of a side, and of their areas,
+// against the "unlike" difference (a quarter: a facet whose sides differ by a quarter scores 0). Two facets side by
+// side with a pair of parallel sides (besides the one they share, within SIM_PARALLEL) are one band of a strip (a
+// quad's halves, a row along a curve, a trapezoid's): their sizes count SIM_PARALLEL_EASE times less.
+const SIM_PARALLEL = 4;
+const SIM_PARALLEL_EASE = 4;
+function simAlike(f, g) {
+  const { L, area } = sim;
+  let worst = Math.abs(area[f] - area[g]) / Math.max(area[f], area[g], 1e-300);
+  for (let k = 0; k < 3; k++) {
+    const a = L[3 * f + k], b = L[3 * g + k];
+    worst = Math.max(worst, Math.abs(a - b) / Math.max(a, b, 1e-300));
+  }
+  if (simParallel(f, g) <= SIM_PARALLEL) worst /= SIM_PARALLEL_EASE;
+  return Math.max(0, 1 - worst / 0.25);
+}
+// the least angle (degrees) between a side of facet f and a side of facet g, as lines (either way along), the side they
+// share left out; 90 for facets not side by side
+function simParallel(f, g) {
+  const { P, T, nbr } = sim;
+  const shared = (a, b) => [0, 1, 2].find((k) => nbr[3 * a + k] === b);
+  const kf = shared(f, g), kg = shared(g, f);
+  if (kf === undefined || kg === undefined) return 90;
+  const dir = (t, k) => {
+    const a = T[3 * t + k], b = T[3 * t + (k + 1) % 3];
+    const d = [P[3 * b] - P[3 * a], P[3 * b + 1] - P[3 * a + 1], P[3 * b + 2] - P[3 * a + 2]];
+    const l = Math.hypot(...d) || 1;
+    return d.map((x) => x / l);
+  };
+  let best = 0;
+  for (const i of [1, 2]) for (const j of [1, 2]) {
+    const u = dir(f, (kf + i) % 3), w = dir(g, (kg + j) % 3);
+    best = Math.max(best, Math.abs(u[0] * w[0] + u[1] * w[1] + u[2] * w[2]));
+  }
+  return Math.acos(Math.min(1, best)) / WALK_DEG_SIM;
+}
+// the bend between facets f and g, degrees
+function simBend(f, g) {
+  const { N } = sim;
+  const c = N[3 * f] * N[3 * g] + N[3 * f + 1] * N[3 * g + 1] + N[3 * f + 2] * N[3 * g + 2];
+  return Math.acos(Math.max(-1, Math.min(1, c))) / WALK_DEG_SIM;
+}
+const WALK_DEG_SIM = Math.PI / 180;
+// a score's colour: red (unlike) through amber to green (the same)
+const simColor = (s) => new THREE.Color().setHSL(0.33 * Math.max(0, Math.min(1, s)) ** 2, 0.75, 0.5);
+const SIM_BASE = new THREE.Color(0xc9c3d1);
+// SHARE MODE: facets marked by hand, each in one of the kinds below, painted in its colour over the game's, and
+// written out (their corners, sides, neighbours and the game's numbers on them) to copy into a conversation or a test
+const SIM_MARKS = [['valid', 'Valid', 0x2fa84f], ['invalid', 'Invalid', 0xe0453a], ['processing', 'Processing', 0x2f6fe0], ['context', 'Context', 0x8b5a2b]];
+function simPaint(f) {
+  const m = sim.mark?.[f] ?? -1;
+  const c = m >= 0 ? new THREE.Color(SIM_MARKS[m][2]) : sim.owner[f] < 0 ? SIM_BASE : simColor(sim.score[f]);
+  for (let k = 0; k < 3; k++) c.toArray(sim.col, 9 * f + 3 * k);
+}
+function simClear() {
+  sim.halted = true; sim.token++; sim.running = false; sim.fills = []; sim.planes = []; sim.planeOf = null;
+  simPlaneEdges.visible = false;
+  sim.owner.fill(-1); sim.proxy.fill(-1); sim.score.fill(0);
+  for (let f = 0; f < sim.nf; f++) simPaint(f);
+  sim.mesh.geometry.attributes.color.needsUpdate = true;
+  simOutline();
+  simStatus();
+}
+// every fill's outline: each side of its facets whose neighbour is in no fill or another, in the fill's colour
+const SIM_FILL_COLORS = [0x1f6fe0, 0xd62bd6, 0x111111, 0x0fa3a3, 0xff7a00, 0x6a3fd9];
+function simOutline() {
+  const { owner, nbr, T, P, fills } = sim, seg = [], col = [];
+  fills.forEach((fl, i) => {
+    if (fl.deleted) return;
+    const c = new THREE.Color(SIM_FILL_COLORS[i % SIM_FILL_COLORS.length]);
+    for (const f of fl.facets) for (let k = 0; k < 3; k++) {
+      const g = nbr[3 * f + k];
+      if (g >= 0 && owner[g] === i) continue;
+      const a = T[3 * f + k], b = T[3 * f + (k + 1) % 3];
+      seg.push(P[3 * a], P[3 * a + 1], P[3 * a + 2], P[3 * b], P[3 * b + 1], P[3 * b + 2]);
+      col.push(c.r, c.g, c.b, c.r, c.g, c.b);
+    }
+  });
+  const g = new SimLineSegmentsGeometry();
+  if (seg.length) { g.setPositions(seg); g.setColors(col); }
+  simEdges.geometry.dispose();
+  simEdges.geometry = g;
+  simEdges.visible = seg.length > 0;
+}
+function simStatus(now) {
+  if (!sim.panel) return;
+  const painted = sim.fills.reduce((s, f) => s + f.facets.length, 0);
+  const live = sim.fills.filter((f) => !f.deleted).length;
+  const shown = sim.planes?.filter((p) => p.length) ?? [];
+  const planes = shown.length ? ` · ${shown.length} planes, ${shown.reduce((s, p) => s + p.length, 0)} facets` : '';
+  sim.panel.querySelector('#simStat').textContent = `${live} fills, ${painted} of ${sim.nf} facets${planes}` + (now ? ` · ${now}` : '');
+}
+// THE PLANES, found by the facets alone (no likeness): from each facet no plane has, the largest first, a plane grown
+// over every facet beside it that lies on it, its normal within SIM_PLANE_ANGLE of the plane's and each corner within
+// the reach (the painting's tolerance x SHORT_REACH, 2.5) of it; the plane each facet's area-weighted mean of its
+// facets' normals and centroids, so a plane follows its facets, never bends. A plane of fewer facets than the
+// slider sets (sim.planeMin, 10 at first) is none (a flat band of a curve's facets, or the two halves of a quad),
+// unless it stands apart (simApart): walled all round by bends of SIM_WALL or more, or no facet beside it alike. Each plane is outlined, outside and
+// round every hole, in a colour of its own.
+const SIM_PLANE_ANGLE = 1;
+// a sliver: a facet narrower than the reach (twice its area over its longest side), a seam of no width where a quad
+// was split unevenly; fills step over it
+const simSliver = (f, reach) => sim.L[3 * f + 2] > reach && (2 * sim.area[f]) / sim.L[3 * f + 2] < reach;
+// how far a corner may lie off a plane: the painting's tolerance x SHORT_REACH (2.5), by the mesh's diagonal
+function simReach() {
+  if (sim.reach) return sim.reach;
+  const { P } = sim;
+  let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < P.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], P[i + k]); hi[k] = Math.max(hi[k], P[i + k]); }
+  sim.reach = 2.5 * (report.deviation?.onBar ?? 1e-5) * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+  return sim.reach;
+}
+function simPlanes() {
+  const { P, T, N, area, nbr, nf } = sim;
+  const reach = simReach();
+  const cosMax = Math.cos(SIM_PLANE_ANGLE * WALK_DEG_SIM);
+  const plane = new Int32Array(nf).fill(-1);
+  const order = Array.from({ length: nf }, (_, i) => i).sort((a, b) => area[b] - area[a]);
+  const cen = (f, k) => (P[3 * T[3 * f] + k] + P[3 * T[3 * f + 1] + k] + P[3 * T[3 * f + 2] + k]) / 3;
+  const planes = [];
+  for (const seed of order) {
+    if (plane[seed] >= 0 || !(area[seed] > 0)) continue;
+    const id = planes.length, facets = [seed];
+    plane[seed] = id;
+    // the plane: area-weighted sums of its facets' normals and centroids
+    const sn = [0, 1, 2].map((k) => N[3 * seed + k] * area[seed]), sc = [0, 1, 2].map((k) => cen(seed, k) * area[seed]);
+    let sa = area[seed];
+    for (let i = 0; i < facets.length; i++) {
+      const f = facets[i];
+      for (let e = 0; e < 3; e++) {
+        const g = nbr[3 * f + e];
+        if (g < 0 || plane[g] >= 0 || !(area[g] > 0)) continue;
+        const nl = Math.hypot(...sn) || 1, n = sn.map((x) => x / nl), c = sc.map((x) => x / sa);
+        if (n[0] * N[3 * g] + n[1] * N[3 * g + 1] + n[2] * N[3 * g + 2] < cosMax) continue;
+        let on = true;
+        for (let k = 0; k < 3 && on; k++) {
+          const v = T[3 * g + k];
+          on = Math.abs((P[3 * v] - c[0]) * n[0] + (P[3 * v + 1] - c[1]) * n[1] + (P[3 * v + 2] - c[2]) * n[2]) <= reach;
+        }
+        if (!on) continue;
+        plane[g] = id; facets.push(g);
+        for (let k = 0; k < 3; k++) { sn[k] += N[3 * g + k] * area[g]; sc[k] += cen(g, k) * area[g]; }
+        sa += area[g];
+      }
+    }
+    // a small plane (a strip, a quad) is one only when it stands apart (simApart) and is a whole polygon (simPolygon);
+    // a single facet is none
+    const small = facets.length < sim.planeMin;
+    if (small && (facets.length < 2 || !simApart(facets, plane, id) || !simPolygon(facets))) { for (const f of facets) plane[f] = -2; continue; }
+    planes.push(facets);
+  }
+  sim.planes = planes;
+  sim.planeOf = plane;
+  simPlaneOutline();
+  simStatus(`planes found within ${reach.toPrecision(2)} mm and ${SIM_PLANE_ANGLE}°`);
+}
+// whether `facets` (a few, of one plane) make a whole polygon: their outline one loop of as many corners as facets and
+// two (no corner inside), each corner's angle within SIM_POLYGON degrees of 180 x k / (k + 2) for k facets (two: a
+// rectangle, 90; three: a pentagon, 108; four: a hexagon, 120)
+const SIM_POLYGON = 5, SIM_POLYGON_MOST = 30;
+function simPolygon(facets) {
+  const { P, T } = sim;
+  if (facets.length > SIM_POLYGON_MOST) return false;
+  const own = new Set();
+  for (const f of facets) for (let k = 0; k < 3; k++) own.add(`${T[3 * f + k]},${T[3 * f + (k + 1) % 3]}`);
+  const next = new Map();
+  for (const f of facets) for (let k = 0; k < 3; k++) {
+    const a = T[3 * f + k], b = T[3 * f + (k + 1) % 3];
+    if (!own.has(`${b},${a}`)) next.set(a, b);
+  }
+  const n = facets.length + 2;
+  if (next.size !== n) return false;
+  const want = (180 * facets.length) / n;
+  const [start] = next.keys();
+  let prev = null, at = start;
+  for (let i = 0; i <= n; i++) {
+    const to = next.get(at);
+    if (to === undefined) return false;
+    if (prev !== null) {
+      const u = [0, 1, 2].map((d) => P[3 * prev + d] - P[3 * at + d]), w = [0, 1, 2].map((d) => P[3 * to + d] - P[3 * at + d]);
+      const c = (u[0] * w[0] + u[1] * w[1] + u[2] * w[2]) / (Math.hypot(...u) * Math.hypot(...w) || 1);
+      if (Math.abs(Math.acos(Math.max(-1, Math.min(1, c))) * 180 / Math.PI - want) > SIM_POLYGON) return false;
+    }
+    if (i > 0 && at === start) return i === n;
+    prev = at; at = to;
+  }
+  return false;
+}
+// whether plane `id` (its `facets`, `plane` each facet's) stands apart: every side of its outline a wall (a bend of
+// SIM_WALL or more, or no neighbour), or no facet beside it alike (its likeness to the facet it borders below
+// sim.apart, the "Small plane if alike below" slider)
+function simApart(facets, plane, id) {
+  const { nbr } = sim;
+  let walled = true, unlike = true;
+  for (const f of facets) for (let k = 0; k < 3; k++) {
+    const g = nbr[3 * f + k];
+    if (g < 0 || plane[g] === id) continue;
+    if (simBend(f, g) < SIM_WALL) walled = false;
+    if (simAlike(f, g) >= sim.apart) unlike = false;
+    if (!walled && !unlike) return false;
+  }
+  return true;
+}
+// each plane's outline: every side of its facets whose neighbour is on another plane, on none, or missing
+function simPlaneOutline() {
+  const { P, T, nbr, planes, planeOf: plane } = sim, seg = [], col = [];
+  planes.forEach((fl, i) => {
+    if (!fl.length) return;
+    const c = new THREE.Color().setHSL((i * 0.618034) % 1, 0.85, 0.42);
+    for (const f of fl) for (let k = 0; k < 3; k++) {
+      const g = nbr[3 * f + k];
+      if (g >= 0 && plane[g] === i) continue;
+      const a = T[3 * f + k], b = T[3 * f + (k + 1) % 3];
+      seg.push(P[3 * a], P[3 * a + 1], P[3 * a + 2], P[3 * b], P[3 * b + 1], P[3 * b + 2]);
+      col.push(c.r, c.g, c.b, c.r, c.g, c.b);
+    }
+  });
+  const g = new SimLineSegmentsGeometry();
+  if (seg.length) { g.setPositions(seg); g.setColors(col); }
+  simPlaneEdges.geometry.dispose();
+  simPlaneEdges.geometry = g;
+  simPlaneEdges.visible = seg.length > 0;
+}
+const simSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// the pocket pass: round after round, a fill from the largest facet left (in no fill, on no plane), until
+// none is left (or Stop)
+async function simPockets() {
+  sim.halted = false;
+  const left = (f) => sim.owner[f] < 0 && !(sim.planeOf?.[f] >= 0) && sim.area[f] > 0;
+  const order = Array.from({ length: sim.nf }, (_, f) => f).filter(left).sort((a, b) => sim.area[b] - sim.area[a]);
+  let rounds = 0;
+  for (const seed of order) {
+    if (sim.halted) return;
+    if (!left(seed)) continue;
+    await simFill(seed);
+    rounds++;
+  }
+  if (sim.halted) return;
+  const still = order.filter(left).length;
+  simStatus(`pockets painted: ${rounds} rounds, ${sim.fills.filter((f) => !f.deleted).length} fills, ${still} facets left`);
+}
+// a fill from facet `seed`; a facet in a fill already goes on with that fill
+async function simFill(seed) {
+  if (sim.owner[seed] >= 0) return simGrow(sim.owner[seed]);
+  const id = sim.fills.length;
+  sim.fills.push({ facets: [seed], stopped: 0, walls: 0 });
+  sim.owner[seed] = id; sim.score[seed] = 1; simPaint(seed);
+  return simGrow(id);
+}
+// fill `id` grown on from all its facets (at the stop score set now): the border kept as a heap by score, the most
+// alike first
+async function simGrow(id) {
+  const token = ++sim.token, fill = sim.fills[id];
+  if (!fill || fill.deleted) return;
+  fill.stopped = 0; fill.walls = 0;
+  const heap = [];
+  const pushH = (s, f, from) => { heap.push([s, f, from]); let i = heap.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (heap[p][0] >= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+  const popH = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && heap[l][0] > heap[m][0]) m = l; if (r < heap.length && heap[r][0] > heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+  // a facet taken stands for itself, a sliver for the facet the fill reached it from (as that one stands): a sliver
+  // is scored by how alike the best facet beyond it is to that facet, and the facets beyond against that facet
+  const reach = simReach(), stands = (f) => (sim.proxy[f] >= 0 ? sim.proxy[f] : f);
+  const offer = (f) => {
+    const p = stands(f);
+    for (let k = 0; k < 3; k++) {
+      const g = sim.nbr[3 * f + k];
+      // each facet offered from every facet of the fill beside it: its best offer is taken first
+      if (g < 0 || sim.owner[g] >= 0 || sim.planeOf?.[g] >= 0) continue;
+      if (simBend(f, g) >= SIM_WALL) { fill.walls++; continue; }
+      let s = 0;
+      if (simSliver(g, reach)) {
+        for (let j = 0; j < 3; j++) {
+          const v = sim.nbr[3 * g + j];
+          if (v < 0 || v === f || sim.owner[v] >= 0 || sim.planeOf?.[v] >= 0 || simSliver(v, reach) || simBend(g, v) >= SIM_WALL) continue;
+          s = Math.max(s, simAlike(p, v));
+        }
+      } else s = simAlike(p, g);
+      pushH(s, g, p);
+    }
+  };
+  for (const f of fill.facets) offer(f);
+  sim.running = true;
+  // a pause of 0: the whole fill at once, shown when done (no sleep, no drawing between steps)
+  const live = sim.pause > 0;
+  let step = 0;
+  while (heap.length && token === sim.token) {
+    const [s, f, p] = popH();
+    if (sim.owner[f] >= 0) continue;
+    if (s < sim.stop) { fill.stopped++; continue; }
+    sim.owner[f] = id; sim.score[f] = s; sim.proxy[f] = simSliver(f, reach) ? p : f; fill.facets.push(f); simPaint(f);
+    offer(f);
+    if (!live) continue;
+    sim.mesh.geometry.attributes.color.needsUpdate = true;
+    if (++step % Math.max(1, Math.round(fill.facets.length / 50)) === 0) simOutline();
+    simStatus(`fill ${id + 1}: ${fill.facets.length} facets, score ${s.toFixed(2)}`);
+    await simSleep(sim.pause);
+  }
+  if (token !== sim.token) return;
+  // a pocket (facets in no fill and on no plane, any number, joined across sides that are no wall, each beside the
+  // fill or a wall) the fill and walls close
+  // all round joins it, however unlike, each facet scored by its best likeness to the fill's beside it
+  // passes until one takes none (a pocket taken may close another)
+  let surrounded = 0, passes = 0;
+  for (let before = -1; before !== surrounded; ) {
+  before = surrounded; passes++;
+  const tried = new Set();
+  for (const f of fill.facets.slice()) for (let k = 0; k < 3; k++) {
+    // a pocket starts across a side that is no wall, on a facet of no fill and no plane
+    const free = (g) => sim.owner[g] < 0 && !(sim.planeOf?.[g] >= 0);
+    const g0 = sim.nbr[3 * f + k];
+    if (g0 < 0 || !free(g0) || tried.has(g0) || simBend(f, g0) >= SIM_WALL) continue;
+    const pocket = [g0], inPocket = new Set(pocket);
+    tried.add(g0);
+    let closed = true;
+    for (let i = 0; i < pocket.length && closed; i++) {
+      const g = pocket[i];
+      // a band: each facet beside the fill or a wall (a side into it or across one)
+      if (![0, 1, 2].some((j) => { const u = sim.nbr[3 * g + j]; return u >= 0 && (sim.owner[u] === id || simBend(g, u) >= SIM_WALL); })) { closed = false; break; }
+      for (let j = 0; j < 3; j++) {
+        const u = sim.nbr[3 * g + j];
+        if (u < 0) { closed = false; break; }
+        if (inPocket.has(u) || simBend(g, u) >= SIM_WALL || sim.owner[u] === id) continue;
+        if (!free(u)) { closed = false; break; }
+        tried.add(u); pocket.push(u); inPocket.add(u);
+      }
+    }
+    if (!closed) continue;
+    for (const g of pocket) {
+      const beside = [0, 1, 2].map((j) => sim.nbr[3 * g + j]).filter((u) => u >= 0 && sim.owner[u] === id);
+      sim.score[g] = beside.length ? Math.max(...beside.map((u) => simAlike(u, g))) : 0;
+    }
+    for (const g of pocket) { sim.owner[g] = id; fill.facets.push(g); simPaint(g); surrounded++; }
+  }
+  }
+  sim.pocketPasses = (sim.pocketPasses ?? 0) + passes;
+  sim.running = false;
+  sim.mesh.geometry.attributes.color.needsUpdate = true;
+  simOutline();
+  simStatus(`fill ${id + 1} done: ${fill.facets.length} facets, ${fill.stopped} unlike, ${fill.walls} walls${surrounded ? `, ${surrounded} in pockets taken (${passes} passes)` : ''}`);
+}
+function simPanel() {
+  if (sim.panel) return sim.panel;
+  const p = document.createElement('div');
+  p.innerHTML = `Click a facet: the fill takes the facets beside it that are alike in size and shape (the other half of a quad
+    too), the most alike first, never across a bend of ${SIM_WALL}° or more; each facet coloured by how alike it is,
+    each fill outlined; a pocket of any size that a fill and walls close all round, each of its facets beside the fill or a
+    wall, joins it, however
+    unlike; a sliver (narrower than the reach) is stepped over. Click a fill again to go on with it (at the stop score set now); right-click a fill or a plane
+    to delete it. A click on a detected plane starts no fill.
+    <div style="display:grid;grid-template-columns:auto 1fr auto;gap:4px 8px;align-items:center;margin-top:6px">
+      <span>Pause</span><input type="range" id="simPause" min="0" max="50" value="10"><span class="num" id="simPauseV"></span>
+      <span>Stop below</span><input type="range" id="simStop" min="0" max="0.99" step="0.01" value="0.7"><span class="num" id="simStopV"></span>
+      <span>Planes from</span><input type="range" id="simPlaneMin" min="3" max="100" value="10"><span class="num" id="simPlaneMinV"></span>
+      <span title="A plane of fewer facets is kept when walled all round, or when no facet beside it is this alike or more">Small plane if alike below</span><input type="range" id="simApart" min="0" max="1" step="0.01" value="0.05"><span class="num" id="simApartV"></span>
+    </div>
+    <div style="margin-top:6px;display:flex;gap:6px"><button id="simHalt">Stop</button><button id="simClear">Clear</button><button id="simPlanes" title="Every plane of as many facets as set below or more, by its facets alone, outlined outside and round its holes">Detect planes</button><button id="simPocket" title="Fill after fill, each from the largest facet left, until every facet on no plane is in one">Paint pockets</button></div>
+    <div style="margin-top:6px;display:flex;align-items:center;gap:6px"><span>unlike</span><span style="flex:1;height:10px;border-radius:3px;background:linear-gradient(90deg,${[0, 0.25, 0.5, 0.75, 1].map((s) => '#' + simColor(s).getHexString()).join(',')})"></span><span>the same</span></div>
+    <div class="num" id="simStat" style="margin-top:6px"></div>
+    <details id="simShare" style="margin-top:8px"><summary>Share mode</summary>
+      <label style="display:block;margin:4px 0"><input type="checkbox" id="simShareOn"> On: a click marks a facet (again: unmarks it); the game waits</label>
+      <div class="seg" id="simMarkKinds" style="margin:4px 0">${SIM_MARKS.map(([key, label, c], m) =>
+        `<button data-mark="${m}" aria-pressed="${m === 0}"><span class="sw" style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;background:#${c.toString(16).padStart(6, '0')}"></span>${label}</button>`).join('')}</div>
+      <textarea id="simShareText" rows="10" spellcheck="false" style="width:100%;box-sizing:border-box;font:11px/1.35 ui-monospace,monospace;white-space:pre" placeholder="the marked facets, to copy"></textarea>
+      <div style="display:flex;gap:6px;margin-top:4px"><button id="simShareCopy">Copy</button><button id="simShareClear">Clear marks</button></div>
+    </details>`;
+  const pause = p.querySelector('#simPause'), stop = p.querySelector('#simStop'), planeMin = p.querySelector('#simPlaneMin');
+  const apart = p.querySelector('#simApart');
+  const sync = () => {
+    sim.pause = +pause.value; sim.stop = +stop.value; sim.planeMin = +planeMin.value; sim.apart = +apart.value;
+    p.querySelector('#simApartV').textContent = sim.apart.toFixed(2);
+    p.querySelector('#simPlaneMinV').textContent = `${sim.planeMin} facets`;
+    p.querySelector('#simPauseV').textContent = sim.pause ? `${sim.pause} ms` : 'none';
+    p.querySelector('#simStopV').textContent = sim.stop.toFixed(2);
+  };
+  pause.addEventListener('input', sync); stop.addEventListener('input', sync); sync();
+  for (const r of [planeMin, apart]) r.addEventListener('input', () => { sync(); if (sim.planes?.length || simPlaneEdges.visible) simPlanes(); });
+  p.querySelector('#simHalt').addEventListener('click', () => { sim.halted = true; sim.token++; sim.running = false; simOutline(); simStatus('stopped'); });
+  p.querySelector('#simPocket').addEventListener('click', simPockets);
+  p.querySelector('#simClear').addEventListener('click', simClear);
+  p.querySelector('#simPlanes').addEventListener('click', simPlanes);
+  p.querySelector('#simShareOn').addEventListener('change', (e) => {
+    sim.share = e.target.checked;
+    if (sim.share) { sim.halted = true; sim.token++; sim.running = false; }
+    simStatus(sim.share ? 'share mode: click facets to mark them' : '');
+  });
+  for (const b of p.querySelectorAll('#simMarkKinds button')) b.addEventListener('click', () => {
+    sim.markKind = +b.dataset.mark;
+    for (const o of p.querySelectorAll('#simMarkKinds button')) o.setAttribute('aria-pressed', String(o === b));
+  });
+  p.querySelector('#simShareCopy').addEventListener('click', async () => {
+    const box = p.querySelector('#simShareText');
+    box.select();
+    try { await navigator.clipboard.writeText(box.value); simStatus('copied'); } catch { document.execCommand('copy'); simStatus('copied'); }
+  });
+  p.querySelector('#simShareClear').addEventListener('click', simMarksClear);
+  sim.panel = p;
+  return p;
+}
+// the right button's menu on a fill or a plane: delete it (a fill's facets free again, a plane's outline gone)
+const simMenu = document.createElement('div');
+simMenu.style.cssText = 'position:fixed;z-index:50;background:var(--panel,#fff);color:var(--text,#222);border:1px solid var(--line,#ccc);border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.18);padding:4px 0;font:inherit;display:none;min-width:160px';
+document.body.appendChild(simMenu);
+const simMenuHide = () => { simMenu.style.display = 'none'; };
+addEventListener('pointerdown', (e) => { if (!simMenu.contains(e.target)) simMenuHide(); });
+addEventListener('keydown', (e) => { if (e.key === 'Escape') simMenuHide(); });
+function simDeleteFill(id) {
+  const fill = sim.fills[id];
+  if (!fill || fill.deleted) return;
+  if (sim.running) { sim.token++; sim.running = false; }
+  for (const f of fill.facets) { sim.owner[f] = -1; sim.proxy[f] = -1; sim.score[f] = 0; simPaint(f); }
+  fill.facets = []; fill.deleted = true;
+  sim.mesh.geometry.attributes.color.needsUpdate = true;
+  simOutline();
+  simStatus(`fill ${id + 1} deleted`);
+}
+function simDeletePlane(id) {
+  const fl = sim.planes?.[id];
+  if (!fl) return;
+  for (const f of fl) sim.planeOf[f] = -1;
+  sim.planes[id] = [];
+  simPlaneOutline();
+  simStatus(`plane ${id + 1} deleted`);
+}
+renderer.domElement.addEventListener('contextmenu', (e) => {
+  if (colorBy !== 'similar' || !sim.built) return;
+  e.preventDefault();
+  // a right-drag pans: no menu after it
+  if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ptr, camera);
+  const f = ray.intersectObject(sim.mesh, false)[0]?.faceIndex ?? -1;
+  if (f < 0) return simMenuHide();
+  const items = [[`Facet ${f}`, null]];
+  const fill = sim.owner[f];
+  if (fill >= 0) items.push([`Delete region ${fill + 1} (${sim.fills[fill].facets.length} facets)`, () => simDeleteFill(fill)]);
+  const pl = sim.planeOf?.[f] ?? -1;
+  if (pl >= 0 && sim.planes[pl]?.length) items.push([`Delete plane ${pl + 1} (${sim.planes[pl].length} facets)`, () => simDeletePlane(pl)]);
+  simMenu.replaceChildren(...items.map(([label, act]) => {
+    const b = document.createElement('div');
+    b.textContent = label;
+    if (!act) {
+      b.style.cssText = 'padding:5px 12px;white-space:nowrap;opacity:.65;border-bottom:1px solid var(--line,#ddd)';
+      return b;
+    }
+    b.style.cssText = 'padding:5px 12px;cursor:pointer;white-space:nowrap';
+    b.addEventListener('pointerenter', () => { b.style.background = 'var(--line,#eee)'; });
+    b.addEventListener('pointerleave', () => { b.style.background = ''; });
+    b.addEventListener('click', () => { simMenuHide(); act(); });
+    return b;
+  }));
+  simMenu.style.left = `${e.clientX}px`; simMenu.style.top = `${e.clientY}px`; simMenu.style.display = 'block';
+});
+// facet f marked as kind m (SIM_MARKS), or unmarked when it is marked so already
+function simMarkToggle(f, m) {
+  const was = sim.mark[f];
+  sim.marked = sim.marked.filter((x) => x !== f);
+  sim.mark[f] = was === m ? -1 : m;
+  if (sim.mark[f] >= 0) sim.marked.push(f);
+  simPaint(f);
+  sim.mesh.geometry.attributes.color.needsUpdate = true;
+  simShareText();
+}
+function simMarksClear() {
+  for (const f of sim.marked) { sim.mark[f] = -1; simPaint(f); }
+  sim.marked = [];
+  sim.mesh.geometry.attributes.color.needsUpdate = true;
+  simShareText();
+}
+// the marked facets in words: the part, the game's settings, then each kind's facets: their corners (each a welded
+// vertex's number and position), sides sorted, area, normal, plane and fill, and each neighbour across each side
+function simShareText() {
+  const box = sim.panel?.querySelector('#simShareText');
+  if (!box) return;
+  if (!sim.marked.length) { box.value = ''; return; }
+  const { P, T, N, L, area, nbr } = sim, g6 = (x) => +x.toPrecision(6), v3 = (i) => `v${i}(${g6(P[3 * i])}, ${g6(P[3 * i + 1])}, ${g6(P[3 * i + 2])})`;
+  const where = (f) => `plane ${sim.planeOf?.[f] >= 0 ? sim.planeOf[f] + 1 : '-'}, fill ${sim.owner[f] >= 0 ? `${sim.owner[f] + 1} score ${g6(sim.score[f])}` : '-'}`;
+  const lines = [
+    `# untessellator share: ${document.querySelector('h1')?.textContent ?? ''} (${sim.nf} facets, diagonal ${g6(report.diagonal ?? 0)})`,
+    `# game: reach ${g6(simReach())} mm, wall ${SIM_WALL}°, plane angle ${SIM_PLANE_ANGLE}°, parallel ${SIM_PARALLEL}° (sizes / ${SIM_PARALLEL_EASE}), stop ${sim.stop}, planes from ${sim.planeMin}, small plane if alike below ${sim.apart}`,
+    '# facet numbers are the viewer\'s (welded, in its groups\' order); positions are the mesh\'s',
+  ];
+  SIM_MARKS.forEach(([key], m) => {
+    const fs = sim.marked.filter((f) => sim.mark[f] === m);
+    if (!fs.length) return;
+    lines.push('', `[${key}] ${fs.length} facets`);
+    for (const f of fs) {
+      lines.push(`facet ${f}: ${[0, 1, 2].map((k) => v3(T[3 * f + k])).join(' ')}`);
+      lines.push(`  sides ${[0, 1, 2].map((k) => g6(L[3 * f + k])).join(' ')}, area ${g6(area[f])}, normal (${[0, 1, 2].map((k) => g6(N[3 * f + k])).join(', ')}), ${where(f)}`);
+      for (let k = 0; k < 3; k++) {
+        const g = nbr[3 * f + k], a = T[3 * f + k], b = T[3 * f + (k + 1) % 3];
+        if (g < 0) { lines.push(`  side v${a}-v${b}: no neighbour`); continue; }
+        const mk = sim.mark[g] >= 0 ? ` [${SIM_MARKS[sim.mark[g]][0]}]` : '';
+        lines.push(`  side v${a}-v${b}: facet ${g}${mk}, bend ${g6(simBend(f, g))}°, parallel ${g6(simParallel(f, g))}°, alike ${g6(simAlike(f, g))}, ${where(g)}`);
+      }
+    }
+  });
+  box.value = lines.join('\n');
+}
+function simClick(hit) {
+  if (!hit) return;
+  // the facet hit, on the view's own mesh (one facet a face, in the welded facets' order), along the click's ray
+  const f = ray.intersectObject(sim.mesh, false)[0]?.faceIndex ?? -1;
+  if (f < 0) return;
+  // share mode: a click marks the facet (the game does nothing)
+  if (sim.share) { simMarkToggle(f, sim.markKind); return; }
+  // a facet on a plane Detect planes found starts no fill (a fill there already goes on)
+  const pl = sim.planeOf?.[f] ?? -1;
+  if (sim.owner[f] < 0 && pl >= 0 && sim.planes[pl]?.length) { simStatus(`facet ${f} is on plane ${pl + 1}: no fill`); return; }
+  simFill(f);
 }
 __X_SCRIPT__// open in a mode by URL: viewer.html#deviation, #angle, #face, #fit, #type, #surface, #cad, #original (#original/face=N: face N picked)
 document.querySelector(`.seg button[data-by="${location.hash.slice(1).split('/')[0]}"]`)?.click();

@@ -36,6 +36,7 @@ pub mod paint;
 pub mod painting;
 mod par;
 pub mod scaffold;
+pub mod similarity;
 pub mod sketch;
 pub mod surface;
 pub mod validate;
