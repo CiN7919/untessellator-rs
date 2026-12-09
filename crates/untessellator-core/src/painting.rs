@@ -377,6 +377,22 @@ fn painted_on(
     Ok((regions, work as f64 / mesh.count.max(1) as f64))
 }
 
+/// The most facets a fill of the first stage is fitted on (similar_regions): a larger one's surface is fitted on as
+/// many spread evenly over it (even_sample), and must hold every facet of it.
+pub const LIKENESS_FIT_SAMPLE: usize = 4096;
+
+/// At most `most` of `facets` (in order), evenly through them: every facet when they are that few, else one at each
+/// even step, the first and the last among them.
+fn even_sample(facets: &[usize], most: usize, watch: &Watch) -> Vec<usize> {
+    if facets.len() <= most || most < 2 {
+        return facets.to_vec();
+    }
+    let step = (facets.len() - 1) as f64 / (most - 1) as f64;
+    let mut out: Vec<usize> = watch.indices(most).filter_map(|i| facets.get((i as f64 * step).round() as usize).copied()).collect();
+    out.dedup();
+    out
+}
+
 /// The share of the facets left (no fillet's or profile's) the first stage's regions must cover for the passes to
 /// start from them (painted_on); under it they are dropped and the first pass plays.
 pub const LIKENESS_MIN_COVER: f64 = 0.1;
@@ -454,9 +470,11 @@ pub fn similar_regions(
             continue;
         }
         support.sort_unstable();
+        // a large fill fitted on an even sample of its facets, and held whole
+        let sample = even_sample(&support, LIKENESS_FIT_SAMPLE, watch);
         let held = KINDS.into_iter().find_map(|k| {
-            fitted += support.len();
-            let fit = fit_freely(k, &support, mesh, watch).filter(|f| !f.start_only)?;
+            fitted += sample.len();
+            let fit = fit_freely(k, &sample, mesh, watch).filter(|f| !f.start_only)?;
             holds_all_faces(&fit.surface, &support, mesh, reach, face_tol, watch).then_some(fit.surface)
         });
         let Some(surface) = held else {
