@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Untessellator</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/" } }</script>
+<script>
+  // the page's script failing to load or start (a missing file, an old browser) is said where the status goes
+  const say = (text) => { const el = document.getElementById('status'); if (el) { el.textContent = text; el.className = 'small error'; } };
+  addEventListener('error', (e) => say(`The page's script failed: ${e.message || (e.target && e.target.src) || 'a file did not load'}${e.filename ? ` (${e.filename.split('/').pop()}:${e.lineno})` : ''}`), true);
+  addEventListener('unhandledrejection', (e) => say(`The page's script failed: ${(e.reason && (e.reason.message || e.reason)) || 'a promise was rejected'}`));
+  addEventListener('load', () => setTimeout(() => { if (!window.untessellatorReady) say("The page's script did not start, so opening a file does nothing. See the browser's console (F12) for why."); }, 4000));
+  // a file chosen before the page's script runs (or when it never does): said at once
+  addEventListener('change', (e) => { if (e.target.id === 'file' && !window.untessellatorReady) say("A file was chosen, but the page's script is not running: nothing can read it. See the browser's console (F12)."); }, true);
+</script>
+</head>
+<body>
+<aside>
+  <h1>Untessellator</h1>
+  <label class="drop" id="drop">
+    <input type="file" id="file" accept=".stl,.ctm">
+    <span id="fileName">Open an STL (or OpenCTM) file, or drop it here</span>
+  </label>
+  <div class="buttons"><button id="choose">Choose file…</button><span class="small">Not the browser's File &gt; Open: it opens the file in place of this page.</span></div>
+
+  <fieldset>
+    <legend>Tolerances</legend>
+    <label title="How far a vertex may lie from its surface (mm). Empty: read from the mesh's bends, then widened by the tolerance game, as the command line does">
+      <span>Point (mm)</span><input type="number" id="tol" min="0" step="any" placeholder="auto">
+    </label>
+    <label title="How far a facet's edge midpoints may lie from its surface (mm). Empty: each chord's own sag, at least the floor read from the bends">
+      <span>Face (mm)</span><input type="number" id="face" min="0" step="any" placeholder="auto">
+    </label>
+    <div class="buttons"><button id="paint" disabled>Paint</button><button id="cancel" disabled>Cancel</button></div>
+    <div id="used" class="small"></div>
+  </fieldset>
+
+  <div id="status" class="small">Starting…</div>
+
+  <fieldset>
+    <legend>View</legend>
+    <div class="seg" id="modes">
+      <button data-mode="mesh" aria-pressed="true">Mesh</button>
+      <button data-mode="group" disabled>Groups</button>
+      <button data-mode="type" disabled>Type</button>
+      <button data-mode="fit" disabled>Fit</button>
+      <button data-mode="deviation" disabled>Deviation</button>
+      <button data-mode="face" disabled>Face distance</button>
+    </div>
+    <label class="small"><input type="checkbox" id="edges"> Show the mesh's edges</label>
+    <div id="legend"></div>
+  </fieldset>
+
+  <div id="summary" class="small"></div>
+  <div id="picked" class="small"></div>
+</aside>
+<main id="view"></main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

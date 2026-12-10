@@ -1,0 +1,38 @@
+# The web page (web/) on GitHub Pages: the core built for WebAssembly, the page and three.js, deployed from master.
+# Once, in the repository's Settings > Pages, set Source to "GitHub Actions".
+name: Pages
+on:
+  push:
+    branches: [master]
+    paths: ["web/**", "crates/untessellator-core/**", "crates/untessellator-export/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add wasm32-unknown-unknown
+      # wasm-opt, pinned (the distribution's may be too old for what rustc emits)
+      - run: |
+          curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_120/binaryen-version_120-x86_64-linux.tar.gz | tar xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-version_120/bin" >> "$GITHUB_PATH"
+      - run: web/site.sh "$RUNNER_TEMP/site"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
