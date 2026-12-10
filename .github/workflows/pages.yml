@@ -1,10 +1,11 @@
-# The web page (web/) on GitHub Pages: the core built for WebAssembly, the page and three.js, deployed from master.
-# Once, in the repository's Settings > Pages, set Source to "GitHub Actions".
+# The web page (web/) on GitHub Pages: the core built for WebAssembly, the page and three.js, deployed from the
+# latest release (not master): on each release published, or by hand (Actions > Pages > Run workflow), which deploys
+# the latest release again. A release from before web/ existed has no page: the run fails and the site stays as it
+# was. Once, in the repository's Settings > Pages, set Source to "GitHub Actions".
 name: Pages
 on:
-  push:
-    branches: [master]
-    paths: ["web/**", "crates/untessellator-core/**", "crates/untessellator-export/**", ".github/workflows/pages.yml"]
+  release:
+    types: [published]
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,7 +18,21 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      # the release's tag: the one published, or (by hand) the latest release's
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: echo "tag=${TAG:-$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+      - name: The release has the page
+        run: |
+          if [ ! -x web/site.sh ]; then
+            echo "::error::${{ steps.release.outputs.tag }} has no web/site.sh (a release from before the page): nothing deployed"
+            exit 1
+          fi
       - run: rustup target add wasm32-unknown-unknown
       # wasm-opt, pinned (the distribution's may be too old for what rustc emits)
       - run: |

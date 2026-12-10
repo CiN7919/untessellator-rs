@@ -23,7 +23,7 @@ The painting runs on one thread (WebAssembly here has none of the CLI's pool), s
 ## GitHub Pages
 
 `.github/workflows/pages.yml` builds the site (`web/site.sh`: the page, its module, three.js and the one-file page
-`untessellator.html`) and deploys it on every push to master that touches `web/` or the core and export crates, or by
-hand (Actions > Pages > Run workflow). Once, in the repository's Settings > Pages, set Source to "GitHub Actions".
+`untessellator.html`) and deploys it from the latest release, not master: on each release published, or by hand
+(Actions > Pages > Run workflow), which deploys the latest release again. A release from before `web/` has no page. Once, in the repository's Settings > Pages, set Source to "GitHub Actions".
 The site is then at `https://<owner>.github.io/untessellator-rs/`. `web/site.sh [folder]` builds the same site
 locally (default `web/site/`).
