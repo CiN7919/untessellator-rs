@@ -1805,12 +1805,7 @@ const simEdgeMat = new SimLineMaterial({ vertexColors: true, linewidth: 3, depth
 simEdgeMat.polygonOffset = true; simEdgeMat.polygonOffsetFactor = -4; simEdgeMat.polygonOffsetUnits = -4;
 const simEdges = new SimLineSegments2(new SimLineSegmentsGeometry(), simEdgeMat);
 simEdges.renderOrder = 3;
-const simPlaneMat = new SimLineMaterial({ vertexColors: true, linewidth: 3, depthTest: true });
-simPlaneMat.polygonOffset = true; simPlaneMat.polygonOffsetFactor = -4; simPlaneMat.polygonOffsetUnits = -4;
-const simPlaneEdges = new SimLineSegments2(new SimLineSegmentsGeometry(), simPlaneMat);
-simPlaneEdges.renderOrder = 3;
-simPlaneEdges.visible = false;
-function simRes() { for (const m of [simEdgeMat, simPlaneMat]) m.resolution.set(view.clientWidth, view.clientHeight); }
+function simRes() { for (const m of [simEdgeMat]) m.resolution.set(view.clientWidth, view.clientHeight); }
 new ResizeObserver(simRes).observe(view);
 simRes();
 for (const b of document.querySelectorAll('.seg button')) b.addEventListener('click', () => {
@@ -1885,7 +1880,7 @@ function simBuild() {
   const show = document.getElementById('showMesh');
   simWire.visible = show.checked;
   show.addEventListener('change', () => { simWire.visible = show.checked; });
-  simGroup.add(mesh, simEdges, simPlaneEdges, simWire);
+  simGroup.add(mesh, simEdges, simWire);
   Object.assign(sim, { built: true, P, T, N, L, area, nbr, nf, mesh, col, owner: new Int32Array(nf).fill(-1), proxy: new Int32Array(nf).fill(-1), score: new Float32Array(nf), mark: new Int8Array(nf).fill(-1), marked: [], markKind: 0, share: false });
   simClear();
 }
@@ -1941,13 +1936,18 @@ const SIM_BASE = new THREE.Color(0xc9c3d1);
 // written out (their corners, sides, neighbours and the game's numbers on them) to copy into a conversation or a test
 const SIM_MARKS = [['valid', 'Valid', 0x2fa84f], ['invalid', 'Invalid', 0xe0453a], ['processing', 'Processing', 0x2f6fe0], ['context', 'Context', 0x8b5a2b]];
 function simPaint(f) {
-  const m = sim.mark?.[f] ?? -1;
+  const m = sim.mark?.[f] ?? -1, own = sim.owner[f];
+  const prim = own >= 0 && m < 0 ? sim.fills[own]?.prim : null;
+  if (prim) {
+    const reach = simReach();
+    for (let k = 0; k < 3; k++) simDevColor(Math.abs(simPrimDist(prim, sim.T[3 * f + k])) / reach).toArray(sim.col, 9 * f + 3 * k);
+    return;
+  }
   const c = m >= 0 ? new THREE.Color(SIM_MARKS[m][2]) : sim.owner[f] < 0 ? SIM_BASE : simColor(sim.score[f]);
   for (let k = 0; k < 3; k++) c.toArray(sim.col, 9 * f + 3 * k);
 }
 function simClear() {
-  sim.halted = true; sim.token++; sim.running = false; sim.fills = []; sim.planes = []; sim.planeOf = null;
-  simPlaneEdges.visible = false;
+  sim.halted = true; sim.token++; sim.running = false; sim.fills = [];
   sim.owner.fill(-1); sim.proxy.fill(-1); sim.score.fill(0);
   for (let f = 0; f < sim.nf; f++) simPaint(f);
   sim.mesh.geometry.attributes.color.needsUpdate = true;
@@ -1979,39 +1979,50 @@ function simStatus(now) {
   if (!sim.panel) return;
   const painted = sim.fills.reduce((s, f) => s + f.facets.length, 0);
   const live = sim.fills.filter((f) => !f.deleted).length;
-  const shown = sim.planes?.filter((p) => p.length) ?? [];
-  const planes = shown.length ? ` · ${shown.length} planes, ${shown.reduce((s, p) => s + p.length, 0)} facets` : '';
+  const shown = sim.fills.filter((f) => f.fromPlanes && !f.deleted);
+  const planes = shown.length ? ` · ${shown.length} from planes, ${shown.reduce((s, p) => s + p.facets.length, 0)} facets` : '';
   sim.panel.querySelector('#simStat').textContent = `${live} fills, ${painted} of ${sim.nf} facets${planes}` + (now ? ` · ${now}` : '');
 }
-// THE PLANES, found by the facets alone (no likeness): from each facet no plane has, the largest first, a plane grown
+// THE PLANES, found by the facets alone (no likeness), on the facets in no fill (the planes found before freed first):
+// from each facet no plane has, the largest first, a plane grown
 // over every facet beside it that lies on it, its normal within SIM_PLANE_ANGLE of the plane's and each corner within
 // the reach (the painting's tolerance x SHORT_REACH, 2.5) of it; the plane each facet's area-weighted mean of its
 // facets' normals and centroids, so a plane follows its facets, never bends. A plane of fewer facets than the
 // slider sets (sim.planeMin, 10 at first) is none (a flat band of a curve's facets, or the two halves of a quad),
-// unless it stands apart (simApart): walled all round by bends of SIM_WALL or more, or no facet beside it alike. Each plane is outlined, outside and
-// round every hole, in a colour of its own.
+// unless it stands apart (simApart): walled all round by bends of SIM_WALL or more, or no facet beside it alike. Each
+// plane becomes a fill like any other, on a plane primitive fitted to it, that the game goes on with: grown, claiming
+// or claimed from, refitted or deleted.
 const SIM_PLANE_ANGLE = 1;
 // the most of a plane's outline (its sides) that may bend into its neighbours gently
 const SIM_GENTLE_MOST = 0.4;
-// the most pocket passes after a fill
-const SIM_POCKET_PASSES = 1;
 // a sliver: a facet narrower than the reach (twice its area over its longest side), a seam of no width where a quad
 // was split unevenly; fills step over it
 const simSliver = (f, reach) => sim.L[3 * f + 2] > reach && (2 * sim.area[f]) / sim.L[3 * f + 2] < reach;
 // how far a corner may lie off a plane: the painting's tolerance x SHORT_REACH (2.5), by the mesh's diagonal
 function simReach() {
   if (sim.reach) return sim.reach;
+  sim.reach = simBaseReach() * 10 ** (sim.reachExp ?? 0);
+  return sim.reach;
+}
+// the painting's reach, before the Tolerance slider scales it
+function simBaseReach() {
+  if (sim.baseReach) return sim.baseReach;
   const { P } = sim;
   let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < P.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], P[i + k]); hi[k] = Math.max(hi[k], P[i + k]); }
-  sim.reach = 2.5 * (report.deviation?.onBar ?? 1e-5) * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
-  return sim.reach;
+  sim.baseReach = 2.5 * (report.deviation?.onBar ?? 1e-5) * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+  return sim.baseReach;
 }
 function simPlanes() {
   const { P, T, N, area, nbr, nf } = sim;
   const reach = simReach();
   const cosMax = Math.cos(SIM_PLANE_ANGLE * WALK_DEG_SIM);
+  // the planes detected before (as they are now) go: their facets free again
+  if (sim.running) { sim.token++; sim.running = false; }
+  sim.fills.forEach((fl, i) => { if (fl.fromPlanes && !fl.deleted) simDropFill(i); });
+  // a facet in a fill is on no plane: -2, as one on a plane rejected
   const plane = new Int32Array(nf).fill(-1);
+  for (let f = 0; f < nf; f++) if (sim.owner[f] >= 0) plane[f] = -2;
   const order = Array.from({ length: nf }, (_, i) => i).sort((a, b) => area[b] - area[a]);
   const cen = (f, k) => (P[3 * T[3 * f] + k] + P[3 * T[3 * f + 1] + k] + P[3 * T[3 * f + 2] + k]) / 3;
   const planes = [];
@@ -2072,10 +2083,20 @@ function simPlanes() {
     if (openStrip || gentleOutline || (small && (facets.length < 2 || alikeBeside || !simApart(facets, plane, id) || !simPolygon(facets)))) { for (const f of facets) plane[f] = -2; continue; }
     planes.push(facets);
   }
-  sim.planes = planes;
-  sim.planeOf = plane;
-  simPlaneOutline();
-  simStatus(`planes found within ${reach.toPrecision(2)} mm and ${SIM_PLANE_ANGLE}°`);
+  // each plane a fill like any other, on a plane primitive fitted to it: grown, claimed from or deleted as any
+  let made = 0;
+  for (const facets of planes) {
+    const id = sim.fills.length, fill = { facets: facets.slice(), stopped: 0, walls: 0, fromPlanes: true };
+    sim.fills.push(fill);
+    for (const f of facets) { sim.owner[f] = id; sim.proxy[f] = f; sim.score[f] = 1; }
+    const fit = primFitKind('plane', primData(facets));
+    if (fit) fill.prim = { ...fit, choice: 'plane' };
+    for (const f of facets) simPaint(f);
+    made++;
+  }
+  sim.mesh.geometry.attributes.color.needsUpdate = true;
+  simOutline();
+  simStatus(`${made} planes found within ${reach.toPrecision(2)} mm and ${SIM_PLANE_ANGLE}°, each a fill on a plane`);
 }
 // whether `facets` (a few, of one plane) make a whole polygon: their outline one loop of as many corners as facets and
 // two (no corner inside), each corner's angle within SIM_POLYGON degrees of 180 x k / (k + 2) for k facets (two: a
@@ -2124,88 +2145,66 @@ function simApart(facets, plane, id) {
   }
   return true;
 }
-// each plane's outline: every side of its facets whose neighbour is on another plane, on none, or missing
-function simPlaneOutline() {
-  const { P, T, nbr, planes, planeOf: plane } = sim, seg = [], col = [];
-  planes.forEach((fl, i) => {
-    if (!fl.length) return;
-    const c = new THREE.Color().setHSL((i * 0.618034) % 1, 0.85, 0.42);
-    for (const f of fl) for (let k = 0; k < 3; k++) {
-      const g = nbr[3 * f + k];
-      if (g >= 0 && plane[g] === i) continue;
-      const a = T[3 * f + k], b = T[3 * f + (k + 1) % 3];
-      seg.push(P[3 * a], P[3 * a + 1], P[3 * a + 2], P[3 * b], P[3 * b + 1], P[3 * b + 2]);
-      col.push(c.r, c.g, c.b, c.r, c.g, c.b);
-    }
-  });
-  const g = new SimLineSegmentsGeometry();
-  if (seg.length) { g.setPositions(seg); g.setColors(col); }
-  simPlaneEdges.geometry.dispose();
-  simPlaneEdges.geometry = g;
-  simPlaneEdges.visible = seg.length > 0;
-}
 const simSleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// the pocket pass: round after round, a fill from the largest facet left (in no fill, on no plane), until
-// none is left (or Stop)
-async function simPockets() {
+// Paint all: round after round, a fill from the largest facet left (in no fill), until none is left (or
+// Stop). Each fill, once grown, gets the auto primitive when it fits (every corner within the reach: all green), and
+// grows on with it (Stop below on primitive); then is fitted again and grows on, until it takes no more facet or the
+// refit no longer fits (the last that did kept). A fill no primitive fits keeps none. Last, the claim pass
+// (simClaim): each fill with a primitive, the largest by facets first, takes from the fills beside it the facets on it.
+async function simPaintAll() {
   sim.halted = false;
-  const left = (f) => sim.owner[f] < 0 && !(sim.planeOf?.[f] >= 0) && sim.area[f] > 0;
+  const left = (f) => sim.owner[f] < 0 && sim.area[f] > 0;
   const order = Array.from({ length: sim.nf }, (_, f) => f).filter(left).sort((a, b) => sim.area[b] - sim.area[a]);
-  let rounds = 0;
-  // each pocket walked once in this run (simEnclosing), so the walks cost the facets once
-  const looked = new Uint8Array(sim.nf);
+  let rounds = 0, fitted = 0;
+  const kinds = {};
   for (const seed of order) {
     if (sim.halted) return;
     if (!left(seed)) continue;
-    await simFill(seed, looked);
+    await simFill(seed);
     rounds++;
+    const id = sim.owner[seed], fill = sim.fills[id];
+    if (!fill || sim.halted) continue;
+    for (let round = 0; round < SIM_REFITS && !sim.halted; round++) {
+      const fit = primAuto(primData(fill.facets), simReach());
+      if (!fit || fit.worst > simReach()) break;
+      fill.prim = { ...fit, choice: 'auto' };
+      for (const f of fill.facets) simPaint(f);
+      const before = fill.facets.length;
+      await simGrow(id);
+      if (fill.facets.length === before) break;
+    }
+    if (fill.prim) { fitted++; kinds[fill.prim.kind] = (kinds[fill.prim.kind] ?? 0) + 1; }
   }
   if (sim.halted) return;
-  const still = order.filter(left).length;
-  simStatus(`pockets painted: ${rounds} rounds, ${sim.fills.filter((f) => !f.deleted).length} fills, ${still} facets left`);
-}
-// the pocket facet `seed` is in, when a fill closes it: the free facets (in no fill, on no plane) joined to it across
-// sides that are no wall, every other side of theirs across a wall or into one fill, none onto a plane or the mesh's
-// edge, and that fill larger by area. Returns { id, pocket }, or null. `looked` (optional) marks the facets walked.
-function simEnclosing(seed, looked) {
-  const free = (g) => sim.owner[g] < 0 && !(sim.planeOf?.[g] >= 0);
-  const pocket = [seed], inPocket = new Set(pocket);
-  if (looked) looked[seed] = 1;
-  let id = -1, closed = true, area = 0;
-  for (let i = 0; i < pocket.length; i++) {
-    const g = pocket[i];
-    area += sim.area[g];
-    for (let k = 0; k < 3; k++) {
-      const u = sim.nbr[3 * g + k];
-      if (u < 0) { closed = false; continue; }
-      if (inPocket.has(u) || simBend(g, u) >= SIM_WALL) continue;
-      if (free(u)) { inPocket.add(u); pocket.push(u); if (looked) looked[u] = 1; continue; }
-      const o = sim.owner[u];
-      if (o < 0 || (id >= 0 && o !== id)) closed = false;
-      else id = o;
-    }
+  // the claim pass, last: each fill with a primitive, the largest by facets first (as they are when it starts), claims
+  // from the fills beside it
+  let claimed = 0, gained = 0, straightened = 0, swallowed = 0;
+  const big = sim.fills.map((fl, i) => [fl.facets.length, i]).filter(([, i]) => !sim.fills[i].deleted && sim.fills[i].prim).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  for (const [, i] of big) {
+    if (sim.halted) return;
+    const c = simClaim(i);
+    claimed += c.taken; gained += c.gain; straightened += c.straighter; swallowed += c.merged;
   }
-  if (!closed || id < 0) return null;
-  const fillArea = sim.fills[id].facets.reduce((sum, g) => sum + sim.area[g], 0);
-  return fillArea > area ? { id, pocket } : null;
+  fitted = sim.fills.filter((fl) => !fl.deleted && fl.prim).length;
+  for (const k of Object.keys(kinds)) delete kinds[k];
+  for (const fl of sim.fills) if (!fl.deleted && fl.prim) kinds[fl.prim.kind] = (kinds[fl.prim.kind] ?? 0) + 1;
+  sim.mesh.geometry.attributes.color.needsUpdate = true;
+  const still = order.filter(left).length, by = Object.entries(kinds).map(([k, n]) => `${n} ${k}`).join(', ');
+  simStatus(`painted: ${rounds} rounds, ${sim.fills.filter((f) => !f.deleted).length} fills (${fitted} on a primitive${by ? `: ${by}` : ''}), ${still} facets left, ${swallowed} fills swallowed whole, ${claimed} facets claimed (deviation ${+gained.toPrecision(4)} lower, bending Σκ² ${+straightened.toPrecision(4)} lower)`);
 }
-// a fill from facet `seed`; a facet in a fill already goes on with that fill; a facet in a pocket a fill closes
-// (simEnclosing) starts none: that fill takes the pocket. `looked` (from Paint pockets): pockets walked already
-async function simFill(seed, looked) {
-  if (sim.owner[seed] >= 0) return simGrow(sim.owner[seed]);
-  const enclosing = looked?.[seed] ? null : simEnclosing(seed, looked);
-  if (enclosing) {
-    const { id, pocket } = enclosing, fill = sim.fills[id];
-    for (const g of pocket) {
-      const beside = [0, 1, 2].map((j) => sim.nbr[3 * g + j]).filter((u) => u >= 0 && sim.owner[u] === id);
-      sim.score[g] = beside.length ? Math.max(...beside.map((u) => simAlike(u, g))) : 0;
-    }
-    for (const g of pocket) { sim.owner[g] = id; fill.facets.push(g); simPaint(g); }
-    sim.mesh.geometry.attributes.color.needsUpdate = true;
-    simOutline();
-    simStatus(`facet ${seed}: in a pocket fill ${id + 1} closes (${pocket.length} facets): fill ${id + 1} takes it, no new fill`);
+// a fill from facet `seed`; a facet in a fill already goes on with that fill
+async function simFill(seed) {
+  const own = sim.owner[seed];
+  // a fill with a primitive first swallows the fills beside it that lie on it whole (simMerge)
+  const swallowed = own >= 0 && sim.fills[own]?.prim ? simMerge(own) : null;
+  if (swallowed?.fills) simStatus(`fill ${own + 1} swallowed ${swallowed.fills} fills whole (${swallowed.facets} facets)`);
+  // then, once every facet is painted, claims from its neighbours instead of growing
+  if (own >= 0 && sim.fills[own]?.prim && simAllPainted()) {
+    const { taken, gain, straighter, merged } = simClaim(own), fill = sim.fills[own];
+    simStatus(`fill ${own + 1} swallowed ${merged + (swallowed?.fills ?? 0)} fills whole, claimed ${taken} facets on its ${fill.prim.kind} from the fills beside it (deviation ${+gain.toPrecision(4)} lower, bending Σκ² ${+straighter.toPrecision(4)} lower): ${fill.facets.length} facets`);
     return;
   }
+  if (own >= 0) return simGrow(own);
   const id = sim.fills.length;
   sim.fills.push({ facets: [seed], stopped: 0, walls: 0 });
   sim.owner[seed] = id; sim.score[seed] = 1; simPaint(seed);
@@ -2216,25 +2215,27 @@ async function simFill(seed, looked) {
 async function simGrow(id) {
   const token = ++sim.token, fill = sim.fills[id];
   if (!fill || fill.deleted) return;
-  fill.stopped = 0; fill.walls = 0;
+  fill.stopped = 0; fill.walls = 0; fill.off = 0;
   const heap = [];
   const pushH = (s, f, from) => { heap.push([s, f, from]); let i = heap.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (heap[p][0] >= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
   const popH = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && heap[l][0] > heap[m][0]) m = l; if (r < heap.length && heap[r][0] > heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
   // a facet taken stands for itself, a sliver for the facet the fill reached it from (as that one stands): a sliver
   // is scored by how alike the best facet beyond it is to that facet, and the facets beyond against that facet
-  const reach = simReach(), stands = (f) => (sim.proxy[f] >= 0 ? sim.proxy[f] : f);
+  // the slivers by the painting's own reach, not the Tolerance slider's: the likeness walk is the same at any tolerance
+  // (the slider moves only what lies on a primitive)
+  const reach = simBaseReach(), stands = (f) => (sim.proxy[f] >= 0 ? sim.proxy[f] : f);
   const offer = (f) => {
     const p = stands(f);
     for (let k = 0; k < 3; k++) {
       const g = sim.nbr[3 * f + k];
       // each facet offered from every facet of the fill beside it: its best offer is taken first
-      if (g < 0 || sim.owner[g] >= 0 || sim.planeOf?.[g] >= 0) continue;
+      if (g < 0 || sim.owner[g] >= 0) continue;
       if (simBend(f, g) >= SIM_WALL) { fill.walls++; continue; }
       let s = 0;
       if (simSliver(g, reach)) {
         for (let j = 0; j < 3; j++) {
           const v = sim.nbr[3 * g + j];
-          if (v < 0 || v === f || sim.owner[v] >= 0 || sim.planeOf?.[v] >= 0 || simSliver(v, reach) || simBend(g, v) >= SIM_WALL) continue;
+          if (v < 0 || v === f || sim.owner[v] >= 0 || simSliver(v, reach) || simBend(g, v) >= SIM_WALL) continue;
           s = Math.max(s, simAlike(p, v));
         }
       } else s = simAlike(p, g);
@@ -2249,7 +2250,10 @@ async function simGrow(id) {
   while (heap.length && token === sim.token) {
     const [s, f, p] = popH();
     if (sim.owner[f] >= 0) continue;
-    if (s < sim.stop) { fill.stopped++; continue; }
+    // a fill with a primitive: a facet with a corner off it (beyond the reach) is never taken, one on it down to its
+    // own stop score
+    if (!simOnPrim(fill.prim, f)) { fill.off = (fill.off ?? 0) + 1; continue; }
+    if (s < (fill.prim ? sim.stopPrim : sim.stop)) { fill.stopped++; continue; }
     sim.owner[f] = id; sim.score[f] = s; sim.proxy[f] = simSliver(f, reach) ? p : f; fill.facets.push(f); simPaint(f);
     offer(f);
     if (!live) continue;
@@ -2259,69 +2263,200 @@ async function simGrow(id) {
     await simSleep(sim.pause);
   }
   if (token !== sim.token) return;
-  // a pocket (facets in no fill and on no plane, any number, joined across sides that are no wall, each beside the
-  // fill or a wall, less area than the fill) the fill and walls close
-  // all round joins it, however unlike, each facet scored by its best likeness to the fill's beside it
-  // SIM_POCKET_PASSES passes at most, until one takes none (a pocket taken may close another)
-  let surrounded = 0, passes = 0;
-  for (let before = -1; before !== surrounded && passes < SIM_POCKET_PASSES; ) {
-  before = surrounded; passes++;
-  const tried = new Set();
-  for (const f of fill.facets.slice()) for (let k = 0; k < 3; k++) {
-    // a pocket starts across a side that is no wall, on a facet of no fill and no plane
-    const free = (g) => sim.owner[g] < 0 && !(sim.planeOf?.[g] >= 0);
-    const g0 = sim.nbr[3 * f + k];
-    if (g0 < 0 || !free(g0) || tried.has(g0) || simBend(f, g0) >= SIM_WALL) continue;
-    const pocket = [g0], inPocket = new Set(pocket);
-    tried.add(g0);
-    let closed = true;
-    for (let i = 0; i < pocket.length && closed; i++) {
-      const g = pocket[i];
-      // a band: each facet beside the fill or a wall (a side into it or across one)
-      if (![0, 1, 2].some((j) => { const u = sim.nbr[3 * g + j]; return u >= 0 && (sim.owner[u] === id || simBend(g, u) >= SIM_WALL); })) { closed = false; break; }
-      for (let j = 0; j < 3; j++) {
-        const u = sim.nbr[3 * g + j];
-        if (u < 0) { closed = false; break; }
-        if (inPocket.has(u) || simBend(g, u) >= SIM_WALL || sim.owner[u] === id) continue;
-        if (!free(u)) { closed = false; break; }
-        tried.add(u); pocket.push(u); inPocket.add(u);
-      }
-    }
-    if (!closed) continue;
-    // and the fill larger by area too: its facets may be far smaller than the pocket's (another tessellation of another
-    // surface, meeting it), so more of them can cover less
-    const areaOf = (fl) => fl.reduce((sum, g) => sum + sim.area[g], 0);
-    if (areaOf(fill.facets) <= areaOf(pocket)) continue;
-    for (const g of pocket) {
-      const beside = [0, 1, 2].map((j) => sim.nbr[3 * g + j]).filter((u) => u >= 0 && sim.owner[u] === id);
-      sim.score[g] = beside.length ? Math.max(...beside.map((u) => simAlike(u, g))) : 0;
-    }
-    for (const g of pocket) { sim.owner[g] = id; fill.facets.push(g); simPaint(g); surrounded++; }
-  }
-  }
-  sim.pocketPasses = (sim.pocketPasses ?? 0) + passes;
   sim.running = false;
   sim.mesh.geometry.attributes.color.needsUpdate = true;
   simOutline();
-  simStatus(`fill ${id + 1} done: ${fill.facets.length} facets, ${fill.stopped} unlike, ${fill.walls} walls${surrounded ? `, ${surrounded} in pockets taken (${passes} passes)` : ''}`);
+  simStatus(`fill ${id + 1} done: ${fill.facets.length} facets, ${fill.stopped} unlike, ${fill.walls} walls${fill.prim ? `, ${fill.off} off its ${fill.prim.kind}` : ''}`);
 }
+// THE CLAIM: fill `id`, with a primitive, takes from the fills with a primitive beside it facets that lie on its
+// primitive (every corner within the reach), across no wall, up to sim.claimAhead at once (a facet beside it and facets
+// joined to it, simAhead: the look ahead a jagged outline needs, where one facet alone straightens nothing), outward from its
+// border, in sweeps until one takes none. The outline's bending: at each corner of a fill's outline, its turn on the
+// surface (geodesic curvature) κ = π less the fill's facets' angles there, so a straight run turns 0 on any surface;
+// the cost Σ κ² over the corners a move touches, of the fills it moves facets between. Around a whole outline Σ κ is
+// fixed (Gauss-Bonnet): no move takes away the corners a fill needs, only turns back and forth, which Σ κ² counts. The
+// deviation: the sum over the facets moved of each one's farthest corner's distance from its fill's primitive. A move
+// is scored w x its change of bending (rad²) + (1 - w) x its change of deviation (by the reach), w the slider's weight
+// of the bending (sim.claimBend), and taken when that falls below -(w x SIM_CLAIM_BEND + (1 - w) x SIM_CLAIM_GAIN / the
+// reach); of a facet's moves, the one scored lowest. A fill left with no facet is gone. Returns the facets
+// taken, the deviation they lost and the bending lost.
+const SIM_CLAIM_GAIN = 1e-5;
+const SIM_CLAIM_BEND = 1e-3;
+const SIM_CLAIM_SWEEPS = 5;
+const simFacetDev = (prim, f) => Math.max(...[0, 1, 2].map((k) => Math.abs(simPrimDist(prim, sim.T[3 * f + k]))));
+// each vertex's facets (vfStart/vf), each facet's corner angles (ang), each vertex on the mesh's edge (vEdge); once
+function simCorners() {
+  if (sim.vf) return;
+  const { P, T, nbr, nf } = sim, nv = P.length / 3, count = new Int32Array(nv + 1);
+  for (let i = 0; i < 3 * nf; i++) count[T[i] + 1]++;
+  for (let v = 0; v < nv; v++) count[v + 1] += count[v];
+  const vf = new Int32Array(3 * nf), at = count.slice(0, nv), ang = new Float64Array(3 * nf), vEdge = new Uint8Array(nv);
+  for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) {
+    const v = T[3 * f + k], a = T[3 * f + (k + 1) % 3], b = T[3 * f + (k + 2) % 3];
+    vf[at[v]++] = f;
+    const u = [0, 1, 2].map((d) => P[3 * a + d] - P[3 * v + d]), w = [0, 1, 2].map((d) => P[3 * b + d] - P[3 * v + d]);
+    const c = (u[0] * w[0] + u[1] * w[1] + u[2] * w[2]) / ((Math.hypot(...u) * Math.hypot(...w)) || 1);
+    ang[3 * f + k] = Math.acos(Math.max(-1, Math.min(1, c)));
+    if (nbr[3 * f + k] < 0) { vEdge[v] = 1; vEdge[a] = 1; }
+  }
+  Object.assign(sim, { vfStart: count, vf, ang, vEdge });
+}
+// fill r's bending at vertex v, κ², the owners given by own(facet): 0 where v is inside r (all its facets r's, off the
+// mesh's edge) or not on r at all
+function simBendAt(v, r, own) {
+  const { vfStart, vf, ang, T } = sim;
+  let alpha = 0, mine = 0, all = 0;
+  for (let i = vfStart[v]; i < vfStart[v + 1]; i++) {
+    const f = vf[i];
+    all++;
+    if (own(f) !== r) continue;
+    mine++;
+    alpha += ang[3 * f + (T[3 * f] === v ? 0 : T[3 * f + 1] === v ? 1 : 2)];
+  }
+  if (!mine || (mine === all && !sim.vEdge[v])) return 0;
+  return (Math.PI - alpha) ** 2;
+}
+// moving facets `set` to fill `id`: how much the bending rises (Σ κ² over the corners of the facets moved, of `id`
+// and the fills they leave, after less before) and the deviation
+function simMoveCost(set, id) {
+  const inSet = new Set(set), after = (x) => (inSet.has(x) ? id : sim.owner[x]), before = (x) => sim.owner[x];
+  const fills = new Set([id, ...set.map((f) => sim.owner[f])]), verts = new Set();
+  for (const f of set) for (let k = 0; k < 3; k++) verts.add(sim.T[3 * f + k]);
+  let bend = 0, dev = 0;
+  for (const v of verts) for (const r of fills) bend += simBendAt(v, r, after) - simBendAt(v, r, before);
+  for (const f of set) dev += simFacetDev(sim.fills[id].prim, f) - simFacetDev(sim.fills[sim.owner[f]].prim, f);
+  return { bend, dev };
+}
+// the sets of facets a claim tries at once from facet u: u, and each set of up to `most` facets joined to it across
+// sides that are no wall, every one takable (each set once, whatever order it was reached in)
+function simAhead(u, takable, most) {
+  const sets = [[u]], seen = new Set([String(u)]);
+  for (let i = 0; i < sets.length; i++) {
+    const set = sets[i];
+    if (set.length >= most) continue;
+    for (const f of set) for (let j = 0; j < 3; j++) {
+      const v = sim.nbr[3 * f + j];
+      if (set.includes(v) || !takable(v) || simBend(f, v) >= SIM_WALL) continue;
+      const next = [...set, v], key = next.slice().sort((a, b) => a - b).join(',');
+      if (seen.has(key)) continue;
+      seen.add(key); sets.push(next);
+    }
+  }
+  return sets;
+}
+// THE MERGE, before the claim: fill `id` swallows each fill beside it (across a side that is no wall, a bend under
+// SIM_WALL: the wall stops a merge as it stops the walk) whose every facet lies on its
+// primitive (every corner within the reach), with or without a primitive of its own; then its primitive is fitted
+// again, of its kind, on all it has, and kept when it still holds every corner within the reach (else the one it had);
+// round after round, as a fill swallowed brings new ones beside it, until none is. Returns the fills swallowed and
+// their facets.
+function simMerge(id) {
+  const fill = sim.fills[id];
+  if (!fill || fill.deleted || !fill.prim) return { fills: 0, facets: 0 };
+  const reach = simReach();
+  let fills = 0, facets = 0;
+  for (let grew = true; grew; ) {
+    grew = false;
+    const beside = new Set();
+    for (const f of fill.facets) for (let k = 0; k < 3; k++) {
+      const g = sim.nbr[3 * f + k], o = g >= 0 ? sim.owner[g] : -1;
+      // beside it across a side that is no wall: never across a bend of SIM_WALL or more
+      if (o >= 0 && o !== id && !sim.fills[o].deleted && simBend(f, g) < SIM_WALL) beside.add(o);
+    }
+    for (const j of beside) {
+      const other = sim.fills[j];
+      if (!other.facets.every((g) => simOnPrim(fill.prim, g))) continue;
+      for (const g of other.facets) { sim.owner[g] = id; sim.proxy[g] = g; fill.facets.push(g); }
+      fills++; facets += other.facets.length;
+      other.facets = []; other.deleted = true;
+      grew = true;
+    }
+    if (!grew) break;
+    const fit = primFitKind(fill.prim.kind, primData(fill.facets));
+    if (fit && fit.worst <= reach) fill.prim = { ...fit, choice: fill.prim.choice };
+  }
+  if (fills) {
+    for (const f of fill.facets) simPaint(f);
+    sim.mesh.geometry.attributes.color.needsUpdate = true;
+    simOutline();
+  }
+  return { fills, facets };
+}
+function simClaim(id) {
+  const fill = sim.fills[id];
+  if (!fill || fill.deleted || !fill.prim) return { taken: 0, gain: 0, straighter: 0, merged: 0 };
+  const merged = simMerge(id).fills;
+  simCorners();
+  const reach = simReach(), losers = new Set();
+  // a facet `id` may take: in another fill with a primitive, on its own
+  const takable = (u) => u >= 0 && sim.owner[u] >= 0 && sim.owner[u] !== id && sim.fills[sim.owner[u]].prim && simOnPrim(fill.prim, u);
+  const w = sim.claimBend ?? 0.05, least = w * SIM_CLAIM_BEND + ((1 - w) * SIM_CLAIM_GAIN) / reach;
+  const score = (c) => w * c.bend + ((1 - w) * c.dev) / reach;
+  let taken = 0, gain = 0, straighter = 0;
+  for (let sweep = 0, moved = 1; sweep < SIM_CLAIM_SWEEPS && moved; sweep++) {
+    moved = 0;
+    for (let i = 0; i < fill.facets.length; i++) {
+      const f = fill.facets[i];
+      for (let k = 0; k < 3; k++) {
+        const u = sim.nbr[3 * f + k];
+        if (!takable(u) || simBend(f, u) >= SIM_WALL) continue;
+        const sets = simAhead(u, takable, sim.claimAhead ?? 5);
+        let best = null;
+        for (const set of sets) {
+          const c = simMoveCost(set, id);
+          c.score = score(c);
+          if (!(c.score <= -least)) continue;
+          if (!best || c.score < best.c.score) best = { set, c };
+        }
+        if (!best) continue;
+        for (const g of best.set) {
+          gain += simFacetDev(sim.fills[sim.owner[g]].prim, g) - simFacetDev(fill.prim, g);
+          losers.add(sim.owner[g]);
+          sim.owner[g] = id; sim.proxy[g] = g; fill.facets.push(g); taken++; moved++;
+          simPaint(g);
+        }
+        straighter -= best.c.bend;
+      }
+    }
+  }
+  for (const j of losers) {
+    const lost = sim.fills[j];
+    lost.facets = lost.facets.filter((g) => sim.owner[g] === j);
+    if (!lost.facets.length) lost.deleted = true;
+  }
+  sim.mesh.geometry.attributes.color.needsUpdate = true;
+  simOutline();
+  return { taken, gain, straighter, merged };
+}
+// every facet painted: each in a fill or on a plane (a facet of no area aside)
+const simAllPainted = () => { for (let f = 0; f < sim.nf; f++) if (sim.owner[f] < 0 && sim.area[f] > 0) return false; return true; };
 function simPanel() {
   if (sim.panel) return sim.panel;
   const p = document.createElement('div');
   p.innerHTML = `Click a facet: the fill takes the facets beside it that are alike in size and shape (the other half of a quad
     too), the most alike first, never across a bend of ${SIM_WALL}° or more; each facet coloured by how alike it is,
-    each fill outlined; a pocket of any size that a fill and walls close all round, each of its facets beside the fill or a
-    wall, joins it, however
-    unlike; a sliver (narrower than the reach) is stepped over. Click a fill again to go on with it (at the stop score set now); right-click a fill or a plane
-    to delete it. A click on a detected plane starts no fill.
+    each fill outlined; a sliver (narrower than the reach) is stepped over. Click a fill again to go on with it (at the stop score set now; once every facet is painted, a fill with a primitive
+    first swallows each fill beside it whose every corner lies on it (a click on a fill with a primitive always does,
+    before it grows on), then claims facets of the fills with a primitive beside it that lie on it, as many at once as Claim looks ahead sets, when that
+    lowers their score: the outlines' bending (Σ κ², their turns on the surface) and the deviation, weighed as Claim
+    sets); right-click a fill
+    to delete it, or to fit a primitive to it (none, auto: the simplest kind that holds every corner within the reach, or
+    a kind): every facet of the fill, and each it takes later, is painted at its corners by their distance from it,
+    green on it to yellow at the reach, then to red at twice the reach; the fill then takes no facet with a corner
+    off it (beyond the reach), and one on it down to the score Stop below on primitive sets. A plane Detect planes finds is a fill on a plane primitive, as any.
     <div style="display:grid;grid-template-columns:auto 1fr auto;gap:4px 8px;align-items:center;margin-top:6px">
-      <span>Pause</span><input type="range" id="simPause" min="0" max="50" value="10"><span class="num" id="simPauseV"></span>
+      <span title="How far a corner may lie off a plane or a primitive (the reach): the painting's tolerance x 2.5, scaled from a tenth to a hundred times">Tolerance</span><input type="range" id="simReach" min="-1" max="2" step="0.05" value="0"><span class="num" id="simReachV"></span>
+      <span>Pause</span><input type="range" id="simPause" min="0" max="50" value="0"><span class="num" id="simPauseV"></span>
       <span>Stop below</span><input type="range" id="simStop" min="0" max="0.99" step="0.01" value="0.7"><span class="num" id="simStopV"></span>
+      <span title="For a fill with a primitive: a facet whose corners all lie on it (within the reach) is taken down to this score; one with a corner off it never">Stop below on primitive</span><input type="range" id="simStopPrim" min="0" max="0.99" step="0.01" value="0"><span class="num" id="simStopPrimV"></span>
+      <span title="How a claim weighs a move: 0 by the deviation alone, 1 by the outline's bending (Σκ²) alone">Claim: fit &harr; straight</span><input type="range" id="simClaimBend" min="0" max="1" step="0.01" value="0.05"><span class="num" id="simClaimBendV"></span>
+      <span title="The most facets a claim moves at once (a facet beside the fill and those joined to it): more straightens outlines one facet alone cannot, slower">Claim looks ahead</span><input type="range" id="simClaimAhead" min="1" max="5" step="1" value="5"><span class="num" id="simClaimAheadV"></span>
       <span>Planes from</span><input type="range" id="simPlaneMin" min="3" max="100" value="10"><span class="num" id="simPlaneMinV"></span>
       <span title="A plane of fewer facets is kept when walled all round, or when no facet beside it is this alike or more">Small plane if alike below</span><input type="range" id="simApart" min="0" max="1" step="0.01" value="0.05"><span class="num" id="simApartV"></span>
     </div>
-    <div style="margin-top:6px;display:flex;gap:6px"><button id="simHalt">Stop</button><button id="simClear">Clear</button><button id="simPlanes" title="Every plane of as many facets as set below or more, by its facets alone, outlined outside and round its holes">Detect planes</button><button id="simPocket" title="Fill after fill, each from the largest facet left, until every facet on no plane is in one">Paint pockets</button></div>
+    <div style="margin-top:6px;display:flex;gap:6px"><button id="simHalt">Stop</button><button id="simClear">Clear</button><button id="simPlanes" title="Every plane of as many facets as set below or more, by its facets alone, among the facets in no fill: each a fill on a plane primitive, altered by what follows as any fill">Detect planes</button><button id="simPaintAll" title="Fill after fill, each from the largest facet left, until every facet on no plane is in one; each fill given the auto primitive when it fits (all green), grown on with it and fitted again until it takes no more; last, each fill with a primitive, the largest first, claims from the fills beside it the facets on it">Paint all</button></div>
     <div style="margin-top:6px;display:flex;align-items:center;gap:6px"><span>unlike</span><span style="flex:1;height:10px;border-radius:3px;background:linear-gradient(90deg,${[0, 0.25, 0.5, 0.75, 1].map((s) => '#' + simColor(s).getHexString()).join(',')})"></span><span>the same</span></div>
+    <div style="margin-top:4px;display:flex;align-items:center;gap:6px"><span>on the primitive</span><span style="flex:1;height:10px;border-radius:3px;background:linear-gradient(90deg,${[0, 0.5, 1, 1.5, 2].map((t) => '#' + simDevColor(t).getHexString()).join(',')})"></span><span>2&times; the reach</span></div>
     <div class="num" id="simStat" style="margin-top:6px"></div>
     <details id="simShare" style="margin-top:8px"><summary>Share mode</summary>
       <label style="display:block;margin:4px 0"><input type="checkbox" id="simShareOn"> On: a click marks a facet (again: unmarks it); the game waits</label>
@@ -2330,19 +2465,35 @@ function simPanel() {
       <textarea id="simShareText" rows="10" spellcheck="false" style="width:100%;box-sizing:border-box;font:11px/1.35 ui-monospace,monospace;white-space:pre" placeholder="the marked facets, to copy"></textarea>
       <div style="display:flex;gap:6px;margin-top:4px"><button id="simShareCopy">Copy</button><button id="simShareClear">Clear marks</button></div>
     </details>`;
-  const pause = p.querySelector('#simPause'), stop = p.querySelector('#simStop'), planeMin = p.querySelector('#simPlaneMin');
-  const apart = p.querySelector('#simApart');
+  const pause = p.querySelector('#simPause'), stop = p.querySelector('#simStop'), stopPrim = p.querySelector('#simStopPrim'), claimBend = p.querySelector('#simClaimBend'), claimAhead = p.querySelector('#simClaimAhead'), planeMin = p.querySelector('#simPlaneMin');
+  const apart = p.querySelector('#simApart'), reachIn = p.querySelector('#simReach');
+  // the tolerance: the reach scaled; the fills with a primitive painted again by their distance against it
+  const syncReach = () => {
+    sim.reachExp = +reachIn.value; sim.reach = 0;
+    if (sim.built) {
+      const r = simReach();
+      p.querySelector('#simReachV').textContent = `${r.toPrecision(3)} mm (x${(10 ** sim.reachExp).toPrecision(2)})`;
+      for (const fl of sim.fills) if (fl.prim && !fl.deleted) for (const f of fl.facets) simPaint(f);
+      sim.mesh.geometry.attributes.color.needsUpdate = true;
+    }
+  };
+  reachIn.addEventListener('input', syncReach);
+  syncReach();
   const sync = () => {
-    sim.pause = +pause.value; sim.stop = +stop.value; sim.planeMin = +planeMin.value; sim.apart = +apart.value;
+    sim.pause = +pause.value; sim.stop = +stop.value; sim.stopPrim = +stopPrim.value; sim.claimBend = +claimBend.value; sim.claimAhead = +claimAhead.value; sim.planeMin = +planeMin.value; sim.apart = +apart.value;
     p.querySelector('#simApartV').textContent = sim.apart.toFixed(2);
     p.querySelector('#simPlaneMinV').textContent = `${sim.planeMin} facets`;
     p.querySelector('#simPauseV').textContent = sim.pause ? `${sim.pause} ms` : 'none';
     p.querySelector('#simStopV').textContent = sim.stop.toFixed(2);
+    p.querySelector('#simStopPrimV').textContent = sim.stopPrim.toFixed(2);
+    p.querySelector('#simClaimAheadV').textContent = `${sim.claimAhead} facet${sim.claimAhead > 1 ? 's' : ''}`;
+    p.querySelector('#simClaimBendV').textContent = `${Math.round(100 * (1 - sim.claimBend))}% fit, ${Math.round(100 * sim.claimBend)}% straight`;
   };
-  pause.addEventListener('input', sync); stop.addEventListener('input', sync); sync();
-  for (const r of [planeMin, apart]) r.addEventListener('input', () => { sync(); if (sim.planes?.length || simPlaneEdges.visible) simPlanes(); });
+  for (const r of [pause, stop, stopPrim, claimBend, claimAhead]) r.addEventListener('input', sync);
+  sync();
+  for (const r of [planeMin, apart]) r.addEventListener('input', () => { sync(); if (sim.fills.some((f) => f.fromPlanes && !f.deleted)) simPlanes(); });
   p.querySelector('#simHalt').addEventListener('click', () => { sim.halted = true; sim.token++; sim.running = false; simOutline(); simStatus('stopped'); });
-  p.querySelector('#simPocket').addEventListener('click', simPockets);
+  p.querySelector('#simPaintAll').addEventListener('click', simPaintAll);
   p.querySelector('#simClear').addEventListener('click', simClear);
   p.querySelector('#simPlanes').addEventListener('click', simPlanes);
   p.querySelector('#simShareOn').addEventListener('change', (e) => {
@@ -2363,30 +2514,28 @@ function simPanel() {
   sim.panel = p;
   return p;
 }
-// the right button's menu on a fill or a plane: delete it (a fill's facets free again, a plane's outline gone)
+// the right button's menu on a fill: delete it (its facets free again), or give it a primitive
 const simMenu = document.createElement('div');
 simMenu.style.cssText = 'position:fixed;z-index:50;background:var(--panel,#fff);color:var(--text,#222);border:1px solid var(--line,#ccc);border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.18);padding:4px 0;font:inherit;display:none;min-width:160px';
 document.body.appendChild(simMenu);
 const simMenuHide = () => { simMenu.style.display = 'none'; };
 addEventListener('pointerdown', (e) => { if (!simMenu.contains(e.target)) simMenuHide(); });
 addEventListener('keydown', (e) => { if (e.key === 'Escape') simMenuHide(); });
+// fill `id` gone, its facets free again
+function simDropFill(id) {
+  const fill = sim.fills[id];
+  if (!fill || fill.deleted) return;
+  for (const f of fill.facets) { sim.owner[f] = -1; sim.proxy[f] = -1; sim.score[f] = 0; simPaint(f); }
+  fill.facets = []; fill.deleted = true;
+}
 function simDeleteFill(id) {
   const fill = sim.fills[id];
   if (!fill || fill.deleted) return;
   if (sim.running) { sim.token++; sim.running = false; }
-  for (const f of fill.facets) { sim.owner[f] = -1; sim.proxy[f] = -1; sim.score[f] = 0; simPaint(f); }
-  fill.facets = []; fill.deleted = true;
+  simDropFill(id);
   sim.mesh.geometry.attributes.color.needsUpdate = true;
   simOutline();
   simStatus(`fill ${id + 1} deleted`);
-}
-function simDeletePlane(id) {
-  const fl = sim.planes?.[id];
-  if (!fl) return;
-  for (const f of fl) sim.planeOf[f] = -1;
-  sim.planes[id] = [];
-  simPlaneOutline();
-  simStatus(`plane ${id + 1} deleted`);
 }
 renderer.domElement.addEventListener('contextmenu', (e) => {
   if (colorBy !== 'similar' || !sim.built) return;
@@ -2400,9 +2549,14 @@ renderer.domElement.addEventListener('contextmenu', (e) => {
   if (f < 0) return simMenuHide();
   const items = [[`Facet ${f}`, null]];
   const fill = sim.owner[f];
-  if (fill >= 0) items.push([`Delete region ${fill + 1} (${sim.fills[fill].facets.length} facets)`, () => simDeleteFill(fill)]);
-  const pl = sim.planeOf?.[f] ?? -1;
-  if (pl >= 0 && sim.planes[pl]?.length) items.push([`Delete plane ${pl + 1} (${sim.planes[pl].length} facets)`, () => simDeletePlane(pl)]);
+  if (fill >= 0) {
+    items.push([`Delete region ${fill + 1} (${sim.fills[fill].facets.length} facets)`, () => simDeleteFill(fill)]);
+    const now = sim.fills[fill].prim?.choice ?? 'none', tick = (c) => (c === now ? '\u2713 ' : '\u2003 ');
+    items.push([`Region ${fill + 1}: primitive`, null]);
+    for (const [c, label] of [['none', 'No primitive'], ['auto', 'Auto primitive'], ...SIM_KINDS.map((k) => [k, k[0].toUpperCase() + k.slice(1)])]) {
+      items.push([tick(c) + label, () => simPrimitive(fill, c)]);
+    }
+  }
   simMenu.replaceChildren(...items.map(([label, act]) => {
     const b = document.createElement('div');
     b.textContent = label;
@@ -2441,7 +2595,7 @@ function simShareText() {
   if (!box) return;
   if (!sim.marked.length) { box.value = ''; return; }
   const { P, T, N, L, area, nbr } = sim, g6 = (x) => +x.toPrecision(6), v3 = (i) => `v${i}(${g6(P[3 * i])}, ${g6(P[3 * i + 1])}, ${g6(P[3 * i + 2])})`;
-  const where = (f) => `plane ${sim.planeOf?.[f] >= 0 ? sim.planeOf[f] + 1 : '-'}, fill ${sim.owner[f] >= 0 ? `${sim.owner[f] + 1} score ${g6(sim.score[f])}` : '-'}`;
+  const where = (f) => `fill ${sim.owner[f] >= 0 ? `${sim.owner[f] + 1} score ${g6(sim.score[f])}` : '-'}`;
   const lines = [
     `# untessellator share: ${document.querySelector('h1')?.textContent ?? ''} (${sim.nf} facets, diagonal ${g6(report.diagonal ?? 0)})`,
     `# game: reach ${g6(simReach())} mm, wall ${SIM_WALL}°, plane angle ${SIM_PLANE_ANGLE}°, parallel ${SIM_PARALLEL}° (sizes / ${SIM_PARALLEL_EASE}), stop ${sim.stop}, planes from ${sim.planeMin}, small plane if alike below ${sim.apart}`,
@@ -2464,6 +2618,290 @@ function simShareText() {
   });
   box.value = lines.join('\n');
 }
+// PRIMITIVES: a fill's surface, chosen on the right button's menu (every facet of the fill then painted at its corners
+// by their distance from it, those it takes later too), fitted to the fill's facets as they are then (their
+// corners, at most SIM_FIT_POINTS spread evenly over them, and their facets' normals): a plane by least squares, a
+// sphere by its algebraic equation, a cylinder by its axis square to the normals and a circle round it, a cone by its
+// axis (the normals' least spread along it) and its apex on every facet's plane, a torus by its tube's radius (the
+// facets' centres moved that far in along their normals lie on one circle, its core); each but the plane then
+// refined on its corners' distances (Nelder-Mead). Auto: the simplest kind that holds every corner within the reach,
+// else the closest by RMS.
+const SIM_KINDS = ['plane', 'cylinder', 'cone', 'sphere', 'torus'];
+const SIM_FIT_POINTS = 3000;
+// the most times Paint all fits a fill again and grows it on
+const SIM_REFITS = 10;
+// the most corners the refinement measures (evenly through the fit's)
+const SIM_REFINE_POINTS = 600;
+// a distance's colour, against the reach: green on the primitive to yellow at the reach (it fits), then yellow to red at
+// twice the reach or beyond (it does not)
+const simDevColor = (t) => {
+  const x = Math.max(0, Math.min(2, t));
+  return new THREE.Color().setHSL(x <= 1 ? 0.33 - 0.165 * x : 0.165 * (2 - x), 0.75, 0.5);
+};
+const pv = {
+  sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]],
+  dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
+  unit: (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; },
+  cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
+  // two unit vectors square to unit a and to each other
+  basis: (a) => { const u = pv.unit(pv.cross(a, Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])); return [u, pv.cross(a, u)]; },
+};
+// a symmetric 3x3 matrix's eigenvectors, the least eigenvalue first (Jacobi rotations)
+function primEigen(m) {
+  const a = m.map((r) => r.slice()), v = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  for (let sweep = 0; sweep < 60; sweep++) {
+    if (Math.abs(a[0][1]) + Math.abs(a[0][2]) + Math.abs(a[1][2]) <= 1e-300) break;
+    for (const [p, q] of [[0, 1], [0, 2], [1, 2]]) {
+      if (Math.abs(a[p][q]) <= 1e-300) continue;
+      const th = (a[q][q] - a[p][p]) / (2 * a[p][q]);
+      const t = (th >= 0 ? 1 : -1) / (Math.abs(th) + Math.sqrt(th * th + 1)), c = 1 / Math.sqrt(t * t + 1), s = t * c;
+      for (let k = 0; k < 3; k++) { const x = a[k][p], y = a[k][q]; a[k][p] = c * x - s * y; a[k][q] = s * x + c * y; }
+      for (let k = 0; k < 3; k++) { const x = a[p][k], y = a[q][k]; a[p][k] = c * x - s * y; a[q][k] = s * x + c * y; }
+      for (let k = 0; k < 3; k++) { const x = v[k][p], y = v[k][q]; v[k][p] = c * x - s * y; v[k][q] = s * x + c * y; }
+    }
+  }
+  return [0, 1, 2].sort((i, j) => a[i][i] - a[j][j]).map((i) => [v[0][i], v[1][i], v[2][i]]);
+}
+// A x = b (Gaussian elimination, the largest pivot first); null when A is singular
+function primSolve(A, b) {
+  const n = b.length, M = A.map((r, i) => [...r, b[i]]);
+  const big = Math.max(...A.flat().map(Math.abs)) || 1;
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    if (!(Math.abs(M[p][c]) > 1e-13 * big)) return null;
+    [M[c], M[p]] = [M[p], M[c]];
+    for (let r = c + 1; r < n; r++) { const k = M[r][c] / M[c][c]; for (let j = c; j <= n; j++) M[r][j] -= k * M[c][j]; }
+  }
+  const x = new Array(n).fill(0);
+  for (let r = n - 1; r >= 0; r--) { let s = M[r][n]; for (let j = r + 1; j < n; j++) s -= M[r][j] * x[j]; x[r] = s / M[r][r]; }
+  return x.every(Number.isFinite) ? x : null;
+}
+// Σ w (point - mean)(point - mean)ᵀ, and the mean
+function primScatter(pts, w) {
+  let sw = 0; const m = [0, 0, 0];
+  pts.forEach((p, i) => { const wi = w ? w[i] : 1; sw += wi; for (let k = 0; k < 3; k++) m[k] += wi * p[k]; });
+  for (let k = 0; k < 3; k++) m[k] /= sw || 1;
+  const C = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  pts.forEach((p, i) => { const wi = w ? w[i] : 1, d = pv.sub(p, m); for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) C[r][c] += wi * d[r] * d[c]; });
+  return { C, m };
+}
+// a circle through points of a plane ([x, y, weight]), by x² + y² + D x + E y + F = 0; null when there is none
+function primCircle(q) {
+  const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], b = [0, 0, 0];
+  for (const [x, y, w] of q) {
+    const row = [x, y, 1], z = -(x * x + y * y);
+    for (let i = 0; i < 3; i++) { b[i] += w * row[i] * z; for (let j = 0; j < 3; j++) A[i][j] += w * row[i] * row[j]; }
+  }
+  const s = primSolve(A, b);
+  if (!s) return null;
+  const cx = -s[0] / 2, cy = -s[1] / 2, r2 = cx * cx + cy * cy - s[2];
+  return r2 > 0 ? { cx, cy, r: Math.sqrt(r2) } : null;
+}
+// a cost's least near x (Nelder-Mead from steps along each parameter, then again from there with steps ten times less)
+function primMinimize(x, steps, cost) {
+  for (const shrink of [1, 0.1]) {
+    const n = x.length;
+    let S = [x.slice()];
+    for (let i = 0; i < n; i++) { const y = x.slice(); y[i] += steps[i] * shrink; S.push(y); }
+    let F = S.map(cost);
+    for (let it = 0; it < 300 * n; it++) {
+      const ord = [...F.keys()].sort((i, j) => F[i] - F[j]);
+      S = ord.map((i) => S[i]); F = ord.map((i) => F[i]);
+      // settled: the costs alike, or the simplex shrunk to a ten-billionth of its steps along every parameter
+      if (F[n] - F[0] <= 1e-14 * F[0] + 1e-300) break;
+      if (S.every((y) => y.every((v, k) => Math.abs(v - S[0][k]) <= 1e-10 * (Math.abs(steps[k]) || 1)))) break;
+      const c = new Array(n).fill(0);
+      for (let i = 0; i < n; i++) for (let k = 0; k < n; k++) c[k] += S[i][k] / n;
+      const at = (t) => c.map((ck, k) => ck + t * (S[n][k] - ck));
+      const xr = at(-1), fr = cost(xr);
+      if (fr < F[0]) { const xe = at(-2), fe = cost(xe); if (fe < fr) { S[n] = xe; F[n] = fe; } else { S[n] = xr; F[n] = fr; } }
+      else if (fr < F[n - 1]) { S[n] = xr; F[n] = fr; }
+      else {
+        const xc = fr < F[n] ? at(-0.5) : at(0.5), fc = cost(xc);
+        if (fc < Math.min(fr, F[n])) { S[n] = xc; F[n] = fc; }
+        else for (let i = 1; i <= n; i++) { S[i] = S[i].map((v, k) => S[0][k] + 0.5 * (v - S[0][k])); F[i] = cost(S[i]); }
+      }
+    }
+    x = S[F.indexOf(Math.min(...F))];
+  }
+  return x;
+}
+// each kind: its distance (signed) from point p (about the fill's centroid) at parameters x, and its first guess from
+// the fill's points (corners), facet centres, normals and areas
+const SIM_PRIM = {
+  plane: {
+    least: 3,
+    dist: (x, p) => pv.dot(pv.sub(p, x.slice(0, 3)), pv.unit(x.slice(3, 6))),
+    guess: (d) => [0, 0, 0, ...primEigen(primScatter(d.pts).C)[0]],
+    exact: true,
+  },
+  sphere: {
+    least: 4,
+    dist: (x, p) => Math.hypot(p[0] - x[0], p[1] - x[1], p[2] - x[2]) - x[3],
+    guess: (d) => {
+      const A = Array.from({ length: 4 }, () => [0, 0, 0, 0]), b = [0, 0, 0, 0];
+      for (const p of d.pts) { const row = [p[0], p[1], p[2], 1], z = -pv.dot(p, p); for (let i = 0; i < 4; i++) { b[i] += row[i] * z; for (let j = 0; j < 4; j++) A[i][j] += row[i] * row[j]; } }
+      const s = primSolve(A, b);
+      if (!s) return null;
+      const c = [-s[0] / 2, -s[1] / 2, -s[2] / 2], r2 = pv.dot(c, c) - s[3];
+      return r2 > 0 ? [...c, Math.sqrt(r2)] : null;
+    },
+    steps: (d, x) => [d.size / 10, d.size / 10, d.size / 10, x[3] / 10],
+  },
+  cylinder: {
+    least: 5,
+    dist: (x, p) => { const q = pv.sub(p, x.slice(0, 3)), a = pv.unit(x.slice(3, 6)), z = pv.dot(q, a); return Math.sqrt(Math.max(0, pv.dot(q, q) - z * z)) - x[6]; },
+    guess: (d) => {
+      const M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+      d.n.forEach((n, i) => { for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) M[r][c] += d.w[i] * n[r] * n[c]; });
+      const a = primEigen(M)[0], [u, v] = pv.basis(a);
+      const circle = primCircle(d.pts.map((p) => [pv.dot(p, u), pv.dot(p, v), 1]));
+      if (!circle) return null;
+      return [circle.cx * u[0] + circle.cy * v[0], circle.cx * u[1] + circle.cy * v[1], circle.cx * u[2] + circle.cy * v[2], ...a, circle.r];
+    },
+    steps: (d, x) => [d.size / 10, d.size / 10, d.size / 10, 0.1, 0.1, 0.1, x[6] / 10],
+  },
+  cone: {
+    least: 6,
+    dist: (x, p) => {
+      const q = pv.sub(p, x.slice(0, 3)), a = pv.unit(x.slice(3, 6)), z = pv.dot(q, a);
+      return Math.sqrt(Math.max(0, pv.dot(q, q) - z * z)) * Math.cos(x[6]) - z * Math.sin(x[6]);
+    },
+    guess: (d) => {
+      // the axis: the normals spread least along it (each makes the half angle's complement with it)
+      const a0 = primEigen(primScatter(d.n, d.w).C)[0];
+      // the apex: on every facet's plane, n·apex = n·centre, by least squares (a little pull to the centroid)
+      const M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], b = [0, 0, 0];
+      d.n.forEach((n, i) => { const t = pv.dot(n, d.c[i]); for (let r = 0; r < 3; r++) { b[r] += d.w[i] * n[r] * t; for (let c = 0; c < 3; c++) M[r][c] += d.w[i] * n[r] * n[c]; } });
+      const tr = M[0][0] + M[1][1] + M[2][2];
+      for (let r = 0; r < 3; r++) M[r][r] += 1e-9 * tr;
+      const apex = primSolve(M, b);
+      if (!apex) return null;
+      // the axis from the apex into the points
+      const mean = d.pts.reduce((s, p) => s + pv.dot(pv.sub(p, apex), a0), 0);
+      const a = mean < 0 ? a0.map((x) => -x) : a0;
+      const sw = d.w.reduce((s, w) => s + w, 0) || 1;
+      const half = Math.asin(Math.min(1, Math.abs(d.n.reduce((s, n, i) => s + d.w[i] * pv.dot(n, a), 0)) / sw));
+      return [...apex, ...a, Math.max(1e-3, half)];
+    },
+    steps: (d) => [d.size / 10, d.size / 10, d.size / 10, 0.1, 0.1, 0.1, 0.05],
+  },
+  torus: {
+    least: 7,
+    dist: (x, p) => {
+      const q = pv.sub(p, x.slice(0, 3)), a = pv.unit(x.slice(3, 6)), z = pv.dot(q, a);
+      return Math.hypot(Math.sqrt(Math.max(0, pv.dot(q, q) - z * z)) - x[6], z) - x[7];
+    },
+    guess: (d) => {
+      // the facets' centres moved r in (or out) along their normals: on the core circle when r is the tube's radius
+      const core = (r) => {
+        const q = d.c.map((c, i) => [c[0] - r * d.n[i][0], c[1] - r * d.n[i][1], c[2] - r * d.n[i][2]]);
+        const { C, m } = primScatter(q, d.w), a = primEigen(C)[0], [u, v] = pv.basis(a);
+        const circle = primCircle(q.map((p, i) => { const e = pv.sub(p, m); return [pv.dot(e, u), pv.dot(e, v), d.w[i]]; }));
+        if (!circle) return null;
+        const c = [0, 1, 2].map((k) => m[k] + circle.cx * u[k] + circle.cy * v[k]);
+        let cost = 0;
+        q.forEach((p, i) => { const e = pv.sub(p, c), z = pv.dot(e, a); cost += d.w[i] * (z * z + (Math.sqrt(Math.max(0, pv.dot(e, e) - z * z)) - circle.r) ** 2); });
+        return { cost, x: [...c, ...a, circle.r, Math.abs(r)] };
+      };
+      let best = null, at = 0;
+      const rs = [];
+      for (let i = 0; i <= 60; i++) { const r = d.size * 1e-3 * Math.pow(3000, i / 60); rs.push(r, -r); }
+      rs.forEach((r, i) => { const t = core(r); if (t && (!best || t.cost < best.cost)) { best = t; at = i; } });
+      if (!best) return null;
+      // the radius refined between its neighbours on the scan (golden section)
+      const r0 = rs[at], lo = Math.abs(r0) / Math.pow(3000, 1 / 60), hi = Math.abs(r0) * Math.pow(3000, 1 / 60), sg = Math.sign(r0);
+      let [l, h] = [lo, hi];
+      for (let i = 0; i < 40; i++) {
+        const m1 = h - 0.618 * (h - l), m2 = l + 0.618 * (h - l);
+        const c1 = core(sg * m1)?.cost ?? Infinity, c2 = core(sg * m2)?.cost ?? Infinity;
+        if (c1 < c2) h = m2; else l = m1;
+      }
+      const t = core(sg * (l + h) / 2);
+      return (t && t.cost <= best.cost ? t : best).x;
+    },
+    steps: (d, x) => [d.size / 10, d.size / 10, d.size / 10, 0.1, 0.1, 0.1, x[6] / 10, x[7] / 10],
+  },
+};
+// fill `id`'s points to fit: its corners (at most SIM_FIT_POINTS, evenly through them) and its facets' centres,
+// normals and areas (as many), about the corners' centroid
+function primData(facets) {
+  const { P, T, N, area } = sim, seen = new Set();
+  for (const f of facets) for (let k = 0; k < 3; k++) seen.add(T[3 * f + k]);
+  const all = [...seen], o = [0, 0, 0];
+  for (const i of all) for (let k = 0; k < 3; k++) o[k] += P[3 * i + k] / all.length;
+  const pick = (xs) => { const step = Math.max(1, xs.length / SIM_FIT_POINTS), out = []; for (let i = 0; i < xs.length; i += step) out.push(xs[Math.floor(i)]); return out; };
+  const at = (i) => [P[3 * i] - o[0], P[3 * i + 1] - o[1], P[3 * i + 2] - o[2]];
+  const pts = pick(all).map(at), fs = pick(facets);
+  const c = fs.map((f) => { const a = at(T[3 * f]), b = at(T[3 * f + 1]), e = at(T[3 * f + 2]); return [0, 1, 2].map((k) => (a[k] + b[k] + e[k]) / 3); });
+  const size = Math.max(1e-300, ...pts.map((p) => Math.hypot(...p)));
+  return { o, all, pts, c, n: fs.map((f) => [N[3 * f], N[3 * f + 1], N[3 * f + 2]]), w: fs.map((f) => area[f]), size };
+}
+// a kind fitted to the data, with its worst and RMS distance over all the fill's corners; null when it cannot be
+function primFitKind(kind, d) {
+  const K = SIM_PRIM[kind];
+  if (d.all.length < K.least) return null;
+  let x = K.guess(d);
+  if (!x || !x.every(Number.isFinite)) return null;
+  if (!K.exact) {
+    const step = Math.max(1, d.pts.length / SIM_REFINE_POINTS), few = [];
+    for (let i = 0; i < d.pts.length; i += step) few.push(d.pts[Math.floor(i)]);
+    x = primMinimize(x, K.steps(d, x), (y) => few.reduce((s, p) => { const e = K.dist(y, p); return s + e * e; }, 0));
+  }
+  const prim = { kind, x, o: d.o };
+  let worst = 0, ss = 0;
+  for (const i of d.all) { const e = Math.abs(simPrimDist(prim, i)); worst = Math.max(worst, e); ss += e * e; }
+  if (!Number.isFinite(worst)) return null;
+  return { ...prim, worst, rms: Math.sqrt(ss / d.all.length) };
+}
+// welded vertex i's distance (signed) from primitive prim
+function simPrimDist(prim, i) {
+  const { P } = sim;
+  return SIM_PRIM[prim.kind].dist(prim.x, [P[3 * i] - prim.o[0], P[3 * i + 1] - prim.o[1], P[3 * i + 2] - prim.o[2]]);
+}
+// facet f lies on primitive prim: every corner within the reach (no primitive: any facet does)
+function simOnPrim(prim, f) {
+  if (!prim) return true;
+  const reach = simReach();
+  return [0, 1, 2].every((k) => Math.abs(simPrimDist(prim, sim.T[3 * f + k])) <= reach);
+}
+// a primitive in words
+function primWords(p) {
+  const g = (v) => +v.toPrecision(5), x = p.x;
+  const what = { plane: () => '', sphere: () => ` r ${g(x[3])}`, cylinder: () => ` r ${g(x[6])}`, cone: () => ` half angle ${g((x[6] * 180) / Math.PI)}°`, torus: () => ` R ${g(x[6])}, r ${g(x[7])}` }[p.kind]();
+  return `${p.kind}${what}, worst ${g(p.worst)} (${g(p.worst / simReach())} of the reach), rms ${g(p.rms)}`;
+}
+// fill `id` given primitive `choice` (none, auto or a kind): fitted to its facets now, its facets painted again
+// the simplest kind that holds every corner within the reach (tried simplest first), else the closest by RMS; null
+// when none can be fitted
+function primAuto(d, reach) {
+  const tried = [];
+  for (const k of SIM_KINDS) {
+    const t = primFitKind(k, d);
+    if (t && t.worst <= reach) return t;
+    if (t) tried.push(t);
+  }
+  return tried.sort((a, b) => a.rms - b.rms)[0] ?? null;
+}
+function simPrimitive(id, choice) {
+  const fill = sim.fills[id];
+  if (!fill || fill.deleted) return;
+  let said;
+  if (choice === 'none') { delete fill.prim; said = `fill ${id + 1}: no primitive`; }
+  else {
+    const d = primData(fill.facets), reach = simReach();
+    let fit = null;
+    if (choice === 'auto') fit = primAuto(d, reach);
+    else fit = primFitKind(choice, d);
+    if (!fit) { simStatus(`fill ${id + 1}: no ${choice === 'auto' ? 'primitive' : choice} fits its ${fill.facets.length} facets`); return; }
+    fill.prim = { ...fit, choice };
+    said = `fill ${id + 1}: ${choice === 'auto' ? 'auto, ' : ''}${primWords(fill.prim)}; its facets painted by their distance from it`;
+  }
+  for (const f of fill.facets) simPaint(f);
+  sim.mesh.geometry.attributes.color.needsUpdate = true;
+  simStatus(said);
+}
 function simClick(hit) {
   if (!hit) return;
   // the facet hit, on the view's own mesh (one facet a face, in the welded facets' order), along the click's ray
@@ -2471,9 +2909,6 @@ function simClick(hit) {
   if (f < 0) return;
   // share mode: a click marks the facet (the game does nothing)
   if (sim.share) { simMarkToggle(f, sim.markKind); return; }
-  // a facet on a plane Detect planes found starts no fill (a fill there already goes on)
-  const pl = sim.planeOf?.[f] ?? -1;
-  if (sim.owner[f] < 0 && pl >= 0 && sim.planes[pl]?.length) { simStatus(`facet ${f} is on plane ${pl + 1}: no fill`); return; }
   simFill(f);
 }
 __X_SCRIPT__// open in a mode by URL: viewer.html#deviation, #angle, #face, #fit, #type, #surface, #cad, #original (#original/face=N: face N picked)
