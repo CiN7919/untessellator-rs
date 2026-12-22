@@ -3,7 +3,8 @@
 //! $SOLIDCRAFT_CLI), it builds each and finds it closed, every face kept, its volume the mesh's, and no edge off its
 //! faces or its vertices. Meshes made here: bodies touching along an edge, the right way out or not, come apart; a
 //! sliver filling a T-junction is absorbed; a mesh with no area or no volume is refused; `brep::check` refuses a
-//! mesh that is no solid before any painting, counting its defects.
+//! mesh that is no solid before any painting, counting its defects. A reconstructed part's corners and edges stay on
+//! its mesh, also where two surfaces hardly slope from each other.
 
 mod common;
 
@@ -211,4 +212,94 @@ fn a_thin_face_of_a_real_solid_is_not_split() {
     // (split, it was refused: two facets laid on two others make the mesh not manifold)
     let b = solid(p).expect("a closed solid, not split");
     assert_eq!(b.bodies, 1);
+}
+
+/// How far `p` is from the nearest of the facets.
+fn off_mesh(p: V3, positions: &[V3], triangles: &[[u32; 3]]) -> f64 {
+    let to_facet = |t: &[u32; 3]| {
+        let c = t.map(|i| positions[i as usize]);
+        let n = cross(sub(c[1], c[0]), sub(c[2], c[0]));
+        if norm(n) > 0.0 && (0..3).all(|k| dot(cross(sub(c[(k + 1) % 3], c[k]), sub(p, c[k])), n) >= 0.0) {
+            return dot(sub(p, c[0]), normalize(n)).abs();
+        }
+        let to_side = |k: usize| {
+            let d = sub(c[(k + 1) % 3], c[k]);
+            let along = (dot(sub(p, c[k]), d) / dot(d, d).max(1e-300)).clamp(0.0, 1.0);
+            norm(sub(p, add(c[k], scale(d, along))))
+        };
+        (0..3).map(to_side).fold(f64::INFINITY, f64::min)
+    };
+    triangles.iter().map(to_facet).fold(f64::INFINITY, f64::min)
+}
+
+/// A circle of radius 15 drawn over 20 mm into a square of 18, turned by `turn`: `around` points to a ring and `up`
+/// rows of facets, the ends closed round their middles.
+fn round_to_square(around: usize, up: usize, turn: f64) -> (Vec<V3>, Vec<[u32; 3]>) {
+    let mut positions = Vec::new();
+    for row in 0..=up {
+        let s = row as f64 / up as f64;
+        for i in 0..around {
+            let a = std::f64::consts::TAU * i as f64 / around as f64;
+            let (sin, cos) = a.sin_cos();
+            let half = 9.0 / cos.abs().max(sin.abs());
+            let (round, square) = ([15.0 * cos, 15.0 * sin], [half * (a + turn).cos(), half * (a + turn).sin()]);
+            positions.push([round[0] + (square[0] - round[0]) * s, round[1] + (square[1] - round[1]) * s, 20.0 * s]);
+        }
+    }
+    let at = |row: usize, i: usize| (row * around + i % around) as u32;
+    let mut triangles = Vec::new();
+    for (row, i) in (0..up).flat_map(|row| (0..around).map(move |i| (row, i))) {
+        triangles.push([at(row, i), at(row, i + 1), at(row + 1, i + 1)]);
+        triangles.push([at(row, i), at(row + 1, i + 1), at(row + 1, i)]);
+    }
+    let (bottom, top) = (positions.len() as u32, positions.len() as u32 + 1);
+    positions.extend([[0.0; 3], [0.0, 0.0, 20.0]]);
+    for i in 0..around {
+        triangles.push([bottom, at(0, i + 1), at(0, i)]);
+        triangles.push([top, at(up, i), at(up, i + 1)]);
+    }
+    (positions, triangles)
+}
+
+/// `reconstruct` moves each corner onto all its faces' surfaces. Where two of them hardly slope from each other they
+/// meet far from the boundary the mesh has, and the faces used to be carried there: 10.1 mm on the watch stand and
+/// 1.5 mm on a loft 30 mm across. No corner may be farther from the mesh than the 2.5 tolerances a face's own
+/// vertices may be from its surface, nor, on the last loft (0.31 mm off), the middle of a straight edge. A coarse
+/// mesh's edges are chords of its curved faces, so the others' edges may bulge past it. The bracket keeps every face:
+/// nothing there leaves the mesh.
+#[test]
+fn a_solids_corners_and_edges_stay_on_the_mesh() {
+    let soup = |file: &str| {
+        let flat = stl::load(&testdata().join(file)).unwrap();
+        let positions: Vec<V3> = flat.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let triangles = (0..positions.len() as u32 / 3).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect();
+        (positions, triangles)
+    };
+    // the part, its tolerance over its diagonal, whether its straight edges are measured too, the faces it must keep
+    let parts = [
+        ("watch stand", soup("obj_1_Galaxy_Watch_Stand.step.stl"), 2e-3, false, None),
+        ("loft", round_to_square(32, 12, 0.0), 2e-3, false, None),
+        ("fine loft", round_to_square(96, 12, 0.0), 2e-4, false, None),
+        ("loft's edges", round_to_square(96, 4, 0.0), 5e-4, true, None),
+        ("bracket", soup("SampleBracket.stl"), 2e-4, false, Some(24)),
+    ];
+    let failed: Vec<String> = std::thread::scope(|scope| {
+        let handles = parts.each_ref().map(|(name, (positions, triangles), relative, edges, faces)| {
+            scope.spawn(move || {
+                let low = positions.iter().fold([f64::MAX; 3], |a, p| [0, 1, 2].map(|k| a[k].min(p[k])));
+                let high = positions.iter().fold([f64::MIN; 3], |a, p| [0, 1, 2].map(|k| a[k].max(p[k])));
+                let built = untessellator::reconstruct(positions, triangles, relative * norm(sub(high, low))).unwrap();
+                let b = &built.brep;
+                let straight = b.edges.iter().filter(|e| *edges && matches!(e.curve, brep::EdgeCurve::Line { .. }));
+                let middles = straight.map(|e| scale(add(b.vertices[e.start], b.vertices[e.end]), 0.5));
+                let far = b.vertices.iter().copied().chain(middles).map(|p| off_mesh(p, positions, triangles)).fold(0.0, f64::max);
+                let count = (b.surface_faces(), b.facet_faces());
+                println!("{name:<12} {far:.4} mm off, tolerance {:.4}, {count:?} faces on surfaces and facets", built.tolerance);
+                let kept = faces.is_none_or(|n| count == (n, 0));
+                (far > 2.5 * built.tolerance || !kept).then(|| format!("{name}: {far:.4} mm off the mesh, {count:?} faces"))
+            })
+        });
+        handles.into_iter().filter_map(|h| h.join().unwrap()).collect()
+    });
+    assert!(failed.is_empty(), "{failed:?}");
 }

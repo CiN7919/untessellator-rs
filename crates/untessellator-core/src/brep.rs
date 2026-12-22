@@ -125,6 +125,8 @@ const NONE: usize = usize::MAX;
 struct Candidate {
     surface: Surface,
     doubtful: bool,
+    /// Its farthest corner from its surface.
+    off: f64,
     tris: Vec<usize>,
 }
 
@@ -195,7 +197,7 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
                 by_body.entry(body.get(t).copied().unwrap_or(NONE)).or_default().push(t);
             }
             for tris in watch.watched(by_body.into_values()) {
-                cands.push(Candidate { surface: fit.surface, doubtful: verdict == Verdict::Maybe, tris });
+                cands.push(Candidate { surface: fit.surface, doubtful: verdict == Verdict::Maybe, off: g.max_deviation, tris });
             }
         }
     }
@@ -205,31 +207,45 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         watch.check()?;
         let mut tri_face = vec![NONE; tv.len()];
         let mut surfaces = Vec::new();
+        let mut off = Vec::new();
         let mut cand_of = Vec::new();
         for (c, cand) in watch.watched(cands.iter().enumerate()).filter(|(c, _)| keep[*c]) {
             for &t in watch.watched(&cand.tris) {
                 tri_face[t] = surfaces.len();
             }
             surfaces.push(Some(cand.surface));
+            off.push(cand.off.max(tol));
             cand_of.push(c);
         }
         for f in watch.watched(tri_face.iter_mut()).filter(|f| **f == NONE) {
             *f = surfaces.len();
             surfaces.push(None);
+            off.push(tol);
             cand_of.push(NONE);
         }
         // stopped, the layout may fail for want of what it did not reach: the watch says why first
-        let laid = lay_out(&verts, &tv, &twin, &body, tri_face, surfaces, tol, watch);
+        let walk = Walk { verts: &verts, tv: &tv, twin: &twin, off: &off, watch };
+        let laid = lay_out(&walk, &body, tri_face, surfaces, tol);
         watch.check()?;
         match laid? {
             Ok(l) => break l,
-            Err(faces) => {
+            // each set's weakest face, all in one round (a set one of whose faces already went is settled)
+            Err(sets) => {
                 let weakest = |&c: &usize| (!cands[c].doubtful, cands[c].tris.len());
-                let mut out: Vec<usize> = watch.watched(&faces).map(|&f| cand_of[f]).filter(|&c| c != NONE).collect();
-                out.sort_by_key(weakest);
-                match out.first() {
-                    Some(&c) => keep[c] = false,
-                    None => return Err(String::from("a facet's corner is off its own plane").into()),
+                let mut gone = false;
+                for faces in watch.watched(&sets) {
+                    let mut out: Vec<usize> = watch.watched(faces).map(|&f| cand_of[f]).filter(|&c| c != NONE).collect();
+                    if watch.watched(&out).any(|&c| !keep[c]) {
+                        continue;
+                    }
+                    out.sort_by_key(weakest);
+                    if let Some(&c) = out.first() {
+                        keep[c] = false;
+                        gone = true;
+                    }
+                }
+                if !gone {
+                    return Err(String::from("a facet's corner is off its own plane").into());
                 }
             }
         }
@@ -241,20 +257,18 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
     brep.ok_or(Error::Cancelled)
 }
 
-/// The faces' topology and geometry; Ok(Err(faces)) when some corner or edge cannot lie on all its faces'
-/// surfaces near the mesh (the faces concerned, one of which should become facets).
-/// Stopped by `watch`, it may fail for want of what it did not reach: the caller checks the watch first.
-#[allow(clippy::type_complexity, clippy::too_many_arguments)] // the welded mesh, its faces, the tolerance and the watch
+/// The faces' topology and geometry; Ok(Err(sets)) when some corners or edges cannot lie on all their faces'
+/// surfaces near the mesh (for each the faces concerned, one of which should become facets).
+/// Stopped by the walk's watch, it may fail for want of what it did not reach: the caller checks the watch first.
+#[allow(clippy::type_complexity)] // the layout, or each set of faces that do not meet
 fn lay_out(
-    verts: &[V3],
-    tv: &[[u32; 3]],
-    twin: &[usize],
+    walk: &Walk,
     body: &[usize],
     tri_face: Vec<usize>,
     surfaces: Vec<Option<Surface>>,
     tol: f64,
-    watch: &Watch,
-) -> Result<Result<Layout, Vec<usize>>, String> {
+) -> Result<Result<Layout, Vec<Vec<usize>>>, String> {
+    let &Walk { verts, tv, twin, watch, .. } = walk;
     let stopped = || String::from("stopped");
     let he_from = |h: usize| tv[h / 3][h % 3] as usize;
     let he_to = |h: usize| tv[h / 3][(h % 3 + 1) % 3] as usize;
@@ -308,14 +322,20 @@ fn lay_out(
         return Err(stopped());
     }
 
-    // vertices moved onto every surface they lie on
+    // vertices moved onto every surface they lie on, and still on the mesh there: surfaces that only just meet (a cone
+    // running into a plane it hardly slopes from) meet far from the boundary the mesh has, and faces carried there are
+    // no longer the part's shape
     let mut pos = verts.to_vec();
+    let mut apart: Vec<Vec<usize>> = Vec::new();
     for v in watch.indices(nv).filter(|&v| !out[v].is_empty()) {
         let on: Vec<Surface> = faces_at[v].iter().filter_map(|&f| surfaces[f]).collect();
         match snap(verts[v], &on, tol, 100.0 * tol) {
-            Some(p) => pos[v] = p,
-            None => return Ok(Err(faces_at[v].clone())),
+            Some(p) if on.is_empty() || walk.nearest(p, out[v][0] / 3).0 <= walk.reach(&faces_at[v]) => pos[v] = p,
+            _ => apart.push(faces_at[v].clone()),
         }
+    }
+    if !apart.is_empty() {
+        return Ok(Err(apart));
     }
 
     // each face's surface for its edges: a facet's own plane through its corners where they now are, so an edge
@@ -335,6 +355,7 @@ fn lay_out(
     let mut he_edge = vec![NONE; tv.len() * 3];
     let mut chains: Vec<Vec<usize>> = Vec::new(); // vertices, forward
     let mut sides: Vec<(usize, usize)> = Vec::new(); // the faces left of the chain forward, and backward
+    let mut starts: Vec<usize> = Vec::new(); // each chain's first half-edge
     let mut chain_from = |h0: usize, corner: &[bool], he_edge: &mut Vec<usize>| -> Result<(), String> {
         let f = face(h0);
         let mut pts = vec![he_from(h0), he_to(h0)];
@@ -350,6 +371,7 @@ fn lay_out(
             pts.push(he_to(h));
         }
         chains.push(pts);
+        starts.push(h0);
         sides.push((f, face(twin[h0])));
         Ok(())
     };
@@ -400,10 +422,25 @@ fn lay_out(
             }
             (Some(a), Some(b), None) => match refine(&p, &[a, b], tol, watch) {
                 Some(q) => edges.push(q),
-                None => return Ok(Err(vec![fa, fb])),
+                None => return Ok(Err(vec![vec![fa, fb]])),
             },
             _ => edges.push(p),
         }
+    }
+
+    // and each edge has stayed on the mesh between them, as its corners have
+    let mut strayed: Vec<Vec<usize>> = Vec::new();
+    for (e, &(fa, fb)) in watch.watched(sides.iter().enumerate()) {
+        let (Some(points), Some(k)) = (edges.get(e), known.get(e)) else {
+            return Err(stopped());
+        };
+        let on: Vec<Surface> = [surfaces[fa], surfaces[fb]].into_iter().flatten().collect();
+        if !on.is_empty() && walk.strays(&chains[e], starts[e] / 3, points, k.as_ref(), &on, walk.reach(&[fa, fb])) {
+            strayed.push(vec![fa, fb]);
+        }
+    }
+    if !strayed.is_empty() {
+        return Ok(Err(strayed));
     }
 
     // loops: each face's chains, end to start (a chain runs forward on its first side, backward on its second)
@@ -938,6 +975,96 @@ fn volume(verts: &[V3], tv: &[[u32; 3]], tris: &[usize], watch: &Watch) -> f64 {
             dot(a, cross(b, c))
         })
         .sum()
+}
+
+/// The distance of `p` from the triangle `t`.
+fn triangle_distance(p: V3, t: [V3; 3]) -> f64 {
+    let n = normal_of(t);
+    let over = norm(n) > 0.0 && (0..3).all(|k| dot(cross(sub(t[(k + 1) % 3], t[k]), sub(p, t[k])), n) >= 0.0);
+    if over {
+        return dot(sub(p, t[0]), normalize(n)).abs();
+    }
+    (0..3)
+        .map(|k| {
+            let (a, d) = (t[k], sub(t[(k + 1) % 3], t[k]));
+            let along = (dot(sub(p, a), d) / dot(d, d).max(1e-300)).clamp(0.0, 1.0);
+            norm(sub(p, add(a, scale(d, along))))
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The mesh walked from a facet to those round its corners: how far a point that left a mesh vertex or edge has gone
+/// from the mesh.
+struct Walk<'a> {
+    verts: &'a [V3],
+    tv: &'a [[u32; 3]],
+    twin: &'a [usize],
+    /// How far each face's surface may be from the mesh: the tolerance, or its own farthest corner where that is more.
+    off: &'a [f64],
+    watch: &'a Watch<'a>,
+}
+
+impl Walk<'_> {
+    /// Facets one walk moves on to at most, and edges it passes round one corner.
+    const STEPS: usize = 1000;
+
+    /// How far off the mesh a corner or an edge of `faces` may be put.
+    fn reach(&self, faces: &[usize]) -> f64 {
+        self.watch.watched(faces).filter_map(|&f| self.off.get(f)).fold(0.0, |a, &b| a.max(b))
+    }
+
+    /// How far `p` is from the mesh as far as a walk from facet `from` finds, each step to a nearer facet round the
+    /// last one's corners, and the facet it ends at. The mesh is nowhere farther than this, so a point found near it is.
+    fn nearest(&self, p: V3, from: usize) -> (f64, usize) {
+        let off = |t: usize| triangle_distance(p, self.tv[t].map(|i| self.verts[i as usize]));
+        let mut best = (off(from), from);
+        for _ in self.watch.indices(Self::STEPS) {
+            let at = best.1;
+            for first in 3 * at..3 * at + 3 {
+                let mut h = first;
+                for _ in self.watch.indices(Self::STEPS) {
+                    let d = off(h / 3);
+                    if d < best.0 {
+                        best = (d, h / 3);
+                    }
+                    // the next edge out of this corner: past the one that comes back along this
+                    let back = self.twin[h];
+                    h = back / 3 * 3 + (back % 3 + 1) % 3;
+                    if h == first {
+                        break;
+                    }
+                }
+            }
+            if best.1 == at {
+                break;
+            }
+        }
+        best
+    }
+
+    /// Whether an edge has left the mesh: the mesh has it along the vertices `chain`, from facet `from`, and its faces'
+    /// surfaces `on` have put it through `points`, on the curve `known` where they meet in one. It may stand off the
+    /// mesh by `reach` and by what its surfaces stand off the mesh's own edges there (a coarse mesh's are chords of a
+    /// curved face).
+    fn strays(&self, chain: &[usize], from: usize, points: &[V3], known: Option<&Curve>, on: &[Surface], reach: f64) -> bool {
+        let sag = self
+            .watch
+            .watched(chain.windows(2))
+            .map(|w| {
+                let m = scale(add(self.verts[w[0]], self.verts[w[1]]), 0.5);
+                on.iter().map(|s| s.distance(m).abs()).sum::<f64>()
+            })
+            .fold(0.0, f64::max);
+        let mut at = from;
+        self.watch.watched(points.windows(2)).any(|w| {
+            let m = scale(add(w[0], w[1]), 0.5);
+            [known.map_or(m, |k| k.project(m)), w[1]].into_iter().any(|q| {
+                let (d, t) = self.nearest(q, at);
+                at = t;
+                !(d <= reach + sag)
+            })
+        })
+    }
 }
 
 /// The point nearest `x0` on every surface (Gauss-Newton, the least-norm step, halved while it does not bring the

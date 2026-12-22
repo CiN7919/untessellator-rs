@@ -123,17 +123,20 @@ on a solid's faces, say).
 - **Corners** are where three or more faces of a body meet, where a body's boundary forks, and every facet's
   vertices. Every boundary vertex is moved onto all its faces' surfaces at once (Gauss-Newton, the least-norm step,
   damped past three surfaces and halved until the worst miss shrinks) and kept when it lands within the tolerance
-  of each and at most 100 times the tolerance from the mesh.
+  of each and is still on the mesh: no farther from the nearest facet than the tolerance, or than its faces' own
+  vertices are from their surfaces where that is more. Surfaces that only just meet (a cone running into a plane it
+  hardly slopes from) meet far from the boundary the mesh has, and a face carried there is no longer the part's.
 - **Edges** run along the faces' intersection; a facet's face is its plane through its moved corners, so an edge
   between a facet and a curved face follows where they meet, not the chord. Coaxial surfaces of revolution meet in
   circles and surfaces along one direction (planes, cylinders) in lines, both solved in closed form; near-tangent
   ones are taken as tangent, so a fillet's edge is its exact circle, moved through its corners. A line or an arc is
   written through both its end vertices exactly. Other edges are points refined onto both surfaces, written as a
   line or a circle when every point is within the tolerance of one, else a cubic B-spline through them, checked
-  between its points, or a polyline where the cubic strays.
-- **Demotion.** Where the surfaces do not meet near the mesh (a corner or an edge that will not land), the doubtful
-  face, else the one with fewer facets, becomes planar facets and the faces are laid out again. The solid is
-  therefore closed whenever the mesh is.
+  between its points, or a polyline where the cubic strays. An edge stays on the mesh as its corners do, give or take
+  what its surfaces stand off the mesh's own edges there (a coarse mesh's are chords of a curved face).
+- **Demotion.** Where the surfaces do not meet on the mesh (a corner or an edge that will not land), the doubtful
+  face, else the one with fewer facets, becomes planar facets and the faces are laid out again, every such place in
+  one round. The solid is therefore closed whenever the mesh is.
 - **Topology.**
   - The mesh's vertices are welded (to 1e-6 of the diagonal).
   - A sliver, a facet whose middle vertex lies on its long edge (an STL's way of filling a T-junction), is dropped,
