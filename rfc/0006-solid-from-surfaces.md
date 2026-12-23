@@ -327,7 +327,7 @@ the same of the faces.
 
 On the painting kept, as `solid()` is, nothing painted again:
 
-- `surfaces_solid()`: the build (`pipeline::solid` with `Solid::Surfaces`), its STEP read back and judged as the STEP
+- `surfaces_solid()`: the build (`build_from_surfaces` on the whole painting kept, 6.1), its STEP read back and judged as the STEP
   button's is. The STEP text in `surf_step_*`. The info: the counts (bodies, faces by kind, edges by kind,
   vertices), the read-back summary, `blockers` and `checks` as `solid()` gives them; `volume` (the solid's, read
   back), `meshVolume` (null when the mesh is no solid), `facetsVolume` (the facets' signed volume as given);
@@ -335,7 +335,9 @@ On the painting kept, as `solid()` is, nothing painted again:
   - `surf_edges_*`: each edge drawn as segments, the records of `solid_edges_*` (32 bytes);
   - `surf_edge_info_*`: 40 bytes an edge (u32 kind; two u32 groups; f32 away; three f32 where; f32 tolerance; f32
     the angle of its surfaces there; u32 how its curve was found: 0 closed form, 1 through its contacts, 2 bridged);
-  - `surf_vertices_*`: 24 bytes a corner (three f32; f32 away; f32 conditioning; u32 its faces' count).
+  - `surf_vertices_*`: 28 bytes a vertex (three f32; f32 away; f32 tolerance; f32 conditioning; u32 its faces'
+    count). *Changed in the build:* the vertex's tolerance added (6.2: its edges' widest), which the page would
+    otherwise have to find from the edges ending there.
 - `surfaces_gaps()`: `gaps()` (`gap.rs`) on this solid, into `surf_gap_*`, the same records and info as `gaps()`.
 - The solid is built once a painting: asked again, the one built is given; a new painting or an edit applied lets it
   go. The worker that painted answers, as for `solid()` (`worker.js`: `surfacesSolid`, `surfacesGaps`).

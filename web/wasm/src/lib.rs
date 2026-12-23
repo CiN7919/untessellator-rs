@@ -244,6 +244,12 @@ struct State {
     // the gaps between the mesh's facets and the faces of the solid built last (gaps())
     gap_facets: Vec<u8>,
     gap_vectors: Vec<u8>,
+    // the solid built from the surfaces of the painting kept (surfaces_solid(), experimental), its STEP text, and the
+    // gaps between the mesh's facets and its faces (surfaces_gaps())
+    surf: SurfSolid,
+    surf_step: Vec<u8>,
+    surf_gap_facets: Vec<u8>,
+    surf_gap_vectors: Vec<u8>,
     // the painting kept edited by hand (edit.rs), the facets its last operation changed, and the distances of the
     // facets of the patch regions it said
     edit: Option<edit::Editor>,
@@ -309,6 +315,18 @@ static STATE: Mutex<State> = Mutex::new(State {
     defects: Vec::new(),
     gap_facets: Vec::new(),
     gap_vectors: Vec::new(),
+    surf: SurfSolid {
+        edges: Vec::new(),
+        edge_info: Vec::new(),
+        vertices: Vec::new(),
+        gaps: gap::Basis::empty(),
+        info: String::new(),
+        built: false,
+        serial: None,
+    },
+    surf_step: Vec::new(),
+    surf_gap_facets: Vec::new(),
+    surf_gap_vectors: Vec::new(),
     edit: None,
     edit_changes: Vec::new(),
     edit_dist: Vec::new(),
@@ -351,6 +369,10 @@ impl State {
         self.patch_guides = Vec::new();
         self.edit_guides = Vec::new();
         self.edit_list = Vec::new();
+        self.surf = SurfSolid::default();
+        self.surf_step = Vec::new();
+        self.surf_gap_facets = Vec::new();
+        self.surf_gap_vectors = Vec::new();
     }
 }
 
@@ -575,6 +597,81 @@ pub extern "C" fn gaps() -> u32 {
         Err(e) => {
             st.gap_facets = Vec::new();
             st.gap_vectors = Vec::new();
+            st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
+            1
+        }
+    }
+}
+
+/// The solid of the painting kept built from its surfaces alone ([`surfaces_solid_of`], experimental), its STEP product
+/// named by the input buffer's bytes: 0 when built (surf_step, surf_edges, surf_edge_info, surf_vertices and info
+/// set), 1 when not (info: {"error": ..., "at": where, or null}; no painting kept, or the build's refusal and its
+/// place). Built once a painting kept: asked again, the same answer.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn surfaces_solid() -> u32 {
+    let (name, kept, serial) = {
+        let mut st = state();
+        if st.kept.is_some() && st.surf.serial == Some(st.kept_serial) {
+            st.input = Vec::new();
+            st.info = st.surf.info.clone().into_bytes();
+            return u32::from(!st.surf.built);
+        }
+        (std::mem::take(&mut st.input), st.kept.take(), st.kept_serial)
+    };
+    let out = surfaces_solid_of(kept.as_ref(), &name, Some(&page_clock));
+    let mut st = state();
+    let held = kept.is_some();
+    st.kept = kept;
+    st.surf_gap_facets = Vec::new();
+    st.surf_gap_vectors = Vec::new();
+    let code = match out {
+        Ok((text, solid)) => {
+            st.surf_step = text.into_bytes();
+            st.surf = solid;
+            0
+        }
+        Err(info) => {
+            st.surf_step = Vec::new();
+            st.surf = SurfSolid { info, ..SurfSolid::default() };
+            1
+        }
+    };
+    // the answer kept for the painting it was asked of (none kept: asked again, asked anew)
+    st.surf.serial = held.then_some(serial);
+    st.info = st.surf.info.clone().into_bytes();
+    code
+}
+
+/// The gaps between the facets of the painting kept and the faces of its solid built from the surfaces, as
+/// `surfaces_solid()` built it ([`gap::gaps_of`]): 0 when measured (surf_gap_facets, surf_gap_vectors and info set, as
+/// `gaps()` sets its own), 1 on an error (info: {"error": ...}; no painting kept, or no such solid built of it).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn surfaces_gaps() -> u32 {
+    let (kept, basis, built) = {
+        let mut st = state();
+        let built = st.surf.built && st.surf.serial == Some(st.kept_serial);
+        (st.kept.take(), std::mem::take(&mut st.surf.gaps), built)
+    };
+    let out = match kept.as_ref() {
+        Some(_) if !built => Err("no solid built from the surfaces of this painting".into()),
+        Some(k) => gap::gaps_of(&k.mesh, &basis),
+        None => Err("no painting kept: paint first".into()),
+    };
+    let mut st = state();
+    st.kept = kept;
+    st.surf.gaps = basis;
+    match out {
+        Ok((facets, vectors, info)) => {
+            st.surf_gap_facets = facets;
+            st.surf_gap_vectors = vectors;
+            st.info = info.into_bytes();
+            0
+        }
+        Err(e) => {
+            st.surf_gap_facets = Vec::new();
+            st.surf_gap_vectors = Vec::new();
             st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
             1
         }
@@ -856,6 +953,12 @@ getters! {
     solid_vertices_ptr, solid_vertices_len, solid.vertices;
     solid_facets_ptr, solid_facets_len, solid.facets;
     solid_demotions_ptr, solid_demotions_len, solid.demotions;
+    surf_step_ptr, surf_step_len, surf_step;
+    surf_edges_ptr, surf_edges_len, surf.edges;
+    surf_edge_info_ptr, surf_edge_info_len, surf.edge_info;
+    surf_vertices_ptr, surf_vertices_len, surf.vertices;
+    surf_gap_facets_ptr, surf_gap_facets_len, surf_gap_facets;
+    surf_gap_vectors_ptr, surf_gap_vectors_len, surf_gap_vectors;
 }
 // the debug build's recording (debug.rs)
 #[cfg(feature = "steps")]
@@ -1545,6 +1648,166 @@ pub fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> 
         num(100.0 * brep::CHECK_BUDGET)
     );
     Ok(Built { text, info, solid })
+}
+
+/// The solid of the painting kept built from its surfaces alone (brep::build_from_surfaces, RFC 0006), the whole
+/// painting at once (bodies painted apart too), its STEP product named `name` (as [`solid_of`] names it): its STEP
+/// text, and what it is made of for the page ([`SurfSolid`], its info JSON: `bodies`; `surfaceFaces`, `patchFaces` and
+/// `faces` by kind; `vertices`, `corners` (of three faces or more) and `placed` (of them, placed by the points: their
+/// surfaces near tangent); `edges`, `lines`, `circles`, `bsplines`, and by how their curve was found `closedForm`,
+/// `contacts`, `bridged`; `solid` the line the command line prints; the read-back fields of [`verdict_json`], `closed`;
+/// `volume` the solid's read back, `meshVolume` the mesh's where it is a solid (else null), `facetsVolume` the
+/// facets' own signed volume as given; `tolerance` the solid's; `pastEdges` and `pastVertices`, those away from the
+/// mesh past their tolerance, and `worst`, the farthest past it (`edge`, `index`, `away`, `tol`, `at`; null for
+/// none)). Not built: the info JSON, `error` why and `at` where (null: not known), `more` the faults besides.
+pub fn surfaces_solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Result<(String, SurfSolid), String> {
+    let refused = |why: &str, at: Option<[f64; 3]>, more: usize| {
+        let at = at.map_or("null".to_string(), |p| format!("[{:e},{:e},{:e}]", p[0], p[1], p[2]));
+        format!("{{\"error\":\"{}\",\"at\":{at},\"more\":{more}}}", esc(why))
+    };
+    let Some(kept) = kept else { return Err(refused("no painting kept: paint first", None, 0)) };
+    let Kept { mesh, painted, .. } = kept;
+    let name = std::str::from_utf8(name).ok().filter(|s| !s.is_empty()).unwrap_or("part");
+    let never = || false;
+    let quiet = |_: Progress<'_>| {};
+    let watch = Watch::new(&never, &quiet);
+    let watch = match clock {
+        Some(c) => watch.with_clock(c),
+        None => watch,
+    };
+    let (b, made) = match brep::build_from_surfaces(mesh, painted, &watch) {
+        Ok(Ok(built)) => built,
+        Ok(Err(r)) => return Err(refused(&r.why, r.at, r.more)),
+        Err(e) => return Err(refused(&e.to_string(), None, 0)),
+    };
+    let away = brep::away(mesh, painted, &b, &watch).map_err(|e| refused(&e.to_string(), None, 0))?;
+    let (text, _, omitted) = step::write_reported(&b, name);
+    let verdict = step::judge(&text, &omitted);
+    let (closed, read_back) = verdict_json(&verdict);
+    let curves = b.curve_counts();
+    let line = format!(
+        "{}, {} faces on surfaces, {} edges ({} lines, {} circles, {} B-splines)",
+        if b.bodies == 1 { "1 body".to_string() } else { format!("{} bodies", b.bodies) },
+        b.surface_faces(),
+        b.edges.len(),
+        curves[0],
+        curves[1],
+        curves[2]
+    );
+    let line = if omitted.is_empty() { line } else { format!("{line}; the STEP file leaves out {omitted}") };
+    let num = |x: f64| if x.is_finite() { format!("{x:e}") } else { "null".to_string() };
+    let volume = verdict
+        .measure
+        .as_ref()
+        .filter(|m| !m.bodies.is_empty())
+        .and_then(|m| m.bodies.iter().map(|v| v.volume.as_ref().ok().copied()).sum::<Option<f64>>());
+    let facets: f64 = (0..mesh.count)
+        .map(|t| untessellator_core::geom::dot(mesh.corner(t, 0), untessellator_core::geom::cross(mesh.corner(t, 1), mesh.corner(t, 2))) / 6.0)
+        .sum();
+    // the faces by kind
+    let mut kinds = [0usize; 6];
+    for f in &b.faces {
+        let k = match f.surface {
+            brep::FaceSurface::Plane { .. } => 0,
+            brep::FaceSurface::Cylinder { .. } => 1,
+            brep::FaceSurface::Cone { .. } => 2,
+            brep::FaceSurface::Sphere { .. } => 3,
+            brep::FaceSurface::Torus { .. } => 4,
+            brep::FaceSurface::BSpline { .. } => 5,
+        };
+        kinds[k] += 1;
+    }
+    let how = |h: brep::How| made.edges.iter().filter(|e| e.how == h).count();
+    let corners = made.vertices.iter().filter(|v| v.faces.len() >= 3).count();
+    let placed = made.vertices.iter().filter(|v| v.faces.len() >= 3 && v.conditioning > brep::PLACED_BY_POINTS).count();
+    let (past_edges, past_vertices) = away.past(1.0);
+    let worst = away.worst().filter(|w| w.2.past(1.0)).map_or("null".to_string(), |(edge, i, f)| {
+        format!(
+            "{{\"edge\":{edge},\"index\":{i},\"away\":{},\"tol\":{},\"at\":[{:e},{:e},{:e}]}}",
+            num(f.away),
+            num(f.tol),
+            f.at[0],
+            f.at[1],
+            f.at[2]
+        )
+    });
+    let info = format!(
+        "{{\"bodies\":{},\"surfaceFaces\":{},\"patchFaces\":{},\"faces\":{{\"plane\":{},\"cylinder\":{},\"cone\":{},\"sphere\":{},\"torus\":{},\"patch\":{}}},\"vertices\":{},\"corners\":{corners},\"placed\":{placed},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"closedForm\":{},\"contacts\":{},\"bridged\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed},\"volume\":{},\"meshVolume\":{},\"facetsVolume\":{},\"tolerance\":{},\"pastEdges\":{past_edges},\"pastVertices\":{past_vertices},\"worst\":{worst}}}",
+        b.bodies,
+        b.surface_faces(),
+        kinds[5],
+        kinds[0],
+        kinds[1],
+        kinds[2],
+        kinds[3],
+        kinds[4],
+        kinds[5],
+        b.vertices.len(),
+        b.edges.len(),
+        curves[0],
+        curves[1],
+        curves[2],
+        how(brep::How::Closed),
+        how(brep::How::Contacts),
+        how(brep::How::Bridged),
+        esc(&line),
+        volume.map_or("null".to_string(), num),
+        num(b.mesh_volume),
+        num(facets),
+        num(b.tolerance)
+    );
+    // the records: each edge drawn as the B-rep's are, each edge's and vertex's making and away
+    let drawn = solid_drawn(&b, &watch);
+    let group_of = |f: usize| made.groups.get(f).and_then(|g| g.first()).and_then(|&g| painted.groups.get(g)).map_or(usize::MAX, |g| g.id);
+    let mut edge_info = Vec::with_capacity(40 * b.edges.len());
+    for (e, edge) in b.edges.iter().enumerate() {
+        let kind = match edge.curve {
+            brep::EdgeCurve::Line { .. } => 0,
+            brep::EdgeCurve::Circle { .. } => 1,
+            brep::EdgeCurve::BSpline { .. } => 2,
+        };
+        let m = made.edges.get(e);
+        let far = away.edges.get(e).copied().unwrap_or(brep::Far { away: f64::NAN, at: [f64::NAN; 3], tol: f64::NAN });
+        put_u32(&mut edge_info, kind);
+        put_u32(&mut edge_info, m.map_or(usize::MAX, |m| group_of(m.faces[0])));
+        put_u32(&mut edge_info, m.map_or(usize::MAX, |m| group_of(m.faces[1])));
+        put_f32(&mut edge_info, &[far.away, far.at[0], far.at[1], far.at[2], far.tol, m.map_or(f64::NAN, |m| m.angle)]);
+        put_u32(
+            &mut edge_info,
+            match m.map(|m| m.how) {
+                Some(brep::How::Closed) => 0,
+                Some(brep::How::Contacts) => 1,
+                _ => 2,
+            },
+        );
+    }
+    let mut vertices = Vec::with_capacity(28 * b.vertices.len());
+    for (v, p) in b.vertices.iter().enumerate() {
+        let far = away.vertices.get(v).copied().unwrap_or(brep::Far { away: f64::NAN, at: *p, tol: f64::NAN });
+        let m = made.vertices.get(v);
+        put_f32(&mut vertices, &[p[0], p[1], p[2], far.away, far.tol, m.map_or(f64::NAN, |m| m.conditioning)]);
+        put_u32(&mut vertices, m.map_or(0, |m| m.faces.len()));
+    }
+    let solid = SurfSolid { edges: drawn.edges, edge_info, vertices, gaps: gap::basis(&b, painted), info, built: true, serial: None };
+    Ok((text, solid))
+}
+
+/// A solid built from the surfaces as the page draws it ([`surfaces_solid_of`]), little-endian records: `edges` each
+/// edge's curve as segments (as [`Solid`]'s, 32 bytes a segment), `edge_info` each edge's making and away (40 bytes:
+/// u32 its curve's kind, 0 a line, 1 a circle, 2 a B-spline; its two faces' groups, u32 each; f32 its away from the
+/// mesh, three f32 where; f32 its tolerance; f32 the angle its surfaces cross at its middle, degrees; u32 how its curve
+/// was found: 0 in closed form, 1 through its contacts, 2 bridged across a gap), `vertices` (28 bytes: three f32; f32
+/// its away; f32 its tolerance; f32 its conditioning, how far it moves per unit of its surfaces' error; u32 its faces' count); the gaps'
+/// basis, the info, whether it was built, and the painting kept it was asked of.
+#[derive(Default, Debug)]
+pub struct SurfSolid {
+    edges: Vec<u8>,
+    edge_info: Vec<u8>,
+    vertices: Vec<u8>,
+    gaps: gap::Basis,
+    info: String,
+    built: bool,
+    serial: Option<u64>,
 }
 
 /// The verdict on a STEP file as the info says it: whether it read back as bodies all closed, and its fields:
@@ -2400,6 +2663,73 @@ mod tests {
         // its borders judged all the same: no shell is built for them
         let (_, info) = super::faults_of(Some(&out.kept)).expect("judged");
         assert!(info.starts_with("{\"vertices\":"), "{info}");
+    }
+
+    /// The solid built from the surfaces of the sample painted (surfaces_solid_of): its records as many as its edges and
+    /// vertices, each edge's groups the painting's, none away from the mesh past its tolerance; its gaps measured
+    /// (gap.rs) add and take next to nothing. The sample with a facet left out, which the mesh build refuses, built all
+    /// the same, with no volume of the mesh's own; nothing painted, nothing built, and why.
+    #[test]
+    fn builds_the_solid_of_the_painting_kept_from_its_surfaces() {
+        let data = include_bytes!("../../../testdata/SampleBracket.stl");
+        let out = super::run(data, &super::asked(None, None, 1), None, &|_: &str| {}).expect("painted");
+        let (text, solid) = super::surfaces_solid_of(Some(&out.kept), b"SampleBracket", None).expect("a solid");
+        assert!(text.starts_with("ISO-10303-21;") && text.contains("FILE_NAME('SampleBracket.step'"));
+        let info = &solid.info;
+        assert!(info.contains("\"bodies\":1,") && info.contains("\"closed\":true") && info.contains("\"blockers\":[],"), "{info}");
+        assert!(info.contains("\"pastEdges\":0,\"pastVertices\":0,\"worst\":null"), "{info}");
+        let count = |key: &str| -> usize {
+            let at = info.find(&format!("\"{key}\":")).unwrap_or_else(|| panic!("{key} in {info}")) + key.len() + 3;
+            info[at..].split([',', '}']).next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{key} in {info}"))
+        };
+        assert_eq!(solid.edge_info.len(), 40 * count("edges"));
+        assert_eq!(solid.vertices.len(), 28 * count("vertices"));
+        assert_eq!(count("closedForm") + count("contacts") + count("bridged"), count("edges"));
+        let ids: Vec<u32> = out.kept.painted.groups.iter().map(|g| g.id as u32).collect();
+        for r in solid.edge_info.chunks(40) {
+            let u = |i: usize| u32::from_le_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]]);
+            assert!(u(0) <= 2 && ids.contains(&u(4)) && ids.contains(&u(8)) && u(36) <= 2, "{r:?}");
+        }
+        let edge = |r: &[u8]| u32::from_le_bytes([r[28], r[29], r[30], r[31]]) as usize;
+        let mut seen: Vec<usize> = solid.edges.chunks(32).map(edge).collect();
+        seen.dedup();
+        assert_eq!(seen, (0..count("edges")).collect::<Vec<_>>());
+        // the gaps: what the faces add and take, next to nothing against the part's volume
+        let (facets, _, gaps) = super::gap::gaps_of(&out.kept.mesh, &solid.gaps).expect("measured");
+        assert_eq!(facets.len(), 4 * out.kept.mesh.count);
+        let volume = |json: &str, key: &str| -> f64 {
+            let at = json.find(&format!("\"{key}\":")).unwrap_or_else(|| panic!("{key} in {json}")) + key.len() + 3;
+            json[at..].split([',', '}']).next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{key} in {json}"))
+        };
+        let whole = volume(info, "meshVolume");
+        // the totals: the info's last fields, after its faces'
+        let total = |key: &str| -> f64 {
+            let at = gaps.rfind(&format!("\"{key}\":")).unwrap_or_else(|| panic!("{key} in {gaps}")) + key.len() + 3;
+            gaps[at..].split([',', '}']).next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{key} in {gaps}"))
+        };
+        assert!(total("added").abs() < 1e-3 * whole && total("removed").abs() < 1e-3 * whole, "{gaps}");
+
+        // the sample with its first facet left out: no solid for the mesh build, one from the surfaces
+        let positions = super::stl::parse(data).expect("read");
+        let kept = &positions[9..];
+        let mut open = vec![0u8; 80];
+        open.extend(u32::try_from(kept.len() / 9).expect("count").to_le_bytes());
+        for facet in kept.chunks(9) {
+            open.extend([0u8; 12]);
+            open.extend(facet.iter().flat_map(|&x| (x as f32).to_le_bytes()));
+            open.extend([0u8; 2]);
+        }
+        let out = super::run(&open, &super::asked(None, None, 1), None, &|_: &str| {}).expect("painted all the same");
+        assert!(super::solid_of(Some(&out.kept), b"open", None).is_err(), "the mesh build refuses it");
+        let (_, solid) = super::surfaces_solid_of(Some(&out.kept), b"open", None).unwrap_or_else(|e| panic!("refused: {e}"));
+        assert!(
+            solid.info.contains("\"bodies\":1,") && solid.info.contains("\"closed\":true") && solid.info.contains("\"meshVolume\":null,"),
+            "{}",
+            solid.info
+        );
+
+        let e = super::surfaces_solid_of(None, b"part", None).expect_err("nothing painted");
+        assert!(e.contains("no painting") && e.contains("\"at\":null"), "{e}");
     }
 
     #[test]

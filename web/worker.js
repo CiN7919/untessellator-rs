@@ -4,7 +4,8 @@
 // of the last one is let go; the page stops a painting by ending this worker. The instance that painted is kept, the
 // worker idle, while its painting is shown: asked (`kind: 'solid'`), it builds the painting's solid as STEP; asked
 // (`kind: 'faults'`), it says where the painting's borders lie off its surfaces; asked (`kind: 'gaps'`), where the
-// solid built differs from the mesh; asked (`kind: 'body'`), it paints one body of the painting anew, the others kept
+// solid built differs from the mesh; asked (`kind: 'surfacesSolid'`, `'surfacesGaps'`), the same of the solid built
+// from the surfaces alone (experimental); asked (`kind: 'body'`), it paints one body of the painting anew, the others kept
 // (a solid of several bodies is painted body by body); asked (`kind: 'patch'`), it gives a patch of the painting to
 // draw (the Surfaces state); asked (`kind: 'edit…'`), it edits the painting by hand (the Edit state), or opens the
 // file to be painted by hand and keeps the painting made.
@@ -161,8 +162,53 @@ function patchWith(group) {
 }
 const patchMoved = (out) => [out.control, out.grid, out.lines].filter(Boolean);
 
-// the buffers of an answer of solidWith, faultsWith or gapsWith, to hand over
-const solidMoved = (out) => [out.step, out.edges, out.vertices, out.facets, out.demotions, out.defects, out.corners, out.pairs, out.points, out.vectors].filter(Boolean);
+// the buffers of an answer of solidWith, faultsWith, gapsWith or their surfaces' kin, to hand over
+const solidMoved = (out) => [out.step, out.edges, out.edgeInfo, out.vertices, out.facets, out.demotions, out.defects, out.corners, out.pairs, out.points, out.vectors].filter(Boolean);
+
+// the solid of the painting kept (`painted`) built from its surfaces alone (experimental), its STEP product named
+// `name`: { step, edges (as solidWith's), edgeInfo (each edge's making and away), vertices (each with its away,
+// conditioning and faces' count: web/wasm/src/lib.rs, SurfSolid), info, secs } or { error, at (where; null), more,
+// secs }; built once a painting, nothing painted again
+function surfacesSolidWith(name) {
+  const w = painted;
+  if (!w) return { error: 'no painting kept for its solid: paint again', at: null };
+  const bytes = new TextEncoder().encode(name ?? '');
+  const t0 = performance.now();
+  let failed;
+  try {
+    const at = w.input(bytes.length);
+    new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
+    failed = w.surfaces_solid();
+  } catch (err) {
+    painted = null;
+    return { error: String(err?.message ?? err), broken: true };
+  }
+  const secs = (performance.now() - t0) / 1000;
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  if (failed) return { error: info.error ?? 'the solid could not be built from the surfaces', at: info.at ?? null, more: info.more ?? 0, secs };
+  return {
+    step: take(w.surf_step_ptr(), w.surf_step_len()).buffer,
+    edges: take(w.surf_edges_ptr(), w.surf_edges_len()).buffer,
+    edgeInfo: take(w.surf_edge_info_ptr(), w.surf_edge_info_len()).buffer,
+    vertices: take(w.surf_vertices_ptr(), w.surf_vertices_len()).buffer,
+    info,
+    secs,
+  };
+}
+// where the solid built from the surfaces differs from the mesh, as gapsWith says it of the other
+function surfacesGapsWith() {
+  const w = painted;
+  if (!w) return { error: 'no painting kept: paint again' };
+  const t0 = performance.now();
+  let failed;
+  try { failed = w.surfaces_gaps(); } catch (err) { painted = null; return { error: String(err?.message ?? err), broken: true }; }
+  const secs = (performance.now() - t0) / 1000;
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  if (failed) return { error: info.error ?? 'the gaps could not be measured' };
+  return { facets: take(w.surf_gap_facets_ptr(), w.surf_gap_facets_len()).buffer, vectors: take(w.surf_gap_vectors_ptr(), w.surf_gap_vectors_len()).buffer, info, secs };
+}
 
 // where the solid built last of the painting kept (`painted`) differs from its mesh (web/wasm/src/gap.rs): { facets
 // (each facet's face of the solid on a surface), vectors (from points of each such facet to its surface), info (each
@@ -563,8 +609,8 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
         return;
       }
       if (kind === 'meetKept') { self.postMessage(meetKeptWith(e.data)); return; }
-      if (kind === 'solid' || kind === 'faults' || kind === 'gaps') {
-        const out = kind === 'solid' ? solidWith(e.data.name, e.data.budget) : kind === 'gaps' ? gapsWith() : faultsWith();
+      if (kind === 'solid' || kind === 'faults' || kind === 'gaps' || kind === 'surfacesSolid' || kind === 'surfacesGaps') {
+        const out = kind === 'solid' ? solidWith(e.data.name, e.data.budget) : kind === 'gaps' ? gapsWith() : kind === 'surfacesSolid' ? surfacesSolidWith(e.data.name) : kind === 'surfacesGaps' ? surfacesGapsWith() : faultsWith();
         self.postMessage(out, solidMoved(out));
         return;
       }
@@ -598,6 +644,8 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   self.untessellatorSolid = solidWith;
   self.untessellatorFaults = faultsWith;
   self.untessellatorGaps = gapsWith;
+  self.untessellatorSurfacesSolid = surfacesSolidWith;
+  self.untessellatorSurfacesGaps = surfacesGapsWith;
   self.untessellatorBody = bodyWith;
   self.untessellatorPatch = patchWith;
   self.untessellatorMeetKept = meetKeptWith;
