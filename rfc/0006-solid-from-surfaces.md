@@ -306,7 +306,9 @@ facet's plane runs on past its border, so an edge between two planes was near th
 met, and a hole in the mesh along an edge read as no fault):
 
 - The mesh's border between two faces is its vertices along the sides the two faces' facets share. Each such vertex
-  is given to the nearest edge of its face within two reaches; an edge's away is the farthest of its vertices from
+  is given to the nearest edge between the same two faces within two reaches (none there: it says nothing; given to
+  the nearest edge of either face, a vertex by a corner was measured against an edge it does not lie on, and an
+  exact solid read edges far from the mesh); an edge's away is the farthest of its vertices from
   its curve (a circle's from the circle itself, so no drawn chord's sag counts; past the edge's ends, across the
   curve only: how far along is its corner's away). Where an edge's drawn points run farther than two reaches from
   every border point of one of its faces (its border sides sampled every half reach), no mesh is there: that

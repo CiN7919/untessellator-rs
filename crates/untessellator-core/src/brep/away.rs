@@ -9,7 +9,8 @@
 //! The mesh's border between two faces is its vertices along the sides the two faces' facets share: they lie on the
 //! curve the faces meet in, within the tolerance, and the sides between them are chords of it (inside it by their
 //! sag, which is no fault). So an edge's away is the farthest of those vertices from it, each vertex given to the
-//! nearest edge of its face within two reaches; and, where the edge runs farther than two reaches from every border
+//! nearest edge between the same two faces within two reaches (none there: the vertex says nothing, a corner's away
+//! says where the edges end); and, where the edge runs farther than two reaches from every border
 //! point of one of its faces (no mesh there at all), that distance. A corner's away is its distance from the nearest
 //! border point of each of its faces, the farthest (a closed edge's vertex, of two faces, has none of its own). The vertices are looked up in cells a reach wide, so a broken
 //! mesh is measured as a sound one is; any solid with its `facet_face` is measured, the mesh build's too.
@@ -20,7 +21,7 @@ use super::super::painting::Painted;
 use super::super::watch::{Error, Watch, vec_bytes};
 use super::contacts::Cloud;
 use super::surfaces::border_sides;
-use super::{Brep, EdgeCurve};
+use super::{Brep, EdgeCurve, NONE};
 
 /// How far an edge or corner runs from the mesh (infinite: no border vertex of one of its faces within nine
 /// reaches), where, and its tolerance.
@@ -110,10 +111,10 @@ pub fn away(mesh: &Mesh, painted: &Painted, brep: &Brep, watch: &Watch) -> Resul
         }
     }
     watch.check()?;
-    // the faces' border vertices (point bits, face, shared with another face, point), and their sides sampled at
-    // most half a reach apart (a long side's middle is border too)
+    // the faces' border vertices (point bits, face, the other face sharing the side, point), and their sides sampled
+    // at most half a reach apart (a long side's middle is border too)
     let bits = |p: V3| p.map(f64::to_bits);
-    let mut ends: Vec<([u64; 3], u32, bool, V3)> = Vec::new();
+    let mut ends: Vec<([u64; 3], u32, usize, V3)> = Vec::new();
     let (mut samples, mut sample_face): (Vec<V3>, Vec<u32>) = (Vec::new(), Vec::new());
     let (mut over, mut sides) = (false, 0usize);
     border_sides(mesh, &brep.facet_face, watch, |f, p, q, _, across| {
@@ -137,11 +138,11 @@ pub fn away(mesh: &Mesh, painted: &Painted, brep: &Brep, watch: &Watch) -> Resul
     if over || held.set(vec_bytes(&ends) + vec_bytes(&samples) + vec_bytes(&sample_face)) || watch.stopped() {
         return Err(halted(watch));
     }
-    // each vertex once a face, shared where any side of it is (the shared first)
-    ends.sort_unstable_by_key(|e| (e.1, e.0, !e.2));
-    ends.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
-    ends.retain(|e| e.2);
-    let shared: Vec<(V3, u32)> = watch.watched(&ends).map(|e| (e.3, e.1)).collect();
+    // each vertex once a face and another face it is shared with
+    ends.retain(|e| e.2 != NONE);
+    ends.sort_unstable_by_key(|e| (e.1, e.2, e.0));
+    ends.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1 && a.2 == b.2);
+    let shared: Vec<(V3, u32, usize)> = watch.watched(&ends).map(|e| (e.3, e.1, e.2)).collect();
     drop(ends);
     watch.check()?;
     let base = vec_bytes(&shared);
@@ -237,14 +238,14 @@ pub fn away(mesh: &Mesh, painted: &Painted, brep: &Brep, watch: &Watch) -> Resul
     if held.set(base + cells.bytes() + vec_bytes(&pieces) + lists(&edge_faces) + lists(&vertex_faces)) {
         watch.check()?;
     }
-    // each border vertex two faces share given to the nearest edge of its face within two reaches: its distance
-    for &(x, f) in watch.watched(&shared) {
+    // each border vertex two faces share given to the nearest edge between them within two reaches: its distance
+    for &(x, f, g) in watch.watched(&shared) {
         let f = f as usize;
         let mut best: Option<(f64, usize)> = None;
         cells.around(x, 3, watch, |k| {
             let k = k as usize;
             let e = cells.face[k] as usize;
-            if !edge_faces.get(e).is_some_and(|l| l.contains(&f)) {
+            if !edge_faces.get(e).is_some_and(|l| l.contains(&f) && l.contains(&g)) {
                 return;
             }
             let d = to_segment(x, pieces[k].0, pieces[k].1);

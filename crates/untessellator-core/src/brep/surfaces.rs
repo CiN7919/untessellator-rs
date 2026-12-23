@@ -445,9 +445,9 @@ fn crossing(a: &On, b: &On, x: V3) -> f64 {
 
 /// Each side of each face's facets that no other facet of the face shares (`face_of`: each facet's face, NONE for
 /// none), by the mesh's own neighbours: where the mesh is broken inside a face the break is border too. `each` is
-/// told the face, the side's two ends, the facet's third corner, and whether a facet of another face shares the side
-/// (a border between two faces as the mesh joins them). Stopped by `watch`: some.
-pub(super) fn border_sides(mesh: &Mesh, face_of: &[usize], watch: &Watch, mut each: impl FnMut(usize, V3, V3, V3, bool)) {
+/// told the face, the side's two ends, the facet's third corner, and the face of a facet of another face that shares
+/// the side (a border between two faces as the mesh joins them; NONE for none). Stopped by `watch`: some.
+pub(super) fn border_sides(mesh: &Mesh, face_of: &[usize], watch: &Watch, mut each: impl FnMut(usize, V3, V3, V3, usize)) {
     for t in watch.indices(mesh.count) {
         let f = face_of.get(t).copied().unwrap_or(NONE);
         if f == NONE {
@@ -456,7 +456,7 @@ pub(super) fn border_sides(mesh: &Mesh, face_of: &[usize], watch: &Watch, mut ea
         let c = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
         for k in 0..3 {
             let (p, q) = (c[k], c[(k + 1) % 3]);
-            let (mut inner, mut across) = (false, false);
+            let (mut inner, mut across) = (false, NONE);
             for e in mesh.adjacency.get(t).into_iter().flatten() {
                 let o = [mesh.corner(e.neighbor, 0), mesh.corner(e.neighbor, 1), mesh.corner(e.neighbor, 2)];
                 if !(o.contains(&p) && o.contains(&q)) {
@@ -464,7 +464,7 @@ pub(super) fn border_sides(mesh: &Mesh, face_of: &[usize], watch: &Watch, mut ea
                 }
                 match face_of.get(e.neighbor) {
                     Some(&g) if g == f => inner = true,
-                    Some(&g) if g != NONE => across = true,
+                    Some(&g) if g != NONE => across = g,
                     _ => {}
                 }
             }
