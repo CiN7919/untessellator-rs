@@ -16,6 +16,7 @@ use super::painting::Painted;
 use super::surface::{Kind, Surface};
 use super::watch::{ASK_EVERY, Charge, Error, Stage, Watch, map_bytes, vec_bytes};
 
+mod away;
 mod contacts;
 mod faults;
 mod inside;
@@ -24,6 +25,7 @@ mod off_mesh;
 pub mod seams;
 mod split;
 mod surfaces;
+pub use away::{Away, Far, away};
 pub use faults::Fault;
 pub use off_mesh::{OffMesh, Stray};
 pub use surfaces::{CornerMade, EdgeMade, How, Made, PLACED_BY_POINTS, Refusal, build_from_surfaces};

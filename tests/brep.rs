@@ -253,6 +253,66 @@ fn a_damaged_mesh_is_built_from_its_surfaces() {
     }
 }
 
+/// How far a solid runs from the mesh (brep::away): on the exact parts, every edge and corner of the mesh build near
+/// its faces' borders, and of the build from the surfaces within the tolerance, but where two surfaces are tangent
+/// (an edge's place across its tangency, a corner's along it, are unsure by more); with one plane's surface moved off its facets by a fraction of a facet,
+/// the solid built from the surfaces has that face's edges away by about as much, and every edge of other faces only
+/// (not ending on it) within the rounding still.
+#[test]
+fn edges_away_from_the_mesh_are_found() {
+    let mut moved_built = Vec::new();
+    for name in EXACT {
+        let (mesh, mut painted) = painted(name);
+        let w = Watch::none();
+        let mesh_build = brep::build(&mesh, &painted).unwrap();
+        let (b, made) = brep::build_from_surfaces(&mesh, &painted, &w).unwrap().unwrap();
+        // the mesh build's: near the mesh everywhere (a tangent edge's place across its tangency is unsure by more
+        // than the tolerance)
+        let a = brep::away(&mesh, &painted, &mesh_build, &w).unwrap();
+        assert_eq!((a.edges.len(), a.vertices.len()), (mesh_build.edges.len(), mesh_build.vertices.len()), "{name}");
+        for (i, f) in a.edges.iter().chain(&a.vertices).enumerate() {
+            assert!(f.away <= 1e-2 * mesh.median_size, "{name}, the mesh build: {i} away {} (tolerance {})", f.away, f.tol);
+        }
+        // from the surfaces: every edge not tangent, and every corner its surfaces fix, within the tolerance
+        let a = brep::away(&mesh, &painted, &b, &w).unwrap();
+        for (i, f) in a.edges.iter().enumerate() {
+            let slack = if made.edges[i].angle < 1.0 { 1e-2 * mesh.median_size } else { f.tol };
+            assert!(f.away <= slack, "{name}: edge {i} away {} (tolerance {}, angle {})", f.away, f.tol, made.edges[i].angle);
+        }
+        for (i, f) in a.vertices.iter().enumerate() {
+            let slack = if made.vertices[i].conditioning > brep::PLACED_BY_POINTS { 1e-2 * mesh.median_size } else { f.tol };
+            assert!(f.away <= slack, "{name}: vertex {i} away {} (tolerance {})", f.away, f.tol);
+        }
+        // a plane moved along its normal by a fifth of a facet
+        let Some(g) = painted.groups.iter().position(|g| matches!(g.surface, Some(Surface::Plane { .. })) && g.tris.len() >= 4) else { continue };
+        let by = 0.2 * mesh.median_size;
+        if let Some(Surface::Plane { origin, normal }) = painted.groups[g].surface {
+            painted.groups[g].surface = Some(Surface::Plane { origin: add(origin, scale(normal, by)), normal });
+            painted.groups[g].tol = Some(by * 2.0);
+        }
+        let Ok(Ok((moved, made_moved))) = brep::build_from_surfaces(&mesh, &painted, &w) else { continue };
+        let a = brep::away(&mesh, &painted, &moved, &w).unwrap();
+        moved_built.push(name);
+        let face = made_moved.groups.iter().position(|gs| gs.contains(&g)).unwrap();
+        // the corners the moved plane holds: the edges ending there move too, near them
+        let at: Vec<usize> =
+            moved.edges.iter().zip(&made_moved.edges).filter(|(_, m)| m.faces.contains(&face)).flat_map(|(e, _)| [e.start, e.end]).collect();
+        for (e, f) in a.edges.iter().enumerate() {
+            let on = made_moved.edges[e].faces.contains(&face);
+            if !on && (at.contains(&moved.edges[e].start) || at.contains(&moved.edges[e].end)) {
+                continue;
+            }
+            if on {
+                assert!(f.away >= 0.5 * by && f.away <= 3.0 * by, "{name}: an edge of the plane moved {by}: away {}", f.away);
+            } else if made_moved.edges[e].angle >= 1.0 {
+                assert!(f.away <= f.tol, "{name}: an edge of other faces away {}", f.away);
+            }
+        }
+    }
+    println!("built with a plane moved: {moved_built:?}");
+    assert!(moved_built.len() >= 3, "{moved_built:?}");
+}
+
 #[test]
 fn an_open_mesh_is_refused() {
     let (mesh, painted) = painted("strip-fillet-A");

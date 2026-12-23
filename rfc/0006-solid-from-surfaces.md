@@ -287,22 +287,41 @@ for the watch: cancelled, over the quota.)
   `step::judge`) take as they take any, and `Made`, how it was made, for the dashboard: each edge's way its curve
   was found (closed form, `meeting` through its contacts, or across a gap bridged) and each corner's conditioning
   (5.4). Its stages under `Stage::Building`: contacts, corners, edges, loops, shells.
-- `pipeline::Options` gets the builder (`Solid::Mesh`, the default, or `Solid::Surfaces`), and `pipeline::solid`
-  builds with it, body by body as today where the painting was. With `Surfaces`, step 3 (the mesh checked as a
-  solid) does not refuse: the painting runs on the mesh as it is, and the solid is refused later, with its place, if
-  it is refused at all.
+- `pipeline::Options` gets the builder (`Solid::Mesh`, the default, or `Solid::Surfaces`). With `Surfaces`, step 3
+  (the mesh checked as a solid) does not refuse: the painting runs on the mesh as it is, and the solid is refused
+  later, with its place, if it is refused at all. *Changed in the build:* `pipeline::solid` stays the mesh build's
+  (body by body); the callers (the CLI, the gallery test, the module) call `build_from_surfaces` on the whole
+  painting where the builder says so. The body-by-body split reads the mesh's connectivity (`brep::bodies`), which a
+  broken mesh does not give; from the surfaces, bodies come out of the shells (5.6) instead.
 - **The invariant**: with `Solid::Mesh` the output is byte for byte what it was (`ci/equivalence.sh`, and `--solid`).
 
 ### 6.2 How far the solid runs from the mesh (`brep/away.rs`)
 
-`brep::away(mesh, brep, watch) -> Away`: for every edge and corner of a solid, its **away**, the largest distance of
-its points from the nearest facet of its faces, and where; and its **tolerance**, the wider of its faces' (each
-group's own, never below the mesh's). An edge's points are its curve drawn (`EdgeCurve::drawn`: a chord every 3
-degrees), made at most a facet's size apart. The facets are looked up in 5.2's grid, so a broken mesh is measured as
-a sound one is. It reads any `Brep` with its `facet_face`: the mesh build's too, for comparison.
+`brep::away(mesh, painted, brep, watch) -> Result<Away, Error>`: for every edge and corner of a solid, its **away**
+and where, and its **tolerance**. It reads any `Brep` with its `facet_face`: the mesh build's too, for comparison;
+`painted` gives each face's tolerance (each group's own over the face's facets, never below the mesh's).
+
+*Changed in the build* (the first design measured an edge's drawn points against the nearest facet of its faces: a
+facet's plane runs on past its border, so an edge between two planes was near their facets wherever the planes
+met, and a hole in the mesh along an edge read as no fault):
+
+- The mesh's border between two faces is its vertices along the sides the two faces' facets share. Each such vertex
+  is given to the nearest edge of its face within two reaches; an edge's away is the farthest of its vertices from
+  its curve (a circle's from the circle itself, so no drawn chord's sag counts; past the edge's ends, across the
+  curve only: how far along is its corner's away). Where an edge's drawn points run farther than two reaches from
+  every border point of one of its faces (its border sides sampled every half reach), no mesh is there: that
+  distance counts too (a gap bridged, two faces that are no neighbours).
+- A corner's away is its distance from the nearest border point of each of its faces, the farthest; a vertex of two
+  faces (a closed edge's) has none of its own.
+- An edge's tolerance is its faces' widest `t` opened by the angle `a` their surfaces cross at its middle:
+  `t / min(sin a/2, cos a/2)`, the farthest a point within `t` of both surfaces lies from their meeting (`t` times
+  the square root of two where square); as much as a reach where they are near tangent (no facet places their
+  meeting better across it). A corner's is its edges' widest.
+- The border points are looked up in cells a reach wide (5.2's), so a broken mesh is measured as a sound one is.
 
 An edge past its tolerance is one the surfaces put where the mesh is not: the wrong branch, a corner slid along a
-tangency, a pair of faces that are no neighbours. The faces' own gaps (`gap.rs`) say the same of the faces.
+tangency, a pair of faces that are no neighbours, a hole in the mesh along it. The faces' own gaps (`gap.rs`) say
+the same of the faces.
 
 ### 6.3 The module (`web/wasm`)
 
@@ -415,8 +434,12 @@ into the one-file page beside it (`bundle.py`).
 4. **Section 4's measures** as a test outside the gate (`tests/gallery/`): neighbours found and missed, corners by
    conditioning, against the mesh build's solid.
 5. `tests/watch.rs` (stopped at every stage, the result discarded) and `tests/memory.rs` (the new arrays charged).
-6. **Away** (`brep/away.rs`): on an exact part every edge and corner is away by no more than the mesh's rounding;
-   with one face's surface moved by a distance, its edges are away by that distance, and the others are not.
+6. **Away** (`brep/away.rs`): on an exact part every edge and corner of the mesh build is away by less than a
+   hundredth of a facet, and of the build from the surfaces by no more than its tolerance (6.2) but where its
+   surfaces are tangent; with one plane's surface moved by a fifth of a facet, its edges are away by about that
+   distance, and the edges of other faces only (not ending on it) are not. *Changed in the build:* "the mesh's
+   rounding" was too tight a bound: an edge between two surfaces lies from the mesh's border vertices by up to the
+   surfaces' own tolerance (6.2), and a corner at a tangency slides along it by more.
 7. **The module** (`web/wasm`, the gate's tests with `steps`): a test part's `surfaces_solid()` records and info
    (counts, sizes, a damaged mesh built where `solid()` refuses, the refusal's place where it refuses);
    `surfaces_gaps()` on an exact part adds and removes nothing past the rounding.

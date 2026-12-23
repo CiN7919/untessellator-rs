@@ -111,7 +111,7 @@ fn status_of(dir: &Path, tol: Option<f64>) -> Result<Status, String> {
     let positions = stl::load(&step::mesh_path(dir).ok_or("no input.stl or input.ctm")?)?;
     let original = step::parse(&step::read_original(dir)?)?;
     let watch = Watch::none().with_quota(default_quota(positions.len() / 9));
-    let options = pipeline::Options { tol, settings: Default::default(), solid: true, flow: pipeline::Flow::Ng, barriers: None, bodies: false };
+    let options = pipeline::Options { tol, settings: Default::default(), solid: true, flow: pipeline::Flow::Ng, ..pipeline::Options::default() };
     let done = match Mesh::new_watched(positions, &watch).and_then(|m| pipeline::untessellate(m, &options, &watch)) {
         Ok(done) => done,
         Err(e) => return Ok(Status::failed("error", kind_of(&e))),

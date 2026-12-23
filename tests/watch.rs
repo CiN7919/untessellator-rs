@@ -330,8 +330,8 @@ fn a_meeting_stops_when_told() {
 
 /// The borders located against the surfaces (brep::conflicts_located), the defects of a mesh that is no solid
 /// located (brep::defects_located), the faults of a solid (Brep::faults) and the mesh's bodies told
-/// (brep::bodies_watched, of the solid and of the open mesh) and the solid built from the surfaces
-/// (brep::build_from_surfaces): stopped at any ask they are cancelled, soon; unstopped, the counts are conflicts'.
+/// (brep::bodies_watched, of the solid and of the open mesh), the solid built from the surfaces
+/// (brep::build_from_surfaces) and how far a solid runs from the mesh (brep::away): stopped at any ask they are cancelled, soon; unstopped, the counts are conflicts'.
 #[test]
 fn the_located_faults_stop_when_told() {
     for name in PARTS {
@@ -362,6 +362,8 @@ fn the_located_faults_stop_when_told() {
         // the solid from the surfaces: built, and stopped when told
         assert!(brep::build_from_surfaces(&m, &painted, &Watch::none()).unwrap().is_ok(), "{name}");
         stops_at_any_ask(name, 5, &|w| brep::build_from_surfaces(&m, &painted, w).map(|b| b.map(|b| b.0.faces.len())));
+        // how far the solid runs from the mesh
+        stops_at_any_ask(name, 3, &|w| brep::away(&m, &painted, &b, w).map(|a| a.edges.len()));
     }
     // many shells within one, told inside it over a tree of its facets
     let m = common::gridded::boxes_in_a_box(40);

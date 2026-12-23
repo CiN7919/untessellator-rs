@@ -22,7 +22,7 @@
 //! the tolerance times the original body's area.
 //!
 //! Run by ci/compare-solids.sh, its arguments passed as SOLID_COMPARE_{PARTS,TOL,TSV,J,KEEP} (and OURS: see
-//! read_ours). Writes
+//! read_ours; BUILDER: see builder). Writes
 //! out/solid-compare-local.tsv (SOLID_COMPARE_TSV) and fails when any part fails.
 
 use super::*;
@@ -96,10 +96,26 @@ fn ours(dir: &Path, tol: Option<f64>) -> Result<(Mesh, Vec<Surface>, String), St
     Ok((mesh, on, text))
 }
 
-/// The mesh painted as the CLI paints it, and its solid.
+/// The builder the comparison runs: the mesh build, or with SOLID_COMPARE_BUILDER=surfaces the build from the surfaces
+/// (`--from-surfaces`, RFC 0006).
+fn builder() -> pipeline::Solid {
+    match std::env::var("SOLID_COMPARE_BUILDER").as_deref().map(str::trim) {
+        Ok("surfaces") => pipeline::Solid::Surfaces,
+        _ => pipeline::Solid::Mesh,
+    }
+}
+
+/// The mesh painted as the CLI paints it, and its solid (by [`builder`]).
 fn solid_of(dir: &Path, tol: Option<f64>) -> Result<(Mesh, painting::Painted, brep::Brep), String> {
     let (mesh, painted, watch) = painted_of(dir, tol)?;
-    let b = brep::build_watched(&mesh, &painted, &watch).map_err(|e| format!("no solid: {e}"))?;
+    let b = match builder() {
+        pipeline::Solid::Mesh => brep::build_watched(&mesh, &painted, &watch).map_err(|e| format!("no solid: {e}"))?,
+        pipeline::Solid::Surfaces => match brep::build_from_surfaces(&mesh, &painted, &watch) {
+            Ok(Ok((b, _))) => b,
+            Ok(Err(r)) => return Err(format!("no solid from the surfaces: {r}")),
+            Err(e) => return Err(format!("no solid: {e}")),
+        },
+    };
     Ok((mesh, painted, b))
 }
 
@@ -108,7 +124,15 @@ fn painted_of(dir: &Path, tol: Option<f64>) -> Result<(Mesh, painting::Painted, 
     let positions = stl::load(&step::mesh_path(dir).ok_or("no input.stl")?)?;
     let watch = untessellator::watch::Watch::none().with_quota(untessellator::watch::default_quota(positions.len() / 9));
     let mesh = Mesh::new_watched(positions, &watch).map_err(|e| e.to_string())?;
-    let options = pipeline::Options { tol, settings: Default::default(), solid: true, flow: pipeline::Flow::Classic, barriers: None, bodies: false };
+    let options = pipeline::Options {
+        tol,
+        settings: Default::default(),
+        solid: true,
+        flow: pipeline::Flow::Classic,
+        barriers: None,
+        bodies: false,
+        builder: builder(),
+    };
     let done = pipeline::untessellate(mesh, &options, &watch).map_err(|e| e.to_string())?;
     Ok((done.mesh, done.painted, watch))
 }

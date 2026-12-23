@@ -443,16 +443,11 @@ fn crossing(a: &On, b: &On, x: V3) -> f64 {
     norm(cross(na, nb)).atan2(dot(na, nb).abs()).to_degrees()
 }
 
-/// Each face's border points (`face_of`: each facet's face, NONE for none): the sides of its facets that no other
-/// facet of the face shares (by the mesh's own neighbours: where the mesh is broken inside a face the break is border
-/// too, which adds points inside the face), their ends and points between at most `step` apart, each side's points
-/// from its lower end so a side two facets share gives the same points; each point once a face. With each point the
-/// way into its facet from its side (in the facet's plane, square to the side): which side of an edge the face lies.
-#[allow(clippy::type_complexity)] // the points, their faces, the ways in
-fn border_points(mesh: &Mesh, face_of: &[usize], step: f64, watch: &Watch) -> (Vec<V3>, Vec<u32>, Vec<V3>) {
-    let mut out: Vec<(u32, [u64; 3], V3, V3)> = Vec::new();
-    let mut held = watch.charge("the faces' border points");
-    let bits = |p: V3| p.map(f64::to_bits);
+/// Each side of each face's facets that no other facet of the face shares (`face_of`: each facet's face, NONE for
+/// none), by the mesh's own neighbours: where the mesh is broken inside a face the break is border too. `each` is
+/// told the face, the side's two ends, the facet's third corner, and whether a facet of another face shares the side
+/// (a border between two faces as the mesh joins them). Stopped by `watch`: some.
+pub(super) fn border_sides(mesh: &Mesh, face_of: &[usize], watch: &Watch, mut each: impl FnMut(usize, V3, V3, V3, bool)) {
     for t in watch.indices(mesh.count) {
         let f = face_of.get(t).copied().unwrap_or(NONE);
         if f == NONE {
@@ -461,34 +456,56 @@ fn border_points(mesh: &Mesh, face_of: &[usize], step: f64, watch: &Watch) -> (V
         let c = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
         for k in 0..3 {
             let (p, q) = (c[k], c[(k + 1) % 3]);
-            let inner = mesh.adjacency.get(t).into_iter().flatten().any(|e| {
-                face_of.get(e.neighbor) == Some(&f) && {
-                    let o = [mesh.corner(e.neighbor, 0), mesh.corner(e.neighbor, 1), mesh.corner(e.neighbor, 2)];
-                    o.contains(&p) && o.contains(&q)
+            let (mut inner, mut across) = (false, false);
+            for e in mesh.adjacency.get(t).into_iter().flatten() {
+                let o = [mesh.corner(e.neighbor, 0), mesh.corner(e.neighbor, 1), mesh.corner(e.neighbor, 2)];
+                if !(o.contains(&p) && o.contains(&q)) {
+                    continue;
                 }
-            });
-            if inner {
-                continue;
+                match face_of.get(e.neighbor) {
+                    Some(&g) if g == f => inner = true,
+                    Some(&g) if g != NONE => across = true,
+                    _ => {}
+                }
             }
-            let (d, w) = (sub(q, p), sub(c[(k + 2) % 3], p));
-            let dd = dot(d, d);
-            let inward = if dd > 0.0 { normalize(sub(w, scale(d, dot(w, d) / dd))) } else { [0.0; 3] };
-            let (p, q) = if bits(p) <= bits(q) { (p, q) } else { (q, p) };
-            let len = norm(sub(q, p));
-            let n = if len > step && len.is_finite() { (len / step).ceil().min(1e7) as usize } else { 1 };
-            if watch.ticks(n) {
-                return (Vec::new(), Vec::new(), Vec::new());
+            if !inner {
+                each(f, p, q, c[(k + 2) % 3], across);
             }
-            for i in 0..=n {
-                let x = if i == n { q } else { add(p, scale(sub(q, p), i as f64 / n as f64)) };
-                out.push((f as u32, bits(x), x, inward));
-            }
-        }
-        if held.at(t, || vec_bytes(&out)) {
-            return (Vec::new(), Vec::new(), Vec::new());
         }
     }
-    if held.set(vec_bytes(&out)) || watch.stopped() {
+}
+
+/// Each face's border points ([`border_sides`]): each side's ends and points between at most `step` apart, each
+/// side's points from its lower end so a side two facets share gives the same points; each point once a face. With
+/// each point the way into its facet from its side (in the facet's plane, square to the side): which side of an edge
+/// the face lies.
+#[allow(clippy::type_complexity)] // the points, their faces, the ways in
+fn border_points(mesh: &Mesh, face_of: &[usize], step: f64, watch: &Watch) -> (Vec<V3>, Vec<u32>, Vec<V3>) {
+    let mut out: Vec<(u32, [u64; 3], V3, V3)> = Vec::new();
+    let mut held = watch.charge("the faces' border points");
+    let bits = |p: V3| p.map(f64::to_bits);
+    let (mut over, mut sides) = (false, 0usize);
+    border_sides(mesh, face_of, watch, |f, p, q, r, _| {
+        if over {
+            return;
+        }
+        let (d, w) = (sub(q, p), sub(r, p));
+        let dd = dot(d, d);
+        let inward = if dd > 0.0 { normalize(sub(w, scale(d, dot(w, d) / dd))) } else { [0.0; 3] };
+        let (p, q) = if bits(p) <= bits(q) { (p, q) } else { (q, p) };
+        let len = norm(sub(q, p));
+        let n = if len > step && len.is_finite() { (len / step).ceil().min(1e7) as usize } else { 1 };
+        if watch.ticks(n) {
+            return;
+        }
+        for i in 0..=n {
+            let x = if i == n { q } else { add(p, scale(sub(q, p), i as f64 / n as f64)) };
+            out.push((f as u32, bits(x), x, inward));
+        }
+        sides += 1;
+        over = held.at(sides, || vec_bytes(&out));
+    });
+    if over || held.set(vec_bytes(&out)) || watch.stopped() {
         return (Vec::new(), Vec::new(), Vec::new());
     }
     out.sort_unstable_by_key(|a| (a.0, a.1));

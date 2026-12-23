@@ -19,7 +19,7 @@ const OVER_QUOTA: u8 = 3;
 const INVALID_SOLID: u8 = 4;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid [--allow-invalid] [--no-brep-check | --brep-check-budget <percent>]] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--classic | --ng [--overlap]] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid [--allow-invalid] [--no-brep-check | --brep-check-budget <percent>] [--from-surfaces]] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--classic | --ng [--overlap]] [-q]
 
 Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
 the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol, by the NG
@@ -61,6 +61,13 @@ Options:
   --brep-check-budget <percent>
                     with --solid: the share of the mesh's area the B-rep check may give up, 0 to 100
                     (default 15; 0: it judges the solid but gives nothing up)
+  --from-surfaces   with --solid (experimental): build the solid from the groups' surfaces alone, the mesh read
+                    only as each face's points, so a mesh that is no solid (holes, facets given twice or turned
+                    over, T-junctions) is painted and built all the same; refused, with the place, where the
+                    surfaces do not close. Also said: how its edges and corners were found, the volumes (the
+                    solid's, the mesh's where it is a solid, the facets' as given), and its edges and corners away
+                    from the mesh past their tolerance; the B-rep check is not run (it gives faces up to facets,
+                    which this build has none of)
   --bodies          a solid of several bodies is painted body by body: each body's facets with tolerances of its
                     own, read from its own size and bends (by default the mesh is painted whole, at one
                     tolerance); the paintings are joined into one, and a line a body says what it was painted at.
@@ -102,6 +109,7 @@ fn main() -> ExitCode {
     let mut allow_invalid = false;
     let mut brep_check = true;
     let mut budget: Option<f64> = None;
+    let mut builder = pipeline::Solid::Mesh;
     let mut bodies = false;
     let mut tol: Option<f64> = None;
     let mut memory: Option<usize> = None;
@@ -162,6 +170,7 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            "--from-surfaces" => builder = pipeline::Solid::Surfaces,
             "--bodies" => bodies = true,
             "--no-planes" => settings.planes = false,
             "--ng" => flow = pipeline::Flow::Ng,
@@ -239,6 +248,14 @@ fn main() -> ExitCode {
         eprint!("--brep-check-budget does nothing with --no-brep-check: the solid is not checked\n\n{USAGE}");
         return ExitCode::from(2);
     }
+    if builder == pipeline::Solid::Surfaces && !solid {
+        eprint!("--from-surfaces needs --solid: it says how the solid is built\n\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    if budget.is_some() && builder == pipeline::Solid::Surfaces {
+        eprint!("--brep-check-budget does nothing with --from-surfaces: that solid is not checked\n\n{USAGE}");
+        return ExitCode::from(2);
+    }
     let Some(input) = input else {
         eprint!("{USAGE}");
         return ExitCode::from(2);
@@ -253,14 +270,14 @@ fn main() -> ExitCode {
             std::process::exit(i32::from(CANCELLED));
         }
     });
-    let options = pipeline::Options { tol, settings, solid, flow, barriers: None, bodies };
+    let options = pipeline::Options { tol, settings, solid, flow, barriers: None, bodies, builder };
     let result = run(
         &input,
         out_dir.as_deref(),
         memory,
         &options,
         quiet,
-        (allow_invalid, brep_check.then(|| budget.unwrap_or(untessellator::brep::CHECK_BUDGET))),
+        (allow_invalid, (brep_check && builder == pipeline::Solid::Mesh).then(|| budget.unwrap_or(untessellator::brep::CHECK_BUDGET))),
     );
     match result {
         Ok(Outcome::Done) => ExitCode::SUCCESS,
@@ -429,10 +446,21 @@ fn run(
     let mut failed = None;
     // the STEP file's reasons to be no valid solid, where it has any: not written (unless allowed)
     let mut blockers: Vec<String> = Vec::new();
+    // built from the surfaces: how its edges and corners were made, and how far they run from the mesh
+    let mut from_surfaces = None;
     if solid {
         // bodies painted apart are built apart, each at its own tolerance, unless one alone is refused; checked
-        // (step 8) in memory, round by round
-        let solid_built = if let Some(budget) = brep_check {
+        // (step 8) in memory, round by round; from the surfaces, of the whole painting, and not checked
+        let solid_built = if options.builder == pipeline::Solid::Surfaces {
+            match untessellator::brep::build_from_surfaces(&mesh, &painted, &watch) {
+                Ok(Ok((b, made))) => untessellator::brep::away(&mesh, &painted, &b, &watch).map(|away| {
+                    from_surfaces = Some((made, away));
+                    (b, None, None)
+                }),
+                Ok(Err(refusal)) => Err(Error::Refused(format!("from the surfaces: {refusal}"))),
+                Err(e) => Err(e),
+            }
+        } else if let Some(budget) = brep_check {
             pipeline::solid_checked(&mesh, &painted, &bodies, budget, &watch).map(|(b, whole, done)| (b, whole, Some(done)))
         } else {
             pipeline::solid(&mesh, &painted, &bodies, &watch).map(|(b, whole)| (b, whole, None))
@@ -461,13 +489,19 @@ fn run(
                 if blockers.is_empty() || allow_invalid {
                     written.push(write("step", text.as_bytes())?);
                 }
+                // the solid's volume read back: its bodies' (none where one could not be measured)
+                let volume = measured
+                    .as_ref()
+                    .ok()
+                    .filter(|m| !m.bodies.is_empty())
+                    .and_then(|m| m.bodies.iter().map(|b| b.volume.as_ref().ok().copied()).sum::<Option<f64>>());
                 let measured = measured.map(|m| m.summary());
                 // what would stop a modeller taking it as a solid, with the bodies and voids it reads as
                 let checked = model.as_ref().ok().zip(checks).map(|(m, c)| {
                     let voids: usize = m.bodies.iter().map(|b| b.shells.iter().filter(|s| s.void).count()).sum();
                     (c, m.bodies.len(), voids)
                 });
-                built = Some((b, seams, omitted, measured, checked, whole, done));
+                built = Some((b, seams, omitted, measured, checked, whole, done, volume));
             }
             Err(e) => failed = Some(format!("no solid: {e}")),
         }
@@ -541,7 +575,7 @@ fn run(
         for i in untessellator::validate::validate(&mesh, &painted, &dev, &watch).iter().filter(|i| i.check == "single-facet") {
             eprintln!("warning: {}", i.message);
         }
-        if let Some((b, seams, omitted, measured, checked, whole, check)) = built {
+        if let Some((b, seams, omitted, measured, checked, whole, check, volume)) = built {
             if let Some(why) = &whole {
                 eprintln!("solid: built of the whole mesh, not body by body ({why})");
             }
@@ -580,6 +614,9 @@ fn run(
                     if given_up > 0 { format!(" ({given_up} faces as facets)") } else { String::new() },
                     body.tol.max(1e-9 * body.diagonal)
                 );
+            }
+            if let Some((made, away)) = &from_surfaces {
+                say_from_surfaces(&mesh, &b, made, away, volume);
             }
             // what the file had to leave out of the solid to be valid STEP (nothing, for a solid the builder made)
             if !omitted.is_empty() {
@@ -634,4 +671,50 @@ fn run(
         return Ok(Outcome::Invalid(format!("{} not written: {}", dir.join(format!("{stem}.step")).display(), blockers.join("; "))));
     }
     Ok(Outcome::Done)
+}
+
+/// The solid built from the surfaces (--from-surfaces), said: how its edges and corners were found, the volumes to
+/// compare, and its edges and corners away from the mesh past their tolerance.
+fn say_from_surfaces(
+    mesh: &Mesh,
+    b: &untessellator::brep::Brep,
+    made: &untessellator::brep::Made,
+    away: &untessellator::brep::Away,
+    volume: Option<f64>,
+) {
+    use untessellator::brep::{How, PLACED_BY_POINTS};
+    use untessellator::geom::{cross, dot};
+    let how = |h: How| made.edges.iter().filter(|e| e.how == h).count();
+    let corners = made.vertices.iter().filter(|v| v.faces.len() >= 3).count();
+    let placed = made.vertices.iter().filter(|v| v.faces.len() >= 3 && v.conditioning > PLACED_BY_POINTS).count();
+    eprintln!(
+        "from the surfaces: {} edges in closed form, {} through their contacts, {} bridged across gaps in the mesh; {corners} corners, {placed} of them placed by the points (their surfaces near tangent)",
+        how(How::Closed),
+        how(How::Contacts),
+        how(How::Bridged)
+    );
+    // the facets' own signed volume, as given: whatever their holes
+    let facets: f64 = (0..mesh.count).map(|t| dot(mesh.corner(t, 0), cross(mesh.corner(t, 1), mesh.corner(t, 2))) / 6.0).sum();
+    let mm3 = |v: f64| format!("{v:.3} mm3");
+    eprintln!(
+        "volume: the solid's {}, the mesh's {}, the facets' as given {}",
+        volume.map_or("not measured".to_string(), mm3),
+        if b.mesh_volume.is_finite() { mm3(b.mesh_volume) } else { "none (the mesh is no solid)".to_string() },
+        mm3(facets)
+    );
+    let (edges, vertices) = away.past(1.0);
+    let worst = away.worst().map_or(String::new(), |(edge, i, f)| {
+        format!(
+            "; the farthest {} {}, {:.2e} mm from the mesh ({:.3}x its tolerance {:.1e} mm) at ({:.4}, {:.4}, {:.4})",
+            if edge { "edge" } else { "vertex" },
+            i + 1,
+            f.away,
+            if f.tol > 0.0 { f.away / f.tol } else { f64::INFINITY },
+            f.tol,
+            f.at[0],
+            f.at[1],
+            f.at[2]
+        )
+    });
+    eprintln!("away from the mesh past their tolerance: {edges} of {} edges, {vertices} of {} vertices{worst}", b.edges.len(), b.vertices.len());
 }

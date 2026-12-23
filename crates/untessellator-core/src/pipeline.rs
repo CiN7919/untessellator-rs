@@ -41,6 +41,17 @@ pub enum Flow {
     Ng,
 }
 
+/// Which builder makes the solid asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Solid {
+    /// The mesh build (brep::build_watched, [`solid`]): the mesh must be a solid (step 3), its connectivity read.
+    #[default]
+    Mesh,
+    /// The build from the surfaces alone (brep::build_from_surfaces, experimental, RFC 0006): the mesh need be no
+    /// solid, so step 3 does not check it; the solid is refused later, with its place, if at all.
+    Surfaces,
+}
+
 /// What the caller asks of the flow.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options<'a> {
@@ -57,6 +68,8 @@ pub struct Options<'a> {
     pub barriers: Option<&'a painting::Barriers>,
     /// Each body of a solid of several painted on its own ([`untessellate`]): by default the mesh is painted whole.
     pub bodies: bool,
+    /// The builder of the solid asked for (`solid`).
+    pub builder: Solid,
 }
 
 /// What the flow made.
@@ -801,7 +814,7 @@ fn whole(mut mesh: Mesh, options: &Options, solid: bool, watch: &Watch) -> Resul
 
     // 3. A solid asked for: the mesh checked as one before it is painted (an open or non-manifold mesh refused)
     let step = watch.begin("3", "solid check");
-    if options.solid && !solid {
+    if options.solid && !solid && options.builder == Solid::Mesh {
         match super::brep::check_watched(&mesh, watch) {
             Err(Error::Refused(why)) => return Err(Error::Refused(format!("no solid: {why}"))),
             r => {
@@ -810,6 +823,7 @@ fn whole(mut mesh: Mesh, options: &Options, solid: bool, watch: &Watch) -> Resul
         }
     }
     step.done(|| match (options.solid, solid) {
+        (true, false) if options.builder == Solid::Surfaces => "not checked: the solid is built from the surfaces".to_string(),
         (true, true) => "the mesh is a solid (told with its bodies)".to_string(),
         (true, false) => "the mesh is a solid".to_string(),
         (false, _) => "no solid asked for".to_string(),

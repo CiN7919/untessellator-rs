@@ -393,7 +393,15 @@ fn barriers_of(mesh: &Mesh, pairs: &[(usize, usize)], watch: &Watch) -> Result<O
 /// by body (pipeline::Options::bodies).
 fn asked(tol: Option<f64>, face: Option<f64>, flow: u32) -> Options<'static> {
     let settings = painting::Settings { face_tol: face, overlap: flow == 2, ..painting::Settings::default() };
-    Options { tol, settings, solid: false, flow: if matches!(flow, 1 | 2) { Flow::Ng } else { Flow::Classic }, barriers: None, bodies: true }
+    Options {
+        tol,
+        settings,
+        solid: false,
+        flow: if matches!(flow, 1 | 2) { Flow::Ng } else { Flow::Classic },
+        barriers: None,
+        bodies: true,
+        builder: pipeline::Solid::Mesh,
+    }
 }
 
 /// Paints the input: `tol` the point tolerance (mm; 0 or less: read from the mesh's bends, then the tolerance game),
