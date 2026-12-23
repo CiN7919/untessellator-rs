@@ -106,8 +106,46 @@ What it says:
 - **A part off its surfaces has no fallback.** A quarter of the parts keep some facets; this build has nothing to
   put there.
 
-Not measured yet: the same on the meshes the mesh build refuses, which is the point of it (no reference solid
-there; the original STEP's faces are, on the gallery parts). That is stage 0 (section 10).
+### 4.1 Stage 0: the meshes the mesh build refuses (2026-12-23)
+
+The same question on the meshes the mesh build refuses (the private set's refusals, two testdata parts, one
+mesh of the main clone's own): 58 meshes, 57 measured (one ran past 15 minutes in the scratch program and was
+stopped), 2.2 million facets, 52087 faces. Most are refused as crowded or stacked (bodies given twice, or lying in
+each other), a few as open (holes) or with facets joined three to a side. Every one paints whole: no facet is
+left on no surface. There is no solid to compare with, so two references stand in for it:
+
+- **A**: the pairs of faces the mesh itself joins (a facet of one beside a facet of the other) along more than three
+  reaches; it misses pairs across a hole, and counts nothing across a stack.
+- **B**: on the 54 meshes with their original STEP, the pairs of the original's faces that share an edge, each face
+  of the painting given the original face its facets lie on (most of them); a corner of the original is one
+  reached by the painting when its faces are each some face's, and found when a corner of the build lies within
+  twice the tolerance of it.
+
+Two readings of the contacts were measured. The first, as 5.2 stood (the faces' facet corners as their points, a
+pair's contacts spread over three reaches, then the meeting test), missed 11155 of A's 40788 pairs (27%) and 6682 of
+B's 20089 (33%): a face meshed in long facets has its corners far apart along its border, so its contacts with a
+neighbour are few and do not spread, and the rim of a small hole spreads over less than three reaches whatever its
+facets. The second, which 5.2 now describes, is what the build uses:
+
+| Question (the second reading) | Result |
+|---|---|
+| A's pairs found | 37845 of 38137 (99.2%); the 292 missed all touch, but their surfaces miss each other at the contacts by more than a reach (`snap` fails); 34 of them are joined in the original, 239 have a face the original cannot name (no STEP, or a face across several original faces) |
+| B's pairs found | 19444 of 19533 (99.5%) |
+| Pairs found that A does not hold | 639427: 406751 of faces on one original surface (a body given twice, or a face painted in several groups: one face, 5.1), 215888 joined in the original (across stacked copies), 11612 joined nowhere (8 meshes hold 78% of them) |
+| Original corners reached by the painting, found | 17078 of 17754 within twice the tolerance (96%), 17694 within a reach (99.7%) |
+| Clusters of triple contacts whose three surfaces `snap` reaches | 546835 of 653284 (84%); plain Newton on the three, refusing near-singular steps: 302555 (46%) |
+
+What it says:
+
+- **Neighbours hold on broken meshes.** Read from each face's own border, the pairs are found across holes, stacks
+  and folds as on sound meshes; the build can go on (section 10 says to stop otherwise).
+- **The spread rule goes.** It lost a quarter of the pairs; the nearest-face rule of 5.2 removes what it was for (a
+  touch across a corner gives a pair with no curve between its corners: no edge, 5.3).
+- **`snap` in place of Newton.** At tangencies Newton stops; `snap`'s least-norm steps keep the point the cloud
+  gives along the direction the surfaces leave open.
+- **Stacked bodies are most of the refused set.** Their duplicated faces touch everywhere; 5.8 leaves them refused,
+  and this build will refuse them too (an edge of more than two faces). What it can take are the holes, folds,
+  turned facets and T-junctions inside and along sound bodies.
 
 ## 5. Design
 
@@ -124,16 +162,23 @@ and with no mesh there is no polyline to put between them (today's edge for them
 
 ### 5.2 Neighbours and contacts (`brep/contacts.rs`)
 
-Every face's points into one grid of cells a reach wide. For each pair of faces with points within reach of each
-other: their contacts, each face's points near the other's.
+Each face's points are its border as its own facets give it: the sides of its facets that no other facet of the
+face shares, sampled at most half a reach apart (changed in stage 0: a face's facet corners alone lie too far apart
+along a border of long facets). Where the mesh is broken inside a face (a hole, a stacked facet), the break is
+border too, and its points touch nothing. They go into one grid of cells a reach wide.
 
-A pair is neighbours when:
+A point **touches** the other faces nearest it: those with points within a reach, and within half a reach of the
+nearest of them. Where three faces meet a point touches the other two; along a face narrower than a reach the points
+of each side touch the narrow face, not the face beyond it (open question 2). A pair's **contacts** are the points of
+either that touch the other.
 
-1. its contacts spread over more than three reaches (a touch at a point is a corner's business, not an edge's), and
-2. its two surfaces meet within the pair's tolerance near its contacts: `snap` from a contact onto both surfaces
-   moves it less than a reach (the test that removes the 2637 of section 4).
+A pair is neighbours when its two surfaces meet near its contacts: `snap` from a contact onto both surfaces, within
+the wider of the two faces' tolerances, moves it less than a reach. The contacts so moved are the pair's points on
+both surfaces. (Changed in stage 0: the rule that the contacts spread over three reaches is gone. It lost a quarter
+of the pairs on the refused meshes, the rims of small holes among them; a touch across a corner now gives a pair
+whose curve has no two corners round any of its contacts, and so no edge, 5.3.)
 
-A triple contact is a point within reach of three faces. The grid, the contacts and the pairs are input-sized:
+A triple contact is a point touching two other faces or more. The grid, the contacts and the pairs are input-sized:
 charged in the ledger, and every loop over them asks the watch.
 
 ### 5.3 Edges
@@ -382,7 +427,8 @@ into the one-file page beside it (`bundle.py`).
 | Constant | Value | Why |
 |---|---|---|
 | reach | the mesh's median facet size | the facets' own scale; it found every neighbour in section 4 |
-| spread of a pair's contacts to be an edge | 3 reaches | a touch at a corner spreads over about one |
+| the points of a face's border | its border sides sampled every half reach | no gap along a border of long facets (stage 0) |
+| a point touches a face | its points within a reach, and within half a reach of the nearest face's | a narrow face hides the face beyond it (stage 0) |
 | a pair's surfaces meet near a contact | `snap` moves it less than a reach | the same scale as the contacts |
 | a triple contacts' cluster | contacts within 3 reaches | as the spread |
 | an edge or corner away from the mesh | away past its tolerance (the page's slider x1) | the tolerance its faces were painted to |
