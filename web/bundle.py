@@ -32,6 +32,7 @@ for name, path in modules.items():
 # the page's own modules beside app.js, mapped by the relative name app.js imports them by (resolved against the page,
 # as an inline module's import is)
 sources['./brep.js'] = (web / 'brep.js').read_text(encoding='utf-8')
+sources['./surfsolid.js'] = (web / 'surfsolid.js').read_text(encoding='utf-8')
 # a module the page's own modules import (not app.js): a relative import cannot resolve from a Blob URL, so by a bare
 # name the map gives, in each module that imports it
 shared = {'./brepdraw.js': 'untessellator/brepdraw.js'}

@@ -42,6 +42,7 @@ export const HINTS = [
   ['#labWaves', { what: 'Finds where one face meets another, smooth joins too, by following how the surface bends from every triangle. The painting is not changed.', when: 'To see where a face ends when the join is too smooth to show as an edge.', off: 'Open a file first, or wait until it is read.' }],
   ['#labRegions', { what: 'Splits the mesh into regions by merging groups of facets, without fitting surfaces. The painting is not changed.', when: 'To see how the mesh divides into faces before any painting.', off: 'Open a file first, or wait until it is read.' }],
   ['#labManual', { what: 'Lets you paint one walk at a time: click a facet, and the region is explored from it.', when: 'To study how a single region grows. To correct a painting by hand, use Edit instead.', off: 'Open a file first, or wait until it is read.' }],
+  ['#labSurfSolid', { what: 'Builds the solid from the surfaces of the painting alone, also where the mesh itself is no solid.', when: 'Check finds that the mesh is no solid, or to compare the two ways to build it.', off: true }],
 
   // ── the start card ──
   ['#sample', { name: 'Sample bracket', what: 'Opens a small bracket of planes, cylinders, cones and tori.', when: 'To try the page without a file of your own.' }],
@@ -78,6 +79,8 @@ export const HINTS = [
   ['[data-prev]', { name: 'Previous', what: 'Goes to the one before in this row and brings it into view.', when: 'To look through them one by one.' }],
   ['[data-go]', { name: 'Show', what: 'Brings this one into view.', when: 'You turned the part away and want to see it again.' }],
   ['[data-next]', { name: 'Next', what: 'Goes to the next one in this row and brings it into view.', when: 'To look through them one by one.' }],
+  ['[data-face]', { name: 'Show', what: 'Brings this face into view.', when: 'To see where the solid runs farthest from the mesh.' }],
+  ['[data-download]', { what: 'Downloads the solid built from the surfaces as a STEP file.', when: 'It looks right and you want it in a CAD program.' }],
   ['#brepPanel [data-fix]', { what: 'Opens Edit with the regions of this defect selected and in view.', when: 'To mend the painting there: merge the regions, change their type or paint them again. Then check again.' }],
   ['#brepPanel [data-surfaces]', { what: 'Opens Surfaces with these groups chosen.', when: 'To see why the surfaces do not meet where the solid needs them to.' }],
 

@@ -358,15 +358,19 @@ A button on the experimental bar, **Solid from surfaces**, enabled once a painti
 button's painting), whether or not the mesh is a solid, which is what it is for. Like the bar's other experiments it
 shows its result in a view of its own, named on the bar over the preview, ← Back or its button again returning to
 the painting. Entering asks the worker that painted for `surfaces_solid()`; while shown, a new painting kept fills
-it again. It is hidden in the debugger, and leaves Surfaces, B-rep and Edit.
+it again. It is hidden in the debugger, and leaves Surfaces, B-rep and Edit. *Changed in the build:* it leaves
+Surfaces, B-rep and Barriers; Edit is a view of the painting of its own, which the experiment's view replaces as any
+other experiment's does. Its dashboard is on the right, B-rep's panel (`surfPanel`, B-rep's look); the side panel
+says what the view is (a narrow side panel cut the dashboard's rows short).
 
 ### 7.2 What is drawn
 
 - The part's facets in the painting's colours, faded, so the edges read over them.
 - The solid's edges by kind, in B-rep's colours (lines white, circles orange, B-splines green), bright in front of
   the part, faint behind; its corners.
-- **Away from the mesh**: each edge past its tolerance thick, in the highlight colour, with a short line from its
-  worst point to the mesh; each corner past it a ring. A slider sets the limit as a multiple of the tolerance
+- **Away from the mesh**: each edge past its tolerance thick, in the highlight colour, its farthest point dotted;
+  each corner past it a ring. *Changed in the build:* no line from the edge to the mesh: the farthest point is the
+  mesh's border vertex the edge runs farthest from (6.2), so the dot on the mesh and the thick edge say it. A slider sets the limit as a multiple of the tolerance
   (x1 at first; down to x0.1 to see what is near the limit, up to x10 to see only the worst).
 - **Placed by the points**: the corners whose surfaces do not fix them (conditioning past 1000, 5.4), small and grey:
   observed, not faults.
@@ -391,7 +395,8 @@ From the top:
    `surfaces_gaps()`, asked on entering (a solid's faces are few; the facets' gaps are measured once).
 4. **Intersections**: a row a class, each with a checkbox, its colour, its count and ‹ k of n › (the worst first
    where measured): lines, circles, B-splines; **edges away from the mesh**; **corners away from the mesh**; tangent
-   edges; corners placed by the points. Under them the largest away of all, against the tolerance.
+   edges; corners placed by the points; and the vertices, off at first. Under them the largest away of all, against
+   the tolerance.
 5. **Where the volume differs**: B-rep's checkbox and view (the part drawn by its facets, each moved toward its
    face by its gap times a factor and coloured orange where the solid adds, blue where it takes), on this solid.
 

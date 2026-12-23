@@ -69,6 +69,7 @@
   <button id="labWaves" title="Waves: borders read by short fronts spreading over the mesh from every facet, each stopped where the surface no longer bends as it did (waves.rs)" aria-pressed="false" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20L12 4l9 16z" opacity=".35"/><path d="M12 4v16M7 12.5l5 1.5 5-1.5"/></svg><span>Waves</span></button>
   <button id="labRegions" title="Regions, the mesh read before any painting by merging groups of facets (merged.rs): from facets joined where they bend no more than the rounding, groups merge, the surest first, where the junction between them reads inside a face (by the turning each side shows, the pattern of the facets along it, or their likeness where nothing reads). Each region its own colour, its borders over it. Painting is not touched" aria-pressed="false" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8v8H3z" opacity=".5"/><path d="M13 3h8v12h-8zM3 13h8v8H3zM13 17h8v4h-8z" opacity=".25"/><path d="M12 2v20M2 12h10"/></svg><span>Regions</span></button>
   <button id="labManual" disabled aria-pressed="false" title="Manual painting: click a facet to explore from it (one walk, Classic or NG as chosen in the Paint panel), its facets a region of their own; the facets painted are left to the next. With Debug, each walk is recorded and listed in the side panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l12 9-5 1 3 6-2 1-3-6-4 4z"/></svg><span>Manual</span></button>
+  <button id="labSurfSolid" disabled aria-pressed="false" title="Solid from surfaces (experimental): once painted"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5" stroke-dasharray="2 2"/></svg><span>Solid from surfaces</span></button>
   <span class="lab-sep"></span>
   <label class="lab-opt" title="Debug mode: Paint records the painting decision by decision (the debug module, pkg/untessellator_web_debug.wasm: served pages only) and plays it back on the mesh with a timeline, at its end"><input type="checkbox" id="labDebug" disabled> debug mode</label>
   <label class="lab-opt" title="With NG, painting or manual: a walk takes the facets other regions hold too, as its surface holds them, so regions may overlap; a walk still begins only at a facet not painted, and a facet of several regions is painted as the largest one's. Off (the default): a walk stops at the facets painted already"><input type="checkbox" id="labOverlap"> regions overlap</label>
@@ -150,6 +151,8 @@
   </div>
   <!-- the B-rep state's dashboard: the verdict, then each class of what is drawn, its count and a way through them -->
   <div id="brepPanel" class="dash brep small" hidden></div>
+  <!-- the solid from the surfaces' dashboard (experimental; surfsolid.js), as B-rep's -->
+  <div id="surfPanel" class="dash brep small" hidden></div>
   <!-- the Edit state's dashboard: the tools, the brush's size, a new region's kind, undo and redo, what was done -->
   <div id="editPanel" class="dash editp small" hidden></div>
   <!-- the Barriers state's dashboard: the creases, the tools, the seam lines, undo and redo, what was done -->

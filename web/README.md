@@ -456,7 +456,10 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     the status says how many;
     `window.untessellatorBarriers.edges()` gives the creases and the seams as mesh edges, each its facets and their
     sides.
-- `brep.js`: the B-rep state (above), a module app.js imports (in the one-file page, through its import map).
+- `brep.js`: the B-rep state (above), a module app.js imports (in the one-file page, through its import map);
+  `brepdraw.js`, the drawing it shares with the solid from the surfaces (below): the module's records read, the
+  markers, the camera framed on an item, the volume view.
+- `surfsolid.js`: the solid from the surfaces (below), imported alike.
 - `edit.js`: the Edit state (above), imported alike; it also holds the per-facet colouring Manual uses.
 - `navcube.js`: the navigation cube (above), imported alike.
 - `barriers.js`: the Barriers state (above), imported alike; `seam.js`, the mesh read into vertices, edges and folds
@@ -555,6 +558,24 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     (`painting::claims`; the info's `claimed`), those beside it not painted yet among them where a walk from them gives
     too few facets to tell a surface; but not once a walk that may overlap was made.
     `manual_reset()` starts again. With debug mode each walk is recorded, listed, and can be played back in the debugger.
+  - **Solid from surfaces** (experimental, RFC 0006; `surfsolid.js`): the painting kept built into a solid from its
+    groups' surfaces alone (`brep::build_from_surfaces`), the mesh read only as each face's points, so a mesh that is
+    no solid (holes, facets given twice or turned over, T-junctions) is built all the same. Enabled once a painting is
+    kept, as B-rep is; entering leaves Surfaces, B-rep and Barriers. Its view: the part's facets in the painting's
+    colours, faded; the solid's edges by kind in B-rep's colours; those away from the mesh past their tolerance
+    (times the slider's factor, x0.1 to x10) thick, their farthest point dotted; the corners away ringed; tangent
+    edges and the corners placed by the points (their surfaces near tangent) grey; refused, where. The dashboard, on
+    the right as B-rep's (`surfPanel`): the solid (read back, faces, edges by kind and by how their curve was found,
+    corners, the checks, **Download STEP** as `<name>-surfaces.step`, asking first when it is no valid solid), the
+    volumes (the mesh's, or the facets' as given when the mesh is no solid; the solid's; the delta; the mesh build's
+    where the STEP button built it), the tolerance against the gaps between the facets and the faces (max added, max
+    removed, the faces past it each way), the intersections by class with ‹ k of n ›, and B-rep's volume view on this
+    solid. A click on a marker says what it is, with a button choosing its groups in Surfaces. The module's
+    `surfaces_solid()` (the STEP text in `surf_step_*`; `surf_edges_*`, 32 bytes a segment as `solid_edges_*`;
+    `surf_edge_info_*`, 40 bytes an edge: its kind, its two faces' groups, its away and where, its tolerance, the
+    angle of its surfaces, how its curve was found; `surf_vertices_*`, 28 bytes a vertex: where, its away, its
+    tolerance, its conditioning, its faces' count) and `surfaces_gaps()`
+    (`surf_gap_*`, as `gaps()`), built once a painting kept; the worker's `surfacesSolid` and `surfacesGaps`.
   - **Debug mode** (a switch, served pages only): Paint (reading Paint + debug; opening a file then paints nothing)
     records the painting decision by decision and plays it back
     in `debugger.js`, on the mesh with a timeline. It runs the debug module, `pkg/untessellator_web_debug.wasm` (the

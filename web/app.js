@@ -9,6 +9,7 @@ import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { brepState, checkSaid, foundSaid } from './brep.js';
+import { surfSolidState } from './surfsolid.js';
 import { editState, colourFacet, surfOf, splitGeometry } from './edit.js';
 import { navCube } from './navcube.js';
 import { panShift, pixelAt } from './pan.js';
@@ -350,6 +351,8 @@ const PREVIEW = new THREE.Color(0xc9c3d1);
 const S = { file: null, bytes: null, report: null, info: null, secs: 0, mode: 'group', meshes: [], preview: null, worker: null, picked: null, running: false, shown: null, framed: null, pickRay: null, solid: null, body: null, hideOthers: false };
 // the B-rep state (brep.js), made once the page's script has run through (at its end)
 let brep = null;
+// the solid from the surfaces (surfsolid.js, an experiment), made alike
+let surf = null;
 // the Edit state (edit.js), made alike
 let edit = null;
 // the Barriers state (barriers.js), made alike
@@ -823,7 +826,7 @@ async function finish(out, asked, again = false) {
   S.sharing = sharingOf(out);
   await showPainting(glb);
   // the painting kept is the one shown (the B-rep state draws over it from now on)
-  if (S.solid) { S.solid.shown = true; brep?.sync(); }
+  if (S.solid) { S.solid.shown = true; brep?.sync(); surf?.sync(); }
   // each tolerance field left empty shows what was found for it
   const short = (x) => String(+Number(x).toPrecision(3));
   // (of bodies painted apart there is one for each body: the side panel says them)
@@ -943,6 +946,7 @@ function stepButton() {
     : `STEP: ${why}`;
   // the B-rep state: for the same painting, built or not, refused or not; in the painting's view only
   brep?.button(S.running || !k || lab.view === 'debug' ? why : lab.view ? 'in the painting only (← Back to it)' : null);
+  surf?.button(S.running || !k || lab.view === 'debug' ? why ?? 'not while painting' : null);
   bodyButton();
   edit?.button();
   barriers?.button();
@@ -1152,6 +1156,8 @@ function keptRun(k, msg, told = () => {}) {
         : msg.kind === 'body' ? self.untessellatorBody && (() => self.untessellatorBody(msg))
         : msg.kind.startsWith('edit') ? self.untessellatorEditing && (() => self.untessellatorEditing(msg))
         : msg.kind === 'gaps' ? self.untessellatorGaps
+        : msg.kind === 'surfacesSolid' ? self.untessellatorSurfacesSolid && (() => self.untessellatorSurfacesSolid(msg.name))
+        : msg.kind === 'surfacesGaps' ? self.untessellatorSurfacesGaps
         : msg.kind === 'patch' ? self.untessellatorPatch && (() => self.untessellatorPatch(msg.group))
         : msg.kind === 'meetKept' ? self.untessellatorMeetKept && (() => self.untessellatorMeetKept(msg))
         : self.untessellatorFaults;
@@ -2036,6 +2042,8 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (lab.view === 'borders') { bordersClick(e); return; }
   if (lab.view === 'waves') { wavesClick(e); return; }
   if (lab.view === 'regions') { regionsClick(e); return; }
+  // the solid from the surfaces: a marker clicked is said in its dashboard
+  if (lab.view === 'surfaces') { surf?.click(e); return; }
   // any other experiment's view (planes, likeness, the debugger): the painting behind it is not picked in
   if (lab.view || manual.on) return;
   if (!S.report) return;
@@ -2172,7 +2180,7 @@ try { labShown(!!localStorage.getItem('untessellator-lab')); } catch { labShown(
 $('labToggle').addEventListener('click', () => { labShown($('lab').hidden); paintButton(); });
 // the experiments report in the status strip too, their messages named by them
 const labStatus = (text, kind = '') => status(text, kind);
-const LAB_BUTTONS = ['labPlanes', 'labLikeness', 'labLikeBorders', 'labBorders', 'labWaves', 'labRegions', 'labManual'];
+const LAB_BUTTONS = ['labPlanes', 'labLikeness', 'labLikeBorders', 'labBorders', 'labWaves', 'labRegions', 'labManual', 'labSurfSolid'];
 // the experiment's button pressed (none: null)
 function labPressed(id) {
   lab.button = id;
@@ -3046,6 +3054,10 @@ function showSurfaces(ids) {
   if (meet.on) meetChanged(); else meetEnter();
 }
 brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegments, cloudPoints, DISC, groupOf, borderOf, keptRun, solidBuild, status, escHtml, fmt, showSurfaces, fixInEdit: (groups, text) => edit.fix(groups, text), lab, partSize: () => partSize, wideLines, facetsGeometry, surfacesOn: () => meet.on });
+// ── the solid from the surfaces (surfsolid.js, an experiment): the painting's solid built from its surfaces alone ──
+surf = surfSolidState({ $, S, camera, controls, renderer, wideSegments, cloudPoints, DISC, groupOf, keptRun, status, escHtml, fmt, showSurfaces, lab, labRoot, labPanel, labClear, labPressed, solidOffer, partSize: () => partSize, wideLines, facetsGeometry,
+  hidePainting: () => { root.visible = false; },
+  leaveOthers: () => { meetLeave(); barriers?.leave(); if (brep?.on) brep.leave(); } });
 
 // ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
 edit = editState({ $, S, scene, root, camera, renderer, pixelAt, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
