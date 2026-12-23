@@ -16,14 +16,17 @@ use super::painting::Painted;
 use super::surface::{Kind, Surface};
 use super::watch::{ASK_EVERY, Charge, Error, Stage, Watch, map_bytes, vec_bytes};
 
+mod contacts;
 mod faults;
 mod inside;
 mod merge;
 mod off_mesh;
 pub mod seams;
 mod split;
+mod surfaces;
 pub use faults::Fault;
 pub use off_mesh::{OffMesh, Stray};
+pub use surfaces::{CornerMade, EdgeMade, How, Made, PLACED_BY_POINTS, Refusal, build_from_surfaces};
 
 /// The solid: its bodies' faces, their edges and those edges' end vertices, every curve and surface with its
 /// placement (as STEP gives them: a frame's reference direction square to its axis).

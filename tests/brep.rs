@@ -62,6 +62,197 @@ fn exact_parts_become_exact_solids() {
     }
 }
 
+/// The exact parts built from their surfaces alone (brep::build_from_surfaces): valid, one body, the faces the mesh
+/// build gives, every edge a line or a circle, the text read back closed with the mesh's volume.
+#[test]
+fn exact_parts_from_their_surfaces() {
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = EXACT
+            .map(|name| {
+                scope.spawn(move || {
+                    let (mesh, painted) = painted(name);
+                    let w = Watch::none();
+                    let (b, made) = brep::build_from_surfaces(&mesh, &painted, &w).unwrap().unwrap_or_else(|r| panic!("{name}: refused: {r}"));
+                    valid(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
+                    let mesh_build = brep::build(&mesh, &painted).unwrap();
+                    assert_eq!(b.bodies, 1, "{name}");
+                    assert_eq!(b.surface_faces(), mesh_build.surface_faces(), "{name}: the faces of the mesh build");
+                    assert_eq!(b.facet_faces(), 0, "{name}: no facets");
+                    assert_eq!(b.curve_counts()[2], 0, "{name}: every edge a line or a circle");
+                    assert_eq!(made.edges.len(), b.edges.len(), "{name}");
+                    assert_eq!(made.vertices.len(), b.vertices.len(), "{name}");
+                    // the mesh build's edges and vertices, each within the tolerance of one of the other's
+                    assert_eq!(b.edges.len(), mesh_build.edges.len(), "{name}: edges");
+                    assert_eq!(b.vertices.len(), mesh_build.vertices.len(), "{name}: vertices");
+                    let tol = b.tolerance.max(mesh_build.tolerance);
+                    let near = |p: V3, of: &[V3]| of.iter().map(|&q| norm(sub(p, q))).fold(f64::INFINITY, f64::min);
+                    // the corners (a closed edge's vertex is anywhere on it)
+                    let corners = |of: &brep::Brep| -> Vec<V3> {
+                        (0..of.vertices.len()).filter(|&v| !of.edges.iter().any(|e| e.start == v && e.end == v)).map(|v| of.vertices[v]).collect()
+                    };
+                    let (ours, theirs) = (corners(&b), corners(&mesh_build));
+                    assert_eq!(ours.len(), theirs.len(), "{name}: corners");
+                    for (v, &p) in b.vertices.iter().enumerate().filter(|(v, _)| !b.edges.iter().any(|e| e.start == *v && e.end == *v)) {
+                        let c = made.vertices[v].conditioning;
+                        // where its surfaces do not fix it, its place along them is the points'
+                        let slack = if c > brep::PLACED_BY_POINTS { mesh.median_size } else { tol };
+                        assert!(
+                            near(p, &theirs) <= slack,
+                            "{name}: corner {p:?} {} from the other build's (conditioning {c}, tolerance {tol})",
+                            near(p, &theirs)
+                        );
+                    }
+                    for &p in &theirs {
+                        assert!(near(p, &ours) <= mesh.median_size, "{name}: corner {p:?} {} from this build's", near(p, &ours));
+                    }
+                    // each edge's middle on one of the mesh build's edges (as drawn: chords, their sag the slack)
+                    let w = Watch::none();
+                    let drawn = |e: &brep::Edge, of: &brep::Brep| e.curve.drawn(of.vertices[e.end], &w);
+                    let to_segment = |p: V3, a: V3, c: V3| {
+                        let d = sub(c, a);
+                        let u = if dot(d, d) > 0.0 { (dot(sub(p, a), d) / dot(d, d)).clamp(0.0, 1.0) } else { 0.0 };
+                        norm(sub(p, add(a, scale(d, u))))
+                    };
+                    let theirs: Vec<Vec<V3>> = mesh_build.edges.iter().map(|e| drawn(e, &mesh_build)).collect();
+                    for e in &b.edges {
+                        let d = drawn(e, &b);
+                        let p = d[d.len() / 2];
+                        let off = theirs.iter().flat_map(|t| t.windows(2).map(|s| to_segment(p, s[0], s[1]))).fold(f64::INFINITY, f64::min);
+                        assert!(off <= tol + 1e-3 * mesh.diagonal, "{name}: an edge's middle {p:?} {off} from the other build's edges");
+                    }
+                    let text = step::write(&b, name);
+                    let v = measured(&text, name, b.surface_faces());
+                    let mv = volume(&mesh);
+                    assert!((v - mv).abs() <= 5e-3 * mv, "{name}: volume {v}, the mesh's {mv}");
+                    assert!((b.mesh_volume - mv).abs() <= 1e-9 * mv, "{name}: the mesh's volume kept");
+                    (name, b.surface_faces(), b.edges.len(), v, mv)
+                })
+            })
+            .into_iter()
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for (name, faces, edges, v, mv) in results {
+        println!("{name:<20} {faces:>3} faces {edges:>3} edges, volume {v:.3} (mesh {mv:.3})");
+    }
+}
+
+/// A damage to a mesh: facets taken out, facets turned over, facets added (with the facet whose group they join).
+#[derive(Default)]
+struct Damage {
+    gone: Vec<usize>,
+    turned: Vec<usize>,
+    added: Vec<([V3; 3], usize)>,
+}
+
+/// The mesh damaged, and its painting's groups following it (a facet added joins its facet's group).
+fn damaged(mesh: &Mesh, painted: &mut painting::Painted, d: &Damage) -> Mesh {
+    let mut positions = Vec::new();
+    let mut index = vec![usize::MAX; mesh.count];
+    for (t, at) in index.iter_mut().enumerate() {
+        if d.gone.contains(&t) {
+            continue;
+        }
+        *at = positions.len() / 9;
+        let c = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
+        let order = if d.turned.contains(&t) { [0, 2, 1] } else { [0, 1, 2] };
+        positions.extend(order.iter().flat_map(|&k| c[k]));
+    }
+    let mut extra = Vec::new();
+    for (c, t) in &d.added {
+        extra.push((positions.len() / 9, *t));
+        positions.extend(c.iter().flatten());
+    }
+    for g in &mut painted.groups {
+        let mut tris: Vec<usize> = g.tris.iter().filter(|&&t| index[t] != usize::MAX).map(|&t| index[t]).collect();
+        tris.extend(extra.iter().filter(|(_, t)| g.tris.contains(t)).map(|&(n, _)| n));
+        g.tris = tris;
+    }
+    Mesh::new(positions).unwrap()
+}
+
+/// The exact parts' meshes damaged, painted as before (section 9's test 2 of RFC 0006), each damage alone:
+/// - inside: in each face of many facets one facet far from its border taken out (a hole), one turned over and one
+///   given again the other way round (given again the same way round it is left out of the mesh, `Mesh::repeated`);
+/// - a hole across a border: a facet along a border, its neighbour across it in another face, taken out;
+/// - a T-junction: a facet along a border split at the middle of its side there, the facet across it kept whole;
+/// - a fold: a facet along a border given again the other way round, so the side there is of three facets.
+///
+/// The mesh build refuses every one; built from the surfaces each is the solid of the sound mesh: one body, the faces
+/// of the sound mesh's build, its volume the sound mesh's, and the mesh's own volume none.
+#[test]
+fn a_damaged_mesh_is_built_from_its_surfaces() {
+    for name in ["SampleBracket", "cone-sweep", "countersunk-plate"] {
+        let (mesh, painted0) = painted(name);
+        let whole = volume(&mesh);
+        let sound = brep::build_from_surfaces(&mesh, &painted0, &Watch::none()).unwrap().unwrap().0;
+        let owner = |t: usize| painted0.groups.iter().position(|g| g.tris.contains(&t));
+        // a facet whose neighbours and theirs are all of its group: far from the border
+        let deep = |t: usize| {
+            let g = owner(t);
+            mesh.adjacency[t].iter().all(|e| owner(e.neighbor) == g && mesh.adjacency[e.neighbor].iter().all(|f| owner(f.neighbor) == g))
+        };
+        // a facet along a border, its two other neighbours of its own group, and the facet across of another
+        // group whose two other neighbours are of that one: away from any corner
+        let corners = |t: usize| [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
+        let back = |t: usize| [mesh.corner(t, 0), mesh.corner(t, 2), mesh.corner(t, 1)];
+        let along: Vec<(usize, usize)> = (0..mesh.count)
+            .filter_map(|t| {
+                let g = owner(t);
+                let across: Vec<usize> = mesh.adjacency[t].iter().map(|e| e.neighbor).filter(|&n| owner(n) != g).collect();
+                let [n] = across[..] else { return None };
+                let h = owner(n);
+                let fine = mesh.adjacency[n].iter().filter(|e| e.neighbor != t).all(|e| owner(e.neighbor) == h)
+                    && mesh.adjacency[t].len() == 3
+                    && mesh.adjacency[n].len() == 3;
+                fine.then_some((t, n))
+            })
+            .collect();
+        assert!(along.len() >= 3, "{name}: facets along borders");
+        let picks = [along[0], along[along.len() / 2], along[along.len() - 1]];
+        let mut inside = Damage::default();
+        for g in &painted0.groups {
+            let deep: Vec<usize> = g.tris.iter().copied().filter(|&t| g.tris.len() >= 40 && deep(t)).collect();
+            if deep.len() >= 12 {
+                inside.gone.push(deep[0]);
+                inside.turned.push(deep[deep.len() / 2]);
+                inside.added.push((back(deep[deep.len() - 1]), deep[deep.len() - 1]));
+            }
+        }
+        assert!(!inside.gone.is_empty(), "{name}: faces of many facets");
+        let hole = Damage { gone: picks.iter().map(|p| p.0).collect(), ..Damage::default() };
+        let mut split = Damage::default();
+        for &(t, n) in &picks {
+            let (c, o) = (corners(t), corners(n));
+            // the side t shares with n, and t's third corner
+            let Some(k) = (0..3).find(|&k| o.contains(&c[k]) && o.contains(&c[(k + 1) % 3])) else { continue };
+            let (p, q, r) = (c[k], c[(k + 1) % 3], c[(k + 2) % 3]);
+            let m = scale(add(p, q), 0.5);
+            split.gone.push(t);
+            split.added.push(([p, m, r], t));
+            split.added.push(([m, q, r], t));
+        }
+        let fold = Damage { added: picks.iter().map(|&(t, _)| (back(t), t)).collect(), ..Damage::default() };
+        for (kind, d) in [("inside", &inside), ("a hole across a border", &hole), ("a T-junction", &split), ("a fold", &fold)] {
+            let mut painted = painted(name).1;
+            let broken = damaged(&mesh, &mut painted, d);
+            assert!(brep::build(&broken, &painted).is_err(), "{name}, {kind}: the mesh build refuses it");
+            let w = Watch::none();
+            let (b, _) = brep::build_from_surfaces(&broken, &painted, &w).unwrap().unwrap_or_else(|r| panic!("{name}, {kind}: refused: {r}"));
+            valid(&b).unwrap_or_else(|e| panic!("{name}, {kind}: {e}"));
+            assert_eq!(b.bodies, 1, "{name}, {kind}");
+            assert_eq!(
+                (b.surface_faces(), b.edges.len(), b.vertices.len()),
+                (sound.surface_faces(), sound.edges.len(), sound.vertices.len()),
+                "{name}, {kind}: the sound mesh's faces, edges and vertices"
+            );
+            assert!(b.mesh_volume.is_nan(), "{name}, {kind}: the broken mesh has no volume of its own");
+            let v = measured(&step::write(&b, name), name, b.surface_faces());
+            assert!((v - whole).abs() <= 5e-3 * whole, "{name}, {kind}: volume {v}, the sound mesh's {whole}");
+        }
+    }
+}
+
 #[test]
 fn an_open_mesh_is_refused() {
     let (mesh, painted) = painted("strip-fillet-A");

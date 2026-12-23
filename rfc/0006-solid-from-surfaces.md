@@ -152,13 +152,15 @@ What it says:
 ### 5.1 Faces
 
 One face per group on a fitted surface (`canonical`, turned to its nappe by `facing`) or a patch, as
-`build_stepped` makes its candidates; a group's facets in pieces by proximity (5.2's grid), not by edges. A group
-judged `Verdict::Off` is no face, as today. Each face keeps its group's tolerance (`Group::tol`, never below the
+`build_stepped` makes its candidates. A group judged `Verdict::Off` is no face, as today. (Changed in stage 1: a
+group is not split in pieces by proximity; a group in two pieces gives a face of two loops, or is refused where its
+pieces belong to different shells, which the solid's own checks find.) Each face keeps its group's tolerance (`Group::tol`, never below the
 mesh's): the tolerance of its edges and corners is the wider of its faces' (AGENTS.md: the regions' own
 tolerances).
 
-Two neighbouring faces on one surface (`coincide`, or one patch) are one face: they meet everywhere, in no curve,
-and with no mesh there is no polyline to put between them (today's edge for them).
+Two faces on one surface (`same_on`: `coincide`, or one patch) whose points touch are one face: they meet
+everywhere, in no curve, and with no mesh there is no polyline to put between them (today's edge for them). Its
+tolerance is the widest of theirs.
 
 ### 5.2 Neighbours and contacts (`brep/contacts.rs`)
 
@@ -183,55 +185,68 @@ charged in the ledger, and every loop over them asks the watch.
 
 ### 5.3 Edges
 
-For each pair of neighbours, the curve they meet in along their contacts:
+For each pair of neighbours, its contacts on both surfaces (5.2) in pieces (each within a reach of another of its
+piece), and each piece's curve:
 
-- **Known curves**: `Curve::meeting` gives the line or circle in closed form where the two are one direction's or
+- **Known curves**: `meeting_curve` gives the line or circle in closed form where the two are one direction's or
   one axis's (coaxial surfaces of revolution, planes, a cylinder along a plane). That is nearly every edge,
-  tangent ones included (2262 of 2342 in section 4).
-- **Others**: the contacts in order along the curve (chained nearest to nearest after `snap` onto both surfaces),
-  then `meeting` through them, as an edge is made today from a border's vertices: a B-spline within the tolerance
-  of both.
+  tangent ones included (2262 of 2342 in section 4). Pieces on one known curve are one branch.
 - **Several branches**: a cylinder through a plane meets it in two lines; a torus a plane in up to four circles.
-  The contacts are split into the branches they lie along (each contact's nearest branch); a branch with none is
-  no edge.
-- **Gaps**: where the mesh has a hole across a border, the contacts stop and start again along one branch. The
-  pieces are one edge when no third face's contacts lie between them.
-
-Each branch is then cut at the corners on it (5.4): its pieces between corners are the edges. A whole circle with no
-corner on it is one closed edge (a cylinder's rim), as today.
+  Each piece finds its own branch, so each branch holds the contacts along it.
+- **Cut at the corners**: the corners (5.4) of both faces within a reach of a branch, in order along it. Each stretch
+  between two consecutive ones is an edge when the contacts cover at least half of it (points along it a reach
+  apart, each within a reach of a contact); covered less than whole, it is **bridged** (a hole in the mesh across
+  the border). The edge is the closed form through its two corners (`Curve::through`); where a corner lies off the
+  curve past the tolerance (a corner placed by the points at a tangency), the curve through points of the branch
+  moved onto both surfaces (`refine`, `curve_through`). (Changed in stage 2: this replaces "pieces one edge when no
+  third face's contacts lie between them", which needs the order the corners give anyway; a touch across a corner
+  gives a branch with no two corners round its contacts, and so no edge.)
+- **A circle no corner cuts** is one closed edge from a vertex of its own, as today, when the contacts cover half of
+  it. A line with no corner, or contacts running on more than three reaches past the last corner of a line, is a
+  corner not found: refused there.
+- **Others** (no closed form): each piece's contacts walked in order (from its far end, to the nearest point ahead
+  within two reaches); walks whose ends are at no corner joined end to end, nearest first (bridged); cut at the
+  corners on them as above; each piece between two corners a B-spline through its points on both surfaces
+  (`refine`, `curve_through`), as an edge is made today from a border's vertices. A walk whose ends meet with no
+  corner on it is a closed edge; one ending at no corner is refused there.
 
 ### 5.4 Corners
 
-For each triple contact cluster (the triple contacts within a few reaches of each other): the point on its faces'
-surfaces nearest the cluster's mean, by `snap` from it. `snap`'s steps are the least-norm ones: where the surfaces
-fix the point it goes there, and along a direction they leave open (a tangency) it stays where the points are. So
-one rule serves both kinds of corner of section 4.
+For each three faces a triple contact touches (its first six faces, every three of them), its triple contacts in
+clusters (each within a reach of another of its cluster): the point on the three surfaces nearest the cluster's
+mean, by `snap` from it within three reaches, to the widest of their tolerances. `snap`'s steps are the least-norm
+ones: where the surfaces fix the point it goes there, and along a direction they leave open (a tangency) it stays
+where the points are. So one rule serves both kinds of corner of section 4. Each corner keeps its conditioning: the
+inverse of the least singular value of its surfaces' normals there (past 1000, the points placed it).
 
-Faces at a corner are all the faces with a contact in the cluster, not only three. Where more than three meet, every
-pair among them that are neighbours gives the corner an edge end; the order round the corner is read in 5.5.
-
-A corner that no surface reaches within the tolerance, or one whose cluster's faces do not all meet within reach of
-it, refuses the build there (5.7).
+The corners found of several triples within two reaches of each other are one corner of all their faces (four or
+more), when all their surfaces meet there (`snap` again); else those within twice the tolerance of each other are
+one, the rest apart (a short edge between two corners). (Changed in stage 2: a corner is no longer refused when its
+surfaces do not meet near it: its triple is then no corner, and the edges that needed it are refused instead, at
+their place, which says more of where the mesh is.)
 
 ### 5.5 Loops
 
-Each face's edges, joined at its corners, in the face's own parameters: a plane's frame; a cylinder's or cone's
-angle and height; a sphere's or torus's two angles; a patch's (u, v). At a corner each edge leaves in a direction
-in the face's tangent plane; going round the corner, each edge is followed by the next one on the side the face's
-points lie. A loop runs with the face on its left seen from where the face's normal points, as `Face::loops` wants.
+Each face's edges joined at their vertices: at each vertex of a face exactly two of its edges' ends, and the loop
+goes on along the other one. (Changed in stage 3: no order round a corner in the face's parameters. Two ends a face
+and a vertex is every corner of a manifold solid, a corner of more than three faces too: each face has two edges
+there. A face meeting itself at a vertex, four ends, is refused for now.) Each loop is turned so the face lies on its
+left seen from where the face faces out, as `Face::loops` wants: at each of its edges' middles, the face's border
+point nearest it says which way into the face (its facet's side, in its facet's plane), and the edges vote.
 
-A face whose edges make more than one loop has its outer one by area in its parameters; a periodic face (a cylinder
-between two rims) has two loops and no outer one, as today. Seams are not the build's: the export already adds them
-(`step/seams.rs`).
+Seams are not the build's: the export already adds them (`step/seams.rs`). No loop is marked outer: the writer and
+the checks read them as `Face::loops` holds them today.
 
 ### 5.6 Sense, shells and bodies
 
 - **Sense** (`Face::same_sense`): the face's facet normals against its surface's normal at their corners, by area,
   so a few facets turned over change nothing. Then every edge must be run once each way by its two faces; one that
   is not refuses the build there.
-- **Shells**: the faces joined through their edges. A shell's volume from its faces (as `step::measure` reads it):
-  negative is a void, given to the body whose shell holds it; positive an outer shell, a body of its own.
-- `Brep::mesh_volume`: the welded mesh's volume when the mesh is a solid, as today; NaN when it is none. The volume
+- **Shells**: the faces joined through their edges. A shell's volume from its faces' facets, each turned as its face
+  faces out: negative is a void, given to the smallest positive shell whose facets wind round it; held by none, a
+  body given inside out, turned (its faces' senses and loops); positive an outer shell, a body of its own.
+- `Brep::mesh_volume`: the welded mesh's volume when the mesh is a solid (`topology` accepts it), as today; NaN when
+  it is none. The volume
   is then compared by the gaps instead: the solid's volume less what its faces add to the facets and take from them
   (`gap.rs`, which needs no sound mesh: each facet against its own face) is the facets' volume, whatever their
   holes. The facets' own signed volume as given is shown beside it, marked as approximate.
@@ -242,12 +257,16 @@ between two rims) has two loops and no outer one, as today. Seams are not the bu
 No face is left as facets: without connectivity there is nothing to stitch them to. The build refuses, with the
 place (the point, as `Demotion::at` gives one today), when:
 
-- some of the part's area is on no face (a group off its surface, unpainted facets);
-- a pair's curve leaves a face open (an edge end at no corner);
-- a corner's surfaces do not meet near it;
-- an edge is run twice the same way, or by more than two faces (overlapping bodies, 5.8).
+- some of the part's area is on no face (a group off its surface, unpainted facets): the first such facet;
+- a pair's curve leaves a face open (a line or curve ending at no corner, contacts past the last corner): where;
+- an edge's two surfaces do not meet along it: its middle;
+- a face's loop does not close, or a face meets itself at a vertex, or no border point tells a loop's side;
+- an edge is run twice the same way, or by more than two faces (overlapping bodies, 5.8): its middle;
+- the solid built fails its own checks (`Brep::faults`): the place of the fault's vertex, edge or face.
 
-The refusal names the first fault found and counts the others, as `defects` does for the mesh.
+The refusal names the first fault found and counts the others, as `defects` does for the mesh. (Changed in stage 4:
+it is a value, `Refusal { why, at, more }`, not `Error::Refused`, whose string holds no place; the errors are left
+for the watch: cancelled, over the quota.)
 
 ### 5.8 Not in this round
 
@@ -262,12 +281,12 @@ The refusal names the first fault found and counts the others, as `defects` does
 
 ### 6.1 The core and the pipeline
 
-- `brep::build_from_surfaces(mesh, painted, watch) -> Result<(Brep, Made), Error>`, beside `build_watched`: the
+- `brep::build_from_surfaces(mesh, painted, watch) -> Result<Result<(Brep, Made), Refusal>, Error>`, beside
+  `build_watched` (the outer error the watch's, the inner the input's refusal with its place, 5.7): the
   same `Brep`, which the STEP writer, its read-back and its checks (`brep/faults.rs`, `step::measure`,
   `step::judge`) take as they take any, and `Made`, how it was made, for the dashboard: each edge's way its curve
   was found (closed form, `meeting` through its contacts, or across a gap bridged) and each corner's conditioning
-  (5.4). Its stages under `Stage::Building`: contacts, edges, corners, loops, shells. Refused, the error says why
-  and where (5.7).
+  (5.4). Its stages under `Stage::Building`: contacts, corners, edges, loops, shells.
 - `pipeline::Options` gets the builder (`Solid::Mesh`, the default, or `Solid::Surfaces`), and `pipeline::solid`
   builds with it, body by body as today where the painting was. With `Surfaces`, step 3 (the mesh checked as a
   solid) does not refuse: the painting runs on the mesh as it is, and the solid is refused later, with its place, if
