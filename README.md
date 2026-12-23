@@ -62,7 +62,7 @@ Options (`--help` says each in full):
 | `--face-tol <mm>` | the face tolerance: how far a facet's edges' midpoints may lie from the surface holding it (default: each edge by its own sag as a chord of the surface) |
 | `--memory <MB>` | the memory quota, below |
 | `--bodies` | a solid of several bodies painted body by body, below |
-| `--solid` | also write the STEP solid, below; with it `--allow-invalid`, `--no-brep-check`, `--brep-check-budget <percent>` |
+| `--solid` | also write the STEP solid, below; with it `--allow-invalid`, `--no-brep-check`, `--brep-check-budget <percent>`, or `--from-surfaces` (experimental), below |
 | `--ng` | the NG pipeline (experimental), the default |
 | `--overlap` | NG only: a walk takes facets already painted too, so regions may overlap; a facet of several is painted as the largest one's |
 | `--classic` | the classic pipeline, which the CI gate and the tests run |
@@ -112,6 +112,11 @@ solid is checked as it is built (step 8, the B-rep check; see [Solid output](#so
 are given up to facets and it is built again. `--no-brep-check` (with `--solid` only) builds it once, as before.
 `--brep-check-budget <percent>` (with `--solid`, not with `--no-brep-check`; 0 to 100, default 15) is the share of the
 mesh's area the check may give up; 0 judges the solid and gives nothing up.
+`--from-surfaces` (with `--solid`; experimental, RFC 0006) builds the solid from the groups' surfaces alone
+(`brep::build_from_surfaces`), with no B-rep check: the mesh is not checked as a solid first, so damage inside and
+along faces (holes, facets given twice or turned over, T-junctions) need not stop it, and a refusal says where; it
+adds the volumes (the facets' as given where the mesh is no solid) and the edges and corners away from the mesh past
+their tolerance (`brep::away`).
 
 The CLI and the web page paint by the NG pipeline (experimental): see [The NG pipeline](#the-ng-pipeline); on the web
 page, the list beside Paint picks the classic one.
@@ -415,6 +420,7 @@ Not in the studio, in the core:
 | `nurbs.rs` | a B-spline surface (`Nurbs`: clamped, non-rational): its points and derivatives, the nearest point, its lines and grid to draw; the B-spline basis |
 | `patch.rs`, `patch/` | faces made by hand: the space a seam or crease closes (`space`) and a B-spline surface fitted to it (`fit`), with guides (`fit_guided`; `guides.rs`, `cut.rs`, `walls.rs`, `found.rs`), or a linear extrusion (`fit_extruded`; `extruded.rs`); `fill.rs`, `pinch.rs` and `even.rs` deal with holes, pinched borders and uneven nets |
 | `brep.rs`, `brep/` | the painted part as a B-rep solid: the builder, which shells are inside which (`inside.rs`), facet vertices merged (`merge.rs`), its seams (`seams.rs`), the model checked (`faults.rs`), and measured against its mesh (`off_mesh.rs`) |
+| `brep/surfaces.rs`, `brep/contacts.rs`, `brep/away.rs` | the solid from the groups' surfaces alone, the mesh read as each face's border points (`--from-surfaces`, RFC 0006); how far a solid's edges and corners run from the mesh |
 | `solid.rs`, `solid/` | a solid as its checks see it, whatever it was made from, all by index (`solid::Model`); made from a solid in memory as its file would read back (`of_brep.rs`), its gaps (`gaps.rs`), and the verdict on it with the faces to blame (`judge.rs`); the checks (`checks.rs`: `solid::check`), a face's loops in its surface's parameters (`chart.rs`), its edges' curves and its surfaces followed (`curves.rs`, `params.rs`, `surfaces.rs`) |
 | `validate.rs` | bugs and warnings besides deviation (`untessellator-validate`) |
 | `watch.rs` | stopping, progress and the memory ledger |

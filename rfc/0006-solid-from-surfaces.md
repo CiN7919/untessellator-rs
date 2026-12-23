@@ -1,8 +1,9 @@
 # RFC 0006: The solid from the surfaces: edges, corners and loops read from the faces' surfaces, the mesh a cloud
 
-- Status: draft 2026-12-23. An experimental exporter, on the page's experimental bar with a dashboard of its own
-  (section 7); the solid as built today, the STEP button's, stays as it is. Section 4 is a measurement made before
-  anything was built; the rest is a design to be tested by it.
+- Status: built 2026-12-23, experimental; section 14 is the outcome, measured. An experimental exporter, on the
+  page's experimental bar with a dashboard of its own (section 7); the solid as built today, the STEP button's, stays
+  as it is. Section 4 is a measurement made before anything was built; the rest is the design, changed where the
+  build proved it wrong (each change marked "Changed in stage n" or "Changed in the build", with why).
 - Depends on: the painting (`painting::Painted`: each group's surface or patch, its facets, its tolerance), the solid
   (`brep.rs`: `Brep`, `meeting`, `snap`, `Curve`, `Section`, `canonical`, `facing`, `coincide`) and its STEP
   (`untessellator-export`: `step::write`, `step::read`, `step::measure`, `step::judge`, `step/seams.rs`); the page's
@@ -484,7 +485,7 @@ into the one-file page beside it (`bundle.py`).
 | a triple contacts' cluster | contacts within 3 reaches | as the spread |
 | an edge or corner away from the mesh | away past its tolerance (the page's slider x1) | the tolerance its faces were painted to |
 | a corner placed by the points | conditioning past 1000 | where a surface's error moves it more than a thousandfold (section 4) |
-| an edge's points for away | a chord every 3 degrees, at most a facet's size apart | as `EdgeCurve::drawn`; no gap between them larger than a facet |
+| an edge's points for away | the mesh's border vertices two faces share, each given to the nearest edge between those faces within 2 reaches; the edge drawn (`EdgeCurve::drawn`) in pieces at most a reach long, no mesh border of a face within 2 reaches of it counted too (6.2) | the border vertices lie on the faces' meeting within the tolerance; a reach is a facet |
 
 ## 12. Alternatives considered
 
@@ -511,3 +512,52 @@ into the one-file page beside it (`bundle.py`).
    edges' tangents defined there, or does it need the points' side as well?
 4. **What a refusal is worth**: should a part refused here fall back to the mesh build, where the mesh is a solid?
    Experimental first: no, so that the two can be compared.
+
+## 14. Outcome (2026-12-23)
+
+Built in the order of section 10 (stages 1 to 4 landed as one commit: the contacts, corners, edges and loops are one
+build and were tested together). Measured on the 313 gallery parts and the 59 meshes the mesh build refuses (50 of
+the private set, 6 of the gallery, 3 others), each painted once by NG as the CLI paints and built by both builders
+(a probe under the clone's ignored `target/`, not tracked); and on the gallery against its original STEP files
+(`ci/compare-solids.sh`, Classic painting as there, `SOLID_COMPARE_BUILDER=surfaces`).
+
+**Where both build** (175 gallery parts): the two solids agree. Every one valid as read back; the volumes equal
+within 1e-6 of each other on 172, within 1e-4 on the other 3; the same number of faces on 174. Of their 7065 edges
+6959 come in closed form, 87 through their contacts, 19 bridged across a gap in the contacts (17 parts); of 3907
+corners 1064 are placed by the points (conditioning past 1000: their surfaces near tangent). Edges or corners away
+from the mesh past their tolerance: on 5 parts, the same 5 for both builders (at most 1.7 times the tolerance from
+the surfaces, 1.4 from the mesh). Against the original STEP (Classic painting): the surfaces build passes 191 parts,
+every one of which the mesh build passes too (it passes 239, fails 68); of the 117 the surfaces build fails, 110 it
+refuses, and the 7 it builds that fail (2.9e-3 to 9.7e-2 mm off) fail for the mesh build by as much: the painting's
+error, not the build's.
+
+**Where only the mesh build builds** (73 gallery parts that it builds valid, 58 that it builds with checks failing):
+the surfaces build refuses, with a place. On the 73, the first fault named: a face's loop that does not close (23),
+a corner not found past which the contacts run on (11), an edge whose surfaces do not meet along it (7), the rest a
+line or a curve with no corner at an end. Median faults a refusal: 16 (29 on the 58).
+
+**On the meshes the mesh build refuses** (59; most of them stacked or touching bodies, facets along an edge
+overlapping or used twice the same way, section 4.1): **none is built.** 58 are refused (median 104 faults; 4 with
+at most 3), one passes the memory quota (four times the default). The first fault named: two faces meet along a
+curve or a line that ends at no corner (41), a corner not found past which the contacts run on (7), an edge whose
+surfaces do not meet along it (5). Two of the 59 are open sheets (`strip-fillet-*`), no solid at all: refusing them
+is right.
+
+**What the damaged meshes of section 9 show** (`tests/brep.rs`, three test parts): a hole inside a face and one
+across a border, facets turned over, facets given twice, a T-junction on a border, a border facet given twice (a
+fold) are built as the sound mesh is (the same faces, edges and corners, the volume within 5e-3), where the mesh
+build refuses each. So the build does what section 2 says for damage inside and along faces; what it cannot do yet
+is find the corners where the meshes that are refused in practice crowd their bodies.
+
+**Tried and left out**: two touching faces on surfaces of one kind that agree within the wider tolerance (one
+surface painted as two) merged as one face, as exactly equal ones are (5.1). It built no part more and lost one: not
+kept.
+
+**Next**, from the faults named (hypotheses, not yet measured): (1) corners where more than three faces meet or
+where the contacts of stacked bodies cross (5.4 clusters by face triple; a corner of four faces, or two bodies'
+faces on one surface, gives several clusters that none is cut at); (2) a loop that does not close at a corner placed
+by the points (its edges cut at two places along a tangency, 5.3); (3) bodies that touch: where one group spans two
+bodies' faces on one surface, the build sees one face with a loop that cannot close, which a solid of several bodies
+needs apart. Until then the experiment answers the question it was built for: on sound meshes the surfaces alone
+give the mesh build's solid; on the broken meshes in the sets, the corners are where it stops, and the page shows
+where.
