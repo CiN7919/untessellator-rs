@@ -14,6 +14,10 @@ const NOISE_TIMES: f64 = 4.0;
 /// The least a bend past the surface tells (degrees): on a clean face the noise comes down to nothing, and a corner a little
 /// off would shut its facet out.
 const LEAST_BEND: f64 = 4.0;
+/// The most a facet facing neither side of a surface may face off it and be a sliver of its own for its centre alone lying
+/// on it (degrees): nearer square to the surface than along it, it is of a face standing on it, unless it is a needle along
+/// a straight line of the surface (along_line, nearer the line than across it by the same angle).
+const SLIVER_MOST: f64 = 45.0;
 
 /// How far the facets of a hypothesis stray from how their surface bends, learned from its own: the mean over the edges it
 /// took (degrees), SEED_NOISE counted as one of them, so that it says less the more edges there are.
@@ -106,8 +110,28 @@ fn lean(t: usize, mesh: &Mesh, s: &Surface) -> V3 {
 /// its corners fall); or its centre lies on the surface to the mesh's tolerance (a needle along a straight line of it,
 /// spanning no curve). One facing neither side, its plane fixed by its corners and its centre off the surface, stands
 /// across the curve its corners span: a flat face's facet with its corners on the rim where the surface meets it.
+/// On a rim of short chords such a facet's centre lies within the tolerance too: past SLIVER_MOST the centre excuses only a
+/// needle that does run along a straight line of the surface (along_line).
 pub(super) fn own_sliver(t: usize, mesh: &Mesh, s: &Surface, off: f64) -> bool {
-    off <= turned_by_rounding(t, mesh) || side(t, mesh, s) != 0 || mesh.centroids.get(t).is_some_and(|&c| s.distance(c).abs() <= mesh.exact())
+    off <= turned_by_rounding(t, mesh)
+        || side(t, mesh, s) != 0
+        || (mesh.centroids.get(t).is_some_and(|&c| s.distance(c).abs() <= mesh.exact()) && (off <= SLIVER_MOST || along_line(t, mesh, s)))
+}
+
+/// Whether the longest edge of facet `t` runs along a straight line of `s` (a cylinder's or a cone's through the edge's
+/// middle), nearer it than across it: a needle there spans next to nothing of the curve, however it faces.
+fn along_line(t: usize, mesh: &Mesh, s: &Surface) -> bool {
+    let edge = |k: usize| (mesh.corner(t, k), mesh.corner(t, (k + 1) % 3));
+    let long = |(a, b): (V3, V3)| norm(sub(b, a));
+    let (a, b) = [edge(1), edge(2)].into_iter().fold(edge(0), |most, e| if long(e) > long(most) { e } else { most });
+    let line = match *s {
+        Surface::Plane { .. } => return true,
+        Surface::Cylinder { axis, .. } => axis,
+        Surface::Cone { apex, .. } => sub(scale(add(a, b), 0.5), apex),
+        Surface::Sphere { .. } | Surface::Torus { .. } => return false,
+    };
+    let e = sub(b, a);
+    dot(e, line).abs() >= SLIVER_MOST.to_radians().cos() * norm(e) * norm(line)
 }
 
 /// How facet normal `n` faces the surface's normals `at` at its corners: the cosine of the angle to their mean; 0 where they
@@ -279,6 +303,20 @@ mod tests {
         let needle = two(at(0.0, 0.0), at(0.02, 0.0), at(0.01, 4.0), at(0.01, -sag));
         let own = bend(0, 1, &needle, &s);
         assert!(own.excess < 1e-3 && own.rounding > 45.0, "a needle: {own:?}");
+    }
+
+    /// Two facets square to a cylinder, their corners on it and their centres within the tolerance: one across the axis, a
+    /// cap's on two chords of its rim, is none of its slivers; one along the axis, a needle turned a little off its line, is.
+    #[test]
+    fn a_facet_square_to_its_cylinder_is_its_sliver_along_the_axis_only() {
+        let s = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: 1.0 };
+        let at = |deg: f64, z: f64| [deg.to_radians().cos(), deg.to_radians().sin(), z];
+        for (corners, own) in [([at(-10.0, 0.0), at(0.0, 0.0), at(10.0, 0.0)], false), ([at(-10.0, -3.0), at(0.0, 0.0), at(10.0, 3.0)], true)] {
+            let mut m = Mesh::new(corners.concat()).unwrap();
+            m.on_rel = 0.011 / m.diagonal;
+            assert!(s.distance(m.centroids[0]).abs() <= m.exact() && side(0, &m, &s) == 0 && turned_by_rounding(0, &m) < 1.0);
+            assert_eq!(own_sliver(0, &m, &s, 90.0), own, "{corners:?}");
+        }
     }
 
     /// A facet on a cylinder faces the side its winding gives, the outside or the inside; one standing across it, its corners

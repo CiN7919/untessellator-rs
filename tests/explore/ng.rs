@@ -323,3 +323,94 @@ fn regions_overlap_and_are_painted_each_facet_once() {
     }
     assert!(shared > 0, "no facet shared");
 }
+
+/// The end of a pin and its flat cap, cut from a part: radius 0.9, 12 long, its rim 36 chords, the wall in 4 rows (facets
+/// 0 to 287), the cap triangulated in a zigzag across it (288 to 321), at the part's place and its tolerance (0.0103, of a
+/// diagonal of 98). The zigzag's first and last facets each lie on two chords of the rim: every corner on the cylinder,
+/// 0.0137 deep, the centre 0.0091 off it, within the tolerance.
+fn capped_pin() -> Mesh {
+    const ROUND: usize = 36;
+    const RIM: [[f32; 2]; ROUND] = [
+        [17.6101, -16.773167],
+        [17.569496, -16.621632],
+        [17.503197, -16.47945],
+        [17.413214, -16.35094],
+        [17.302282, -16.240011],
+        [17.173773, -16.150028],
+        [17.031591, -16.083727],
+        [16.880056, -16.043123],
+        [16.723774, -16.02945],
+        [16.56749, -16.043123],
+        [16.415955, -16.083727],
+        [16.273773, -16.150028],
+        [16.145264, -16.240011],
+        [16.034332, -16.35094],
+        [15.94435, -16.47945],
+        [15.87805, -16.621632],
+        [15.837446, -16.773167],
+        [15.823773, -16.929451],
+        [15.837446, -17.085733],
+        [15.87805, -17.237268],
+        [15.94435, -17.37945],
+        [16.034332, -17.50796],
+        [16.145264, -17.61889],
+        [16.273773, -17.708874],
+        [16.415955, -17.775173],
+        [16.56749, -17.815777],
+        [16.723774, -17.82945],
+        [16.880056, -17.815777],
+        [17.031591, -17.775173],
+        [17.173773, -17.708874],
+        [17.302282, -17.61889],
+        [17.413214, -17.50796],
+        [17.503197, -17.37945],
+        [17.569496, -17.237268],
+        [17.6101, -17.085733],
+        [17.623774, -16.929451],
+    ];
+    const ROWS: [f32; 5] = [-262.71524, -259.71524, -256.71524, -253.71524, -250.71524];
+    let at = |i: usize, row: usize| {
+        let [x, z] = RIM[i % ROUND];
+        [x, ROWS[row], z].map(f64::from)
+    };
+    let mut p = Vec::new();
+    let mut facet = |corners: [V3; 3]| p.extend(corners.concat());
+    for row in 0..ROWS.len() - 1 {
+        for i in 0..ROUND {
+            facet([at(i, row), at(i + 1, row + 1), at(i, row + 1)]);
+            facet([at(i, row), at(i + 1, row), at(i + 1, row + 1)]);
+        }
+    }
+    let top = ROWS.len() - 1;
+    let mut cap = |a: usize, b: usize, c: usize| facet([at(a, top), at(b, top), at(c, top)]);
+    cap(16, 17, 18);
+    for k in 0..16 {
+        cap(15 - k, 16 - k, 18 + k);
+        cap(15 - k, 18 + k, 19 + k);
+    }
+    cap(0, 34, 35);
+    let mut m = Mesh::new(p).unwrap();
+    m.on_rel = 0.010286 / m.diagonal;
+    m
+}
+
+/// [`capped_pin`]'s wall and cap, as facets.
+const PIN_WALL: std::ops::Range<usize> = 0..288;
+const PIN_CAP: std::ops::Range<usize> = 288..322;
+
+#[test]
+fn ng_reads_a_pin_s_cap_from_each_of_its_facets() {
+    let m = capped_pin();
+    assert_eq!(m.count, PIN_CAP.end);
+    for seed in PIN_CAP {
+        assert_eq!(read(&m, seed), (Kind::Plane, PIN_CAP.collect()), "from {seed}");
+    }
+}
+
+#[test]
+fn ng_reads_a_pin_s_wall_without_its_cap_s_rim_slivers() {
+    let m = capped_pin();
+    let bad: Vec<_> = PIN_WALL.map(|seed| (seed, read(&m, seed))).filter(|(_, got)| *got != (Kind::Cylinder, PIN_WALL.collect())).collect();
+    let past = |facets: &[usize]| facets.iter().copied().filter(|t| !PIN_WALL.contains(t)).collect::<Vec<_>>();
+    assert!(bad.is_empty(), "{} seeds misread; from {}: a {:?}, past the wall {:?}", bad.len(), bad[0].0, bad[0].1.0, past(&bad[0].1.1));
+}
