@@ -28,6 +28,8 @@
 //!   mesh's), a new region on it holding its facets, its own tolerance `tol`, taken from the regions that held them
 //!   (each fitted again as its kind, one left with none gone); refused: why said (info `refused` and `tol`), nothing
 //!   changed. Info adds `patch`: `region`, `degree`, `net`, `worst` and `rms` (mm), `vertices`, `facets`, `tol`.
+//!   `edit_extrusion(facet, tol)`: the same, the space fitted as one linear extrusion ([`extruded_on`]; one on a plane
+//!   refused);
 //!   Every fit of a patch here is [`patch_on`]'s, which refuses none for its tolerance alone: where no net holds every
 //!   vertex within it the nearest fit is the region's patch (patch::fit_found_near and its like), its `worst` past its
 //!   `tol` and said so: a draft, to mend with curves, seams, a finer net or a larger tolerance (applied as it is, its
@@ -1392,19 +1394,33 @@ fn patch_space(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)
 #[unsafe(no_mangle)]
 pub extern "C" fn edit_patch(facet: f64, tol: f64) -> u32 {
     let seams = super::seam_pairs(&state());
-    with_editor(|m, ed| make_patch(m, ed, facet, &seams, tol))
+    with_editor(|m, ed| make_patch(m, ed, facet, &seams, tol, false))
 }
 
-fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)], tol: f64) -> Result<Done, String> {
+/// As [`edit_patch`], the space fitted as one linear extrusion, its direction found (facets on one plane refused).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_extrusion(facet: f64, tol: f64) -> u32 {
+    let seams = super::seam_pairs(&state());
+    with_editor(|m, ed| make_patch(m, ed, facet, &seams, tol, true))
+}
+
+/// The space round `facet` made a new region on a patch, or on a linear extrusion (`swept`).
+fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)], tol: f64, swept: bool) -> Result<Done, String> {
     no_stroke(ed)?;
     let space = space_of(mesh, ed, facet, seams)?;
     let tol = asked_tol(mesh, tol);
-    let (fit, gone) = match patch_on(mesh, &space, tol, &[], false) {
+    let laid = if swept { extruded_on(mesh, &space, tol, &[]) } else { patch_on(mesh, &space, tol, &[], false) };
+    let (fit, gone) = match laid {
         Ok(l) => (l.fit.patch, l.gone),
         Err(why) => {
             let why = why.why();
             let extra = format!(",\"refused\":\"{}\",\"tol\":{}", esc(&why), num(tol));
-            let said = format!("no patch here at {tol:.3e} mm: {why} Nothing changed; the tolerance of a new patch is Edit's Patch tolerance.");
+            let said = if swept {
+                format!("no extrusion here at {tol:.3e} mm: {why} Nothing changed.")
+            } else {
+                format!("no patch here at {tol:.3e} mm: {why} Nothing changed; the tolerance of a new patch is Edit's Patch tolerance.")
+            };
             return Ok(Done { step: Step::default(), said, extra, changed: true, listed: None });
         }
     };
@@ -1442,7 +1458,7 @@ fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]
         net[1],
         counted(space.len(), "facet"),
         fit.worst,
-        if fit.worst > tol { past(fit.worst, tol, false) } else { format!(" (its tolerance {tol:.3e} mm)") }
+        if fit.worst > tol { past(fit.worst, tol, swept) } else { format!(" (its tolerance {tol:.3e} mm)") }
     );
     if !gone.is_empty() {
         said.push_str(&format!("; {} left as they were where its border touched itself", counted(gone.len(), "facet")));
@@ -3191,14 +3207,14 @@ mod tests {
         assert!(snapshot(&ed) == before && ed.undo.is_empty());
         // that side made a patch: with no seam any more, the space of either side is its own, and a patch on the other
         // leaves the first as it is
-        make_patch(&mesh, &mut ed, seed as f64, &pairs, 0.0).expect("a patch");
+        make_patch(&mesh, &mut ed, seed as f64, &pairs, 0.0, false).expect("a patch");
         let (r, other) = (ed.owner[seed], *top.iter().find(|&&t| first(t) != first(seed)).expect("the other side"));
         assert!(half.iter().all(|&t| ed.owner[t] == r));
         assert_eq!(patch_space(&mesh, &mut ed, seed as f64, &[]).expect("the space").listed.expect("listed").len(), half.len());
         let rest = patch_space(&mesh, &mut ed, other as f64, &[]).expect("the space").listed.expect("listed");
         assert!(rest.len() == top.len() - half.len() && rest.iter().all(|&t| ed.owner[t] == NONE), "{}", rest.len());
         let kept = patch_of(&ed, r).expect("a patch").clone();
-        make_patch(&mesh, &mut ed, other as f64, &[], 0.0).expect("a second patch");
+        make_patch(&mesh, &mut ed, other as f64, &[], 0.0, false).expect("a second patch");
         assert!(ed.owner[other] != r && ed.counts[r] == half.len() && patch_of(&ed, r) == Some(&kept));
     }
 
@@ -3209,7 +3225,7 @@ mod tests {
         let top = tops(&mesh);
         let before = snapshot(&ed);
         let clock = std::time::Instant::now();
-        let done = make_patch(&mesh, &mut ed, top[7] as f64, &[], 0.0).expect("a patch");
+        let done = make_patch(&mesh, &mut ed, top[7] as f64, &[], 0.0, false).expect("a patch");
         println!("a patch on the waved top ({} facets): {:?}; {}", top.len(), clock.elapsed(), done.said);
         let r = ed.owner[top[7]];
         let n = patch_of(&ed, r).expect("a patch region").clone();
@@ -3234,7 +3250,7 @@ mod tests {
         }
         undoes(&mut ed, &before);
         // a second time the same patch
-        make_patch(&mesh, &mut ed, top[7] as f64, &[], 0.0).expect("again");
+        make_patch(&mesh, &mut ed, top[7] as f64, &[], 0.0, false).expect("again");
         assert_eq!(patch_of(&ed, ed.owner[top[7]]), Some(&n));
     }
 
@@ -3257,7 +3273,7 @@ mod tests {
         let others: Vec<_> = held.iter().filter(|&&h| h != was).map(|&h| (h, ed.regions[h].clone())).collect();
         assert!(!others.is_empty());
         let before = snapshot(&ed);
-        let done = make_patch(&mesh, &mut ed, top[0] as f64, &[], 0.0).expect("a patch");
+        let done = make_patch(&mesh, &mut ed, top[0] as f64, &[], 0.0, false).expect("a patch");
         println!("{} regions held the top: {}", held.len(), done.said);
         let r = ed.owner[top[0]];
         assert!(patch_of(&ed, r).is_some() && ed.regions[was].is_none(), "{}", done.said);
@@ -3287,7 +3303,7 @@ mod tests {
         let mut ed = Editor::new(None, mesh.count, FaceTol::Chord, Basis::default());
         ed.seal();
         let before = snapshot(&ed);
-        let done = make_patch(&mesh, &mut ed, 0.0, &[], 0.0).expect("said");
+        let done = make_patch(&mesh, &mut ed, 0.0, &[], 0.0, false).expect("said");
         assert!(done.said.starts_with("no patch here at ") && done.said.contains("tube") && done.extra.contains("\"refused\":"), "{}", done.said);
         assert!(snapshot(&ed) == before && ed.undo.is_empty());
     }
@@ -3319,7 +3335,7 @@ mod tests {
                 bucket(&mesh, &mut ed, t as f64, &[]).expect("filled");
             }
         }
-        make_patch(&mesh, &mut ed, top[0] as f64, &[], 0.0).expect("a patch");
+        make_patch(&mesh, &mut ed, top[0] as f64, &[], 0.0, false).expect("a patch");
         let r = ed.owner[top[0]];
         (mesh, ed, r)
     }
@@ -3410,7 +3426,7 @@ mod tests {
         // a patch on half the top (a seam across it), brushed over the other half: fitted again, larger
         let top = tops(&mesh);
         let (pairs, first) = super::super::cut_of(&mesh, &top);
-        make_patch(&mesh, &mut ed, top[0] as f64, &pairs, 0.0).expect("half");
+        make_patch(&mesh, &mut ed, top[0] as f64, &pairs, 0.0, false).expect("half");
         let p = ed.owner[top[0]];
         let small = patch_of(&ed, p).expect("a patch").clone();
         // the other half's facet nearest the top's middle (beside the seam), brushed within the top's border
@@ -3534,6 +3550,31 @@ mod tests {
         undoes(&mut ed, &before);
     }
 
+    /// An extrusion made on the space round a facet: a new region on the whole top, its direction found, one step undone
+    /// exactly; made in a region's place it takes that region's facets; on a flat side it is refused, nothing changed.
+    #[test]
+    fn an_extrusion_is_made_on_a_space() {
+        let (_, mesh, mut ed, r) = swept_painted(PATCH);
+        let top = tops(&mesh);
+        let painted = snapshot(&ed);
+        make_patch(&mesh, &mut ed, top[7] as f64, &[], 0.0, true).expect("in the patch's place");
+        assert!(ed.regions[r].is_none() && ed.regions[ed.owner[top[7]]].as_ref().is_some_and(Region::extruded));
+        undoes(&mut ed, &painted);
+        remove(&mesh, &mut ed, r as f64).expect("unpainted");
+        let before = snapshot(&ed);
+        let done = make_patch(&mesh, &mut ed, top[7] as f64, &[], 0.0, true).expect("an extrusion");
+        let r = ed.owner[top[7]];
+        assert!(top.iter().all(|&t| ed.owner[t] == r) && ed.counts[r] == top.len(), "{}", done.said);
+        let v = ed.regions[r].as_ref().expect("alive");
+        assert!(v.extruded() && v.worst <= v.tol && v.tol == mesh.exact(), "{}", done.said);
+        assert!(done.said.starts_with(&format!("Extrusion {}", r + 1)) && done.extra.contains("\"patch\":{"), "{}", done.said);
+        undoes(&mut ed, &before);
+        let side = (0..mesh.count).find(|&t| mesh.normals[t][0] < -0.9).expect("a side facet");
+        let done = make_patch(&mesh, &mut ed, side as f64, &[], 0.0, true).expect("said");
+        assert!(done.said.contains("no extrusion here") && done.extra.contains("\"refused\":"), "{}", done.said);
+        assert!(snapshot(&ed) == before);
+    }
+
     /// A line along the sweep is followed and fixes the direction, one marked a break is a double knot of the profile, a
     /// U curve is not followed; one step each to undo. The lines are kept through a net step, a patch and back, and
     /// applied, where the solid holds the face still; opened again they are the region's.
@@ -3647,7 +3688,7 @@ mod tests {
         let mesh = &out.kept.mesh;
         let mut ed = opened_on(&out.kept);
         let seed = tops(mesh).into_iter().find(|&t| mesh.centroids[t][0] > 25.0).expect("the second's top");
-        let done = make_patch(mesh, &mut ed, seed as f64, &[], 0.0).expect("a patch");
+        let done = make_patch(mesh, &mut ed, seed as f64, &[], 0.0, false).expect("a patch");
         assert!(patch_of(&ed, ed.owner[seed]).is_some(), "{}", done.said);
         let cut = applied_to(out.kept, &ed).expect("applied");
         assert_eq!(cut.kept.bodies().iter().map(|b| b.tol).collect::<Vec<_>>(), tols);
@@ -4093,7 +4134,7 @@ mod tests {
         // asked for when made, and when brushed as a new patch
         let (mesh, mut ed) = waved_open(16);
         let top = tops(&mesh);
-        let done = make_patch(&mesh, &mut ed, top[0] as f64, &[], 3.0 * mesh.exact()).expect("a patch");
+        let done = make_patch(&mesh, &mut ed, top[0] as f64, &[], 3.0 * mesh.exact(), false).expect("a patch");
         let r = ed.owner[top[0]];
         assert!(tol_of(&ed, r) == Some(3.0 * mesh.exact()) && done.extra.contains("\"tol\":"), "{}", done.extra);
         undo_redo(&mut ed, true).expect("undone");
@@ -4157,7 +4198,7 @@ mod tests {
             }
         }
         let (pairs, _) = super::super::cut_of(&mesh, &top);
-        make_patch(&mesh, &mut ed, top[0] as f64, &pairs, 0.0).expect("half the top");
+        make_patch(&mesh, &mut ed, top[0] as f64, &pairs, 0.0, false).expect("half the top");
         let r = ed.owner[top[0]];
         assert!(patch_of(&ed, r).is_some());
         let out = applied(mesh, &ed, Basis::default()).expect("applied");

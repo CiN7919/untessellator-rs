@@ -97,7 +97,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     seams, a finer net or a larger tolerance; and where the facets' border touches itself, or they are in more than
     one piece, the patch is fitted without the facets that make it so, which are unpainted in the same step (of
     `edit_patch`'s space: left as they were). Still refused: facets closed all round or round as a tube, a handle, an
-    edge of three facets, a fit not solved), `edit_patch_step(region, finer)` (a patch region's net one step finer or coarser: fitted again at tolerances a
+    edge of three facets, a fit not solved), `edit_extrusion(facet, tol)` (the same, the space fitted as one linear
+    extrusion, its direction found; a flat space refused), `edit_patch_step(region, finer)` (a patch region's net one step finer or coarser: fitted again at tolerances a
     step apart until the net has more or fewer control points, its own tolerance from then on what that net holds;
     one step to undo; no such net: why, nothing changed), `edit_patch_tol(region, tol)` (a patch region fitted again at `tol`, read as
     `edit_patch` reads it, with its guides, `tol` its own from then on, one step to undo; refused, at it already or no
@@ -288,6 +289,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     surface holds the space within the tolerance the patch is made all the same, as near as its net comes: a draft,
     coloured past the tolerance and said so, to mend in its Patch mode (curves, a finer net, a larger tolerance) or
     with seams; where the space's border touches itself the few facets that make it so are left out.
+    The arrow in the button's corner opens a list, **Patch** or **Extrusion**: what the tool adds from then on (the button
+    says **Add extrusion**; `edit_extrusion`, a linear extrusion fitted to the same space, a flat one refused).
     A new patch is fitted at the painting's tolerance; its resolution is steered in its Patch mode.
     Patch is a
     kind like the others: in the New region chooser (a brushed region fitted as a patch) and the menu's Change type; a

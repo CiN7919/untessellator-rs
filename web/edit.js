@@ -12,6 +12,8 @@
 // Its tool Add patch lights the space under the pointer a patch would take (bounded by creases and the seams drawn),
 // and a click fits a patch, a B-spline surface, to it (web/wasm/src/patch.rs through edit.rs): a region like any
 // other, but the page cannot measure from a patch's numbers, so the module gives its facets' distances (`dist`).
+// The arrow on its button opens a list, Patch or Extrusion: what the tool adds (`make`), a linear extrusion fitted to the
+// same space instead.
 // Its tool Select keeps a selection of regions (a click, Shift or Ctrl to add or take out), lit over the part; the
 // right-click menu on several merges them into one (fitted by Auto), fits them all as one kind, or removes them, each
 // one step (edit_merge, edit_retype_listed, edit_remove_listed).
@@ -45,7 +47,10 @@ const TOOLS = {
   eraser: 'Drag on the part to unpaint. [ and ] size the eraser. Right-drag orbits, middle-drag pans; with Space held the left drag orbits.',
   wipe: 'Click a region to remove it whole; drag on, and each region the pointer crosses goes. Right-drag orbits, middle-drag pans; with Space held the left drag orbits.',
   patch: 'Point at the part: the space a patch would take is lit, up to the creases, the seams drawn in Barriers and the painted regions\' borders. Click to fit a patch (a B-spline surface) to it: a new region. On a painted region the space is within that region, and the patch takes its place. Right-click a region for its menu.',
+  extrusion: 'Point at the part: the space an extrusion would take is lit, up to the creases, the seams drawn in Barriers and the painted regions\' borders. Click to fit an extrusion (a profile swept straight along one direction, which is found) to it: a new region. On a painted region the space is within that region, and the extrusion takes its place. A flat space takes none. Right-click a region for its menu.',
 };
+// what the tool Add patch adds, in the list its button opens
+const MAKES = { patch: 'a free-form B-spline surface', extrusion: 'a profile swept straight along one direction, which is found' };
 // a patch's facets: the place of each of the page's twelve Face distance points (a, ab, ca, ab, b, bc, ca, bc, c, ab,
 // bc, ca) among the module's six distances a facet (corners 0, 1, 2, then the middles of sides 0-1, 1-2, 2-0)
 const PATCH_AT = [0, 3, 5, 3, 1, 4, 5, 4, 2, 3, 4, 5];
@@ -151,8 +156,8 @@ export function editState(d) {
   // `space`: the space Add patch lights ({ facets (a Set), mesh }), `hover` its requests (`at` the facet under the
   // pointer, `want` the one to ask for next, `asking` a request under way); `sel`: the regions selected (the Select
   // tool's; none with another tool), `selMesh` what shows them (selDraw); `seams`: the seams drawn in Barriers shown
-  // (the dashboard's box), `seamCount` how many there are, `seamMesh` their lines (seamDraw)
-  const E = { on: false, k: null, from: null, n: 0, owner: null, regions: new Map(), tool: 'bucket', kind: 0, slide: Math.round(SLIDE.steps * (-1.7 - SLIDE.from) / (SLIDE.to - SLIDE.from)),
+  // (the dashboard's box), `make` what the tool Add patch adds (MAKES), `makeMenu` its list open, `seamCount` how many there are, `seamMesh` their lines (seamDraw)
+  const E = { on: false, k: null, from: null, n: 0, owner: null, regions: new Map(), tool: 'bucket', make: 'patch', makeMenu: false, kind: 0, slide: Math.round(SLIDE.steps * (-1.7 - SLIDE.from) / (SLIDE.to - SLIDE.from)),
     said: '', error: false, building: false, painting: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, gen: 0, whole: null, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [], dist: null, space: null, hover: { at: null, want: null, asking: false }, sel: new Set(), selMesh: null, seams: true, seamCount: 0, seamMesh: null };
   // the state, for the page's walk-throughs
   window.untessellatorEdit = E;
@@ -295,12 +300,14 @@ export function editState(d) {
     if (!E.on) { panel.hidden = true; return; }
     panel.hidden = false;
     if (P.on) { renderPatch(); return; }
-    const tool = (t, label, title) => `<button data-tool="${t}" aria-pressed="${E.tool === t}" title="${title}">${icon(t)}<span>${label}</span></button>`;
+    const tool = (t, label, title, look = t) => `<button data-tool="${t}" data-makes="${look}" aria-pressed="${E.tool === t}" title="${title}">${icon(look)}<span>${label}</span></button>`;
+    const adds = `<div class="edit-split">${tool('patch', `Add ${E.make}`, `Add ${E.make}: the space under the pointer, up to the creases, the seams drawn and the painted regions, is lit; a click fits ${E.make === 'patch' ? 'a patch' : 'an extrusion'} (${MAKES[E.make]}) to it`, E.make)}<button class="edit-more" data-makemenu aria-haspopup="menu" aria-expanded="${E.makeMenu}" aria-label="Add patch or extrusion" title="Choose what is added: a patch or an extrusion">${icon('more')}</button>${E.makeMenu
+      ? `<div class="edit-makes" role="menu">${Object.keys(MAKES).map((m) => `<button role="menuitemradio" data-make="${m}" aria-checked="${E.make === m}" title="${MAKES[m][0].toUpperCase()}${MAKES[m].slice(1)}">${icon(m)}<span>${m[0].toUpperCase()}${m.slice(1)}</span></button>`).join('')}</div>` : ''}</div>`;
     const r = radius();
     const wait = E.opening ? 'Opening…' : E.leaving ? 'Applying the edits…' : E.building ? 'Building the solid, to find the faces it demotes…' : E.painting ? 'Painting the rest…' : '';
     panel.innerHTML = `<div class="dash-title"><b>Edit</b><span class="count">${E.opening ? '' : `${E.count} regions, ${E.unpainted} unpainted`}</span><button class="close" data-close title="Leave Edit: the edits applied, the painting edited shown">×</button></div>
-      <div class="edit-toolgrid" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click selects a region (Shift or Ctrl: several); the right-click menu merges, retypes or removes those selected')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}${tool('patch', 'Add patch', 'Add patch: the space under the pointer, up to the creases, the seams drawn and the painted regions, is lit; a click fits a patch (a B-spline surface) to it')}</div>
-      <div class="edit-hint">${TOOLS[E.tool]}</div>
+      <div class="edit-toolgrid" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click selects a region (Shift or Ctrl: several); the right-click menu merges, retypes or removes those selected')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}${adds}</div>
+      <div class="edit-hint">${TOOLS[E.tool === 'patch' ? E.make : E.tool]}</div>
       <div class="dash-row"><label title="A brushed new region's kind: Auto reads it from the facets (the NG walk on them alone); Patch fits a B-spline surface to them; Extrusion a profile swept straight along one direction, which is found">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
       <div class="dash-row${E.tool === 'brush' || E.tool === 'eraser' ? '' : ' edit-idle'}"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>${E.seamCount ? `
       <div class="dash-row"><label title="The seams drawn in Barriers, shown over the part: Bucket, Paint the rest and Add patch stop at them"><input type="checkbox" data-seams${E.seams ? ' checked' : ''}> Barriers</label><span class="n">${E.seamCount} seam${E.seamCount === 1 ? '' : 's'}</span></div>` : ''}
@@ -337,12 +344,42 @@ export function editState(d) {
       : `Unpaint the ${n > 0 ? `${n} ` : ''}faces the solid demoted to facets (${ROW}): faces on a surface whose neighbours' surfaces do not meet near the mesh, or that the B-rep check gave up for a defect the STEP file's checks found at them. Each region that loses facets is fitted again, one left with none goes; a face whose region was changed since entering Edit is left. One step to undo; then repaint them with Bucket or Brush`
         + (k.built ? '' : k.building ? '. The solid is being built: a click waits for it' : '. The solid is not built yet: a click builds it first (as STEP and B-rep do)');
   }
+  function toolTo(t) {
+    E.tool = t; wiping = false;
+    if (t !== 'select') unselect();
+    if (E.ring) E.ring.visible = false;
+    if (t !== 'patch') unlight();
+    render();
+  }
+  // the list of what Add patch adds, opened (its entry chosen focused) or closed; a press anywhere else closes it, the
+  // arrow keys go through it
+  function makeMenu(open) {
+    E.makeMenu = open;
+    render();
+    panel.querySelector(open ? '.edit-makes [aria-checked="true"]' : '[data-makemenu]')?.focus();
+  }
+  addEventListener('pointerdown', (e) => {
+    if (!E.makeMenu || e.target.closest?.('.edit-makes, [data-makemenu]')) return;
+    // the list alone goes: the dashboard drawn again here would take the button pressed from under its click
+    E.makeMenu = false;
+    panel.querySelector('.edit-makes')?.remove();
+    panel.querySelector('[data-makemenu]')?.setAttribute('aria-expanded', 'false');
+  }, true);
+  panel.addEventListener('keydown', (e) => {
+    const all = [...panel.querySelectorAll('.edit-makes button')], at = all.indexOf(e.target);
+    if (at < 0 || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    all[(at + 1) % all.length].focus();
+  });
   panel.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b || b.disabled) return;
     const v = b.dataset;
     if (v.close !== undefined) { leave(); return; }
-    if (v.tool) { E.tool = v.tool; wiping = false; if (E.tool !== 'select') unselect(); E.ring && (E.ring.visible = false); if (E.tool !== 'patch') unlight(); render(); return; }
+    if (v.tool) { toolTo(v.tool); return; }
+    if (v.makemenu !== undefined) { makeMenu(!E.makeMenu); return; }
+    if (v.make) { E.make = v.make; E.makeMenu = false; toolTo('patch'); panel.querySelector('[data-makemenu]')?.focus(); return; }
     if (v.undo !== undefined) op({ kind: 'editUndo' });
     else if (v.redo !== undefined) op({ kind: 'editRedo' });
     else if (v.clear !== undefined) op({ kind: 'editClear' });
@@ -805,9 +842,10 @@ export function editState(d) {
     if (!P.on || !P.data?.info) return;
     drawPatch(P.data, SURFACE_MAT.clone(), { ...P.boxes, into: P.show });
   }
-  // Escape: the menu closed, else Add let go, else no curve active, else the mode left; in Edit itself, with regions
+  // Escape: Add patch's list closed, the menu closed, else Add let go, else no curve active, else the mode left; in Edit itself, with regions
   // selected, none selected; true when it took the key (false: the view is framed, as ever)
   function escape() {
+    if (E.on && !P.on && E.makeMenu) { makeMenu(false); return true; }
     if (E.on && !P.on && E.sel.size) { hideMenu(); unselect(); selSay(); return true; }
     if (!E.on || !P.on) return false;
     if (P.menu) PT.closeMenu();
@@ -1018,8 +1056,8 @@ export function editState(d) {
       // the space under the pointer made a patch, bounded by the seams drawn as the bucket's walk is; nothing lit meanwhile
       if (hit && !(E.opening || E.leaving || E.stroke || E.busy)) {
         unlight();
-        say('Fitting a patch…', false);
-        op({ kind: 'editPatch', facet: hit.facet, seams: seamPairs() });
+        say(`Fitting ${E.make === 'patch' ? 'a patch' : 'an extrusion'}…`, false);
+        op({ kind: 'editPatch', facet: hit.facet, seams: seamPairs(), swept: E.make === 'extrusion' });
       }
       return;
     }

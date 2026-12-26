@@ -281,6 +281,15 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .edit-toolgrid button svg { width: 20px; height: 20px; }
 .edit-toolgrid button:hover:not(:disabled) { background: var(--hover); }
 .edit-toolgrid button[aria-pressed="true"]:hover { background: var(--hi); }
+/* Add patch: the tool, an arrow in its corner, and the list the arrow opens (a patch or an extrusion) */
+.edit-split { position: relative; display: grid; }
+.edit-split .edit-more { position: absolute; top: 2px; right: 2px; padding: 2px; border-color: transparent; background: transparent; }
+.edit-split .edit-more svg { width: 14px; height: 14px; }
+.edit-split > [aria-pressed="true"] + .edit-more { color: #fff; }
+.edit-split .edit-more:hover, .edit-split .edit-more[aria-expanded="true"] { background: color-mix(in srgb, currentColor 22%, transparent); }
+.edit-makes { position: absolute; z-index: 6; top: calc(100% + 3px); right: 0; min-width: 120px; padding: 4px; background: var(--float); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 2px 10px var(--shadow); }
+.edit-makes button { display: flex; flex-direction: row; justify-content: flex-start; gap: 6px; width: 100%; padding: 4px 8px; border-color: transparent; background: transparent; color: var(--text); }
+.edit-makes button[aria-checked="true"] { background: var(--hi); color: #fff; }
 /* the actions: a row that wraps, each button as wide as its share */
 .edit-actions { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px 0; }
 .edit-actions button { flex: 1 1 auto; justify-content: center; white-space: nowrap; }

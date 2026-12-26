@@ -51,6 +51,8 @@ export const ICONS = {
   eraser: '<path d="M8 20l-4.5-4.5a1.5 1.5 0 0 1 0-2.1L13 4l7 7-9 9z"/><path d="M8.5 8.5l7 7"/><path d="M11 20h9"/>',
   wipe: '<path d="M4 7l7-3 8 4 1 8-7 4-8-3z" stroke-dasharray="3 2.6"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5"/>',
   patch: '<path d="M3 9c4-3 8-3 12 0v10c-4-3-8-3-12 0z"/><path d="M9 6.8v10"/><path d="M19 2.5v6M16 5.5h6"/>',
+  extrusion: '<path d="M3 19c0-5 5-1 5-6l8-6c0 5-5 1-5 6z"/><path d="M19 2.5v6M16 5.5h6"/>',
+  more: '<path d="M6 9l6 6 6-6"/>',
   undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
   redo: '<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
   clear: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
