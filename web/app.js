@@ -44,9 +44,14 @@ document.getElementById('theme').addEventListener('click', () => {
 });
 const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 1e7);
 const controls = new OrbitControls(camera, renderer.domElement);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x404050, 1.6));
+// the fill: from above along Z, the parts' up (three.js takes Y), and nearly as much from below, so that a part seen
+// from underneath is not dark
+const fill = new THREE.HemisphereLight(0xffffff, 0xc8c8d4, 1.6);
+fill.position.set(0, 0, 1); scene.add(fill);
+// the main light goes with the camera, its target too (else it aims at the world's origin, wherever the part is):
+// from a little above and to the right of the eye, whichever side is seen
 const sun = new THREE.DirectionalLight(0xffffff, 1.6);
-camera.add(sun); sun.position.set(1, 1, 2); scene.add(camera);
+sun.position.set(1, 1, 4); camera.add(sun, sun.target); scene.add(camera);
 const root = new THREE.Group();
 scene.add(root);
 // the wide lines' materials (their width is in pixels: they need the canvas's size)
