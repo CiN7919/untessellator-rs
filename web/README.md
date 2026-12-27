@@ -8,6 +8,12 @@ the fitted surfaces of the groups chosen.
     web/build.sh                          # builds web/wasm into web/pkg/untessellator_web.wasm
     python3 -m http.server -d web 8080    # then open http://localhost:8080
 
+Models stay in the browser: nothing the page opens is sent anywhere. `index.html` carries a Content-Security-Policy
+that lets the page's scripts connect to its own site only; `bundle.py` gives the one-file page a stricter one, with no
+connection at all. A policy in a `<meta>` does not reach a worker loaded from a URL (that takes a response header, which
+GitHub Pages cannot send), so the page fetches `worker.js` and starts it from a Blob, which inherits the policy; the
+worker asks the page for its modules. The policy does not stop a script from taking the page to another address.
+
 While working on the page, `web/dev.sh [port]` (default 8080) serves it and reloads the open page by itself on every
 change: at once for the page's own files, after a quick rebuild of the module (`build.sh --dev`: no wasm-opt) for the
 Rust (`crates/`, `web/wasm/`). A build that fails is shown in the terminal and the page is left as it was.
@@ -149,7 +155,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     normals over its domain (24 bytes, six f32; grid[0] values of u by grid[1] of v, evenly spaced, point (i, j) at i
     x grid[1] + j; eight steps a span each way, at most 128: 129 x 129 points); `patch_lines_*` its knot lines as
     segments (28 bytes: the ends, six f32; u32 0 a line of one u, running along v, 1 a line of one v).
-- `worker.js`: runs the module off the page's thread, a fresh instance each painting; Cancel ends the worker, and the page is as before Paint (the painting shown
+- `worker.js`: runs the module off the page's thread (started from a Blob, its modules asked of the page), a fresh instance each painting; Cancel ends the worker, and the page is as before Paint (the painting shown
   before still kept: it is let go only once the next is painted). The
   worker that painted is kept, idle, while its painting is shown, for the painting's solid and its editing by hand (on
   the page's own thread when no worker could start); Edit from nothing starts one of its own, kept as the painter's

@@ -18,12 +18,24 @@ function seamsTo(w, pairs) {
   if (p.length) new Uint32Array(w.memory.buffer, at, p.length & ~1).set(p.subarray(0, p.length & ~1));
 }
 
+// the module `name` (in pkg/), asked of the page (app.js, newWorker): { want: name }, answered { given: name, module } or
+// { given: name, error }. This worker is started from a Blob, and loads nothing itself
+function fromPage(name) {
+  return new Promise((done, fail) => {
+    const answer = (e) => {
+      if (e.data?.given !== name) return;
+      self.removeEventListener('message', answer);
+      if (e.data.error) fail(new Error(e.data.error)); else done(e.data.module);
+    };
+    self.addEventListener('message', answer);
+    self.postMessage({ want: name });
+  });
+}
+
 async function moduleOf(given) {
   if (given) return given;
   if (!compiled) {
-    const res = await fetch(new URL('pkg/untessellator_web.wasm', self.location.href));
-    if (!res.ok) throw new Error(`pkg/untessellator_web.wasm: ${res.status} (run web/build.sh first)`);
-    compiled = await WebAssembly.compile(await res.arrayBuffer());
+    compiled = await fromPage('untessellator_web.wasm');
   }
   return compiled;
 }
@@ -261,9 +273,7 @@ async function regionsWith(module, bytes) {
 let compiledDebug = null;
 async function debugModule() {
   if (!compiledDebug) {
-    const res = await fetch(new URL('pkg/untessellator_web_debug.wasm', self.location.href));
-    if (!res.ok) throw new Error(`pkg/untessellator_web_debug.wasm: ${res.status} (run web/build.sh first)`);
-    compiledDebug = await WebAssembly.compile(await res.arrayBuffer());
+    compiledDebug = await fromPage('untessellator_web_debug.wasm');
   }
   return compiledDebug;
 }
@@ -487,6 +497,8 @@ async function labWith(kind, module, bytes, a) {
 
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
   self.onmessage = async (e) => {
+    // a module it asked for (fromPage)
+    if (e.data.given) return;
     const { bytes, tol, face, flow, module, kind, seams } = e.data;
     try {
       // the solid of the painting this worker made (kept idle for it since)

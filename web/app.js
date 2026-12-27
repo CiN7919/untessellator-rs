@@ -19,6 +19,11 @@ import * as store from './store.js';
 import { hints } from './hints.js';
 
 const $ = (id) => document.getElementById(id);
+// the one-file page (web/build.sh's dist/untessellator.html) carries the module and the worker inside it
+// (window.UNTESSELLATOR: the module in base64, the worker's source); served, the worker is worker.js beside the page,
+// its source fetched here (null when it did not load: no worker can start)
+const ONE = window.UNTESSELLATOR ?? null;
+const workerSource = ONE ? ONE.worker : await fetch(new URL('worker.js', import.meta.url)).then((r) => (r.ok ? r.text() : null), () => null);
 window.untessellatorReady = true;
 hints();
 
@@ -628,18 +633,42 @@ $('paint').addEventListener('click', () => {
   // a painting edited by hand (or being edited) is given up only when the user says so
   paintAsked();
 });
-// the one-file page (web/build.sh's dist/untessellator.html) carries the module and the worker inside it
-// (window.UNTESSELLATOR: the module in base64, the worker's source); served, the worker is worker.js beside the page
-const ONE = window.UNTESSELLATOR ?? null;
+// the one-file page's module, given with each request; served, null: the worker asks for the one it needs (newWorker)
 let compiled = null;
 function wasmModule() {
   if (!ONE) return Promise.resolve(null);
   compiled ??= WebAssembly.compile(Uint8Array.from(atob(ONE.wasm), (c) => c.charCodeAt(0)));
   return compiled;
 }
+// a module of the served page (`name`, in pkg/), fetched and compiled once, when a worker first asks for it
+const served = new Map();
+function servedModule(name) {
+  if (!served.has(name)) {
+    const load = async () => {
+      const res = await fetch(new URL(`pkg/${name}`, import.meta.url));
+      if (!res.ok) throw new Error(`pkg/${name}: ${res.status} (run web/build.sh first)`);
+      return WebAssembly.compile(await res.arrayBuffer());
+    };
+    // one that failed is asked for again the next time
+    served.set(name, load().catch((err) => { served.delete(name); throw err; }));
+  }
+  return served.get(name);
+}
+// a worker, started from a Blob of its source: only so is it under the page's Content-Security-Policy (index.html), which
+// a worker loaded from a URL is not. A Blob has no folder, so the page fetches the modules for it
+let workerUrl = null;
 function newWorker() {
-  if (!ONE) return new Worker(new URL('worker.js', import.meta.url));
-  return new Worker(URL.createObjectURL(new Blob([ONE.worker], { type: 'text/javascript' })));
+  if (workerSource === null) throw new Error('worker.js did not load');
+  workerUrl ??= URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
+  const worker = new Worker(workerUrl);
+  // first of its listeners: a module it asks for is no answer to a request
+  worker.addEventListener('message', (e) => {
+    const name = e.data?.want;
+    if (!name) return;
+    e.stopImmediatePropagation();
+    servedModule(name).then((module) => worker.postMessage({ given: name, module }), (err) => worker.postMessage({ given: name, error: err.message ?? String(err) }));
+  });
+  return worker;
 }
 // the seams drawn in the Barriers state, as the painter takes them (barriers.js, pairs): barriers to the NG pipeline's
 // walks, in Paint, the debugger's recording and the Edit state's bucket

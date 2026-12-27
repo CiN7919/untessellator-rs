@@ -74,6 +74,13 @@ window.UNTESSELLATOR = {{ wasm: {json.dumps(wasm)}, worker: {json.dumps(worker)}
 }})();
 """
 
+# its own policy: no request at all. Its modules and worker are Blobs, and without a worker app.js evaluates the
+# worker's source on the page ('unsafe-eval')
+policy = ("default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline'; "
+          "img-src data: blob:; connect-src 'none'; worker-src blob:; base-uri 'none'; form-action 'none'")
+page, found = re.subn(r'(<meta http-equiv="Content-Security-Policy" content=")[^"]*', lambda m: m[1] + policy, page)
+if found != 1:
+    raise SystemExit('bundle.py: index.html has no Content-Security-Policy to replace')
 page = page.replace('<link rel="stylesheet" href="style.css">', f'<style>\n{style}</style>')
 page = re.sub(r'<script type="importmap">.*?</script>\n', '', page, flags=re.S)
 page = page.replace('<script type="module" src="app.js"></script>', f'<script>{script_text(boot)}</script>')
