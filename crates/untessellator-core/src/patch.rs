@@ -1433,6 +1433,7 @@ mod fill;
 mod found;
 mod guides;
 mod pinch;
+mod seen;
 mod unsure;
 mod walls;
 pub use cut::Crossing;

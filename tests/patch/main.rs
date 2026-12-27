@@ -690,8 +690,8 @@ fn rowed(name: &str, s: &Sheet, guides: &[Guide], tol: f64) -> (Result<Patch, Re
 /// blend-skew 1 2.544e-3: 27x11 w 0.49 r 0.07; 25x11 w 0.14 r 0.03; [Used, Used, Used]
 /// blend-skew 2 2.544e-4: refused: 4.88 at 27x11; 13x4 w 0.77 r 0.24; [Used, Used]
 /// blend-skew 2 2.544e-3: 27x11 w 0.49 r 0.07; 8x4 w 0.98 r 0.44; [Used, Used]
-/// torus-l 0 3.392e-4: refused: 1.29 at 20x19; refused: 1.29 at 20x19; []
-/// torus-l 0 3.392e-3: 11x11 w 0.57 r 0.12; 11x11 w 0.97 r 0.15; [Used, Used]
+/// torus-l 0 3.392e-4: refused: 1.29 at 20x19; 20x19 w 0.71 r 0.12; [Used, Loose]
+/// torus-l 0 3.392e-3: 11x11 w 0.57 r 0.12; 11x11 w 0.61 r 0.12; [Used, Used]
 /// ellipsoid-six 0 2.078e-4: 13x13 w 0.50 r 0.11; 16x14 w 0.57 r 0.11; [Used, Used]
 /// ellipsoid-six 0 2.078e-3: 7x7 w 0.39 r 0.08; 7x7 w 0.67 r 0.14; [Used, Used]
 /// ellipsoid-hole 0 1.725e-4: 13x11 w 0.35 r 0.05; 12x17 w 0.45 r 0.06; [Used, Used, Used, Used]
@@ -734,7 +734,7 @@ fn guided_fits_of_freeform_faces() {
         ("blend-skew", 1, 1, Some(297), Some(275), &[Use::Used, Use::Used, Use::Used]),
         ("blend-skew", 2, 0, None, Some(52), &[Use::Used, Use::Used]),
         ("blend-skew", 2, 1, Some(297), Some(32), &[Use::Used, Use::Used]),
-        ("torus-l", 0, 0, None, None, &[]),
+        ("torus-l", 0, 0, None, Some(380), &[Use::Used, Use::Loose]),
         ("torus-l", 0, 1, Some(121), Some(121), &[Use::Used, Use::Used]),
         ("ellipsoid-six", 0, 0, Some(169), Some(224), &[Use::Used, Use::Used]),
         ("ellipsoid-six", 0, 1, Some(49), Some(49), &[Use::Used, Use::Used]),
@@ -1143,7 +1143,7 @@ fn guides_found_on_freeform_faces() {
         ("loft", 0, [None, Some(228), Some(228), Some(170)], 0),
         ("loft", 1, [Some(99), Some(63), Some(63), Some(70)], 0),
         ("s-sweep", 0, [None, None, None, None], 0),
-        ("s-sweep", 1, [Some(209), Some(209), Some(209), Some(209)], 0),
+        ("s-sweep", 1, [Some(209), Some(110), Some(209), Some(209)], 0),
         ("bump", 0, [None, None, None, None], 0),
         ("bump", 1, [Some(420), Some(342), Some(342), Some(342)], 0),
         ("strip", 0, [Some(133), Some(133), Some(133), Some(133)], 0),
@@ -1152,7 +1152,7 @@ fn guides_found_on_freeform_faces() {
         ("three-sided", 1, [Some(25), Some(36), Some(25), Some(25)], 0),
         ("a saddle over a square", 0, [Some(121), Some(121), Some(121), Some(121)], 0),
         ("a saddle over a square", 1, [Some(49), Some(49), Some(49), Some(49)], 0),
-        ("a half turn", 0, [Some(76), Some(76), Some(76), Some(72)], 0),
+        ("a half turn", 0, [Some(76), Some(52), Some(76), Some(72)], 0),
         ("a half turn", 1, [Some(36), Some(36), Some(36), Some(36)], 0),
         ("a plate with a hole", 0, [Some(156), Some(121), Some(121), Some(121)], 0),
         ("a plate with a hole", 1, [Some(49), Some(49), Some(49), Some(49)], 0),
@@ -1773,4 +1773,85 @@ fn a_slanted_or_waving_face_keeps_its_own_sweep() {
     for tol in [0.5, 1e-4] {
         assert_eq!(fit_extruded_along(&flat, &all(&flat), tol, &[], &w).err(), Some(Refused::Flat));
     }
+}
+
+/// A long narrow blade as a mesher left it, taken off a mesh whole (no true surface known), a round notch in one side
+/// near its square end and its other end a rounded tip, and the curves drawn on it by hand: the notched side before the
+/// notch and after it (that one on round the tip), the other side, the square end, and a line across from the notch.
+/// `notched-blade.obj`: its vertices to single precision, its facets in the mesh's order, each curve an `l` whose `g`
+/// says its way.
+fn notched_blade() -> (Mesh, Vec<Guide>) {
+    let (mut points, mut flat, mut guides, mut way) = (Vec::<V3>::new(), Vec::<f64>::new(), Vec::new(), Way::U);
+    for line in include_str!("notched-blade.obj").lines() {
+        let mut words = line.split_whitespace();
+        let kind = words.next();
+        let rest: Vec<&str> = words.collect();
+        let named = || rest.iter().map(|k| points[k.parse::<usize>().unwrap() - 1]).collect::<Vec<V3>>();
+        match kind {
+            Some("v") => points.push([0, 1, 2].map(|k| f64::from(rest[k].parse::<f32>().unwrap()))),
+            Some("f") => flat.extend(named().into_iter().flatten()),
+            Some("g") => way = if rest == ["U"] { Way::U } else { Way::V },
+            Some("l") => guides.push(Guide { way, points: named(), jump: false, on: Vec::new() }),
+            _ => panic!("{line}"),
+        }
+    }
+    (Mesh::new(flat).unwrap(), guides)
+}
+
+/// The tolerance the blade was painted at.
+const BLADE_TOL: f64 = 0.013076537333847373;
+
+/// The blade with no guide, with the guides it finds itself and with the curves drawn: every vertex held, the net no
+/// larger than it is today, the curves followed on their lines. Of the curves drawn only the first is followed: the
+/// others are let go, as folding the map or as meeting an earlier one at the tip.
+#[test]
+fn a_notched_blade_is_held() {
+    let w = Watch::none();
+    let (mesh, guides) = notched_blade();
+    let every = all(&mesh);
+    assert_eq!((mesh.count, guides.len()), (931, 5));
+    for (tol, most) in [(BLADE_TOL, [14 * 12, 7 * 7, 7 * 7]), (0.005, [16 * 15, 10 * 10, 9 * 8])] {
+        let plain = fit(&mesh, &every, tol, &w).unwrap_or_else(|e| panic!("no guide, {tol}: {}", e.why()));
+        let (_, found) = fit_found(&mesh, &every, tol, 0, &w).unwrap_or_else(|e| panic!("found, {tol}: {}", e.why()));
+        let drawn = fit_guided(&mesh, &every, tol, &guides, &w).unwrap_or_else(|e| panic!("drawn, {tol}: {}", e.why()));
+        for ((name, p), most) in [("no guide", &plain), ("found", &found.patch), ("drawn", &drawn.patch)].into_iter().zip(most) {
+            let net = p.surface.count();
+            println!("{name}, {tol}: {net:?}, worst {:.5}, rms {:.5}", p.worst, p.rms);
+            assert!(p.vertices == 527 && p.worst <= tol && net[0] * net[1] <= most, "{name}, {tol}: {net:?}, worst {}", p.worst);
+        }
+        println!("drawn, {tol}: {:?}", drawn.uses);
+        assert_eq!(drawn.uses[0], Use::Used, "{tol}: {:?}", drawn.uses);
+        guides_followed("drawn", &drawn, &guides, tol);
+    }
+}
+
+/// The blade's surface is one layer: wherever it passes within the tolerance of a facet's middle, however far off in its
+/// parameters, it runs as the facet does, to 10 degrees. (Its vertices' distances do not tell: each is held by one layer
+/// or the other. Nor does the nearest point alone, which may be on the right one.) With the guides found and the curves
+/// drawn; `fit` alone has the one map, its border convex, and lays the notch flat: its surface doubles back beside it.
+#[test]
+fn a_notched_blade_is_one_layer() {
+    const GRID: usize = 60;
+    const NEAR: f64 = 1.0;
+    let w = Watch::none();
+    let (mesh, guides) = notched_blade();
+    let every = all(&mesh);
+    let (_, found) = fit_found(&mesh, &every, BLADE_TOL, 0, &w).unwrap_or_else(|e| panic!("found: {}", e.why()));
+    let drawn = fit_guided(&mesh, &every, BLADE_TOL, &guides, &w).unwrap_or_else(|e| panic!("drawn: {}", e.why()));
+    let doubled = [("found", &found.patch), ("drawn", &drawn.patch)].map(|(name, p)| {
+        let (s, dom) = (&p.surface, p.surface.domain());
+        let at = |k: usize, i: usize| dom[k][0] + (dom[k][1] - dom[k][0]) * i as f64 / GRID as f64;
+        let grid: Vec<([f64; 2], V3)> =
+            (0..=GRID).flat_map(|i| (0..=GRID).map(move |j| [i, j])).map(|[i, j]| [at(0, i), at(1, j)]).map(|uv| (uv, s.point(uv))).collect();
+        let turned = |t: usize| {
+            let c = mesh.centroids[t];
+            let feet = grid.iter().filter(|g| norm(sub(g.1, c)) < NEAR).filter_map(|g| s.nearest(c, Some(g.0)));
+            let on = feet.filter(|f| f.distance.abs() <= BLADE_TOL).filter_map(|f| s.normal_at(f.uv));
+            on.map(|n| degrees(n, mesh.normals[t])).fold(0.0, f64::max)
+        };
+        let count = (0..mesh.count).filter(|&t| turned(t) > 10.0).count();
+        println!("{name}: {:?}, a second layer over {count} facets of {}", s.count(), mesh.count);
+        count
+    });
+    assert_eq!(doubled, [0; 2], "facets with a second layer over them");
 }

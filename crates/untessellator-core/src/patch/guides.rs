@@ -58,7 +58,7 @@ use super::super::watch::{Watch, map_bytes, vec_bytes};
 use super::cut::{Crossing, cut};
 use super::{
     Fitted, MAX_UNKNOWNS, NONE, Natural, Patch, Points, Refused, Region, Rows, SOLVER_STEPS, Shape, bicgstab, cap, even, finished, fit, halved, key,
-    natural, region, region_held, shape, stopped, tightened, turned, walls, worst_of,
+    natural, region, region_held, seen, shape, stopped, tightened, turned, walls, worst_of,
 };
 use std::f64::consts::{PI, TAU};
 
@@ -186,7 +186,8 @@ pub struct Guided {
 /// With a wall among them the border is laid on its convex curve and, about the walls, half way to its own shape and in
 /// it ([`SHAPES`]): a border that turns into the face (a round notch in a side) is squeezed flat on a convex curve, and
 /// the net beside it twists. The fit that follows the most guides is kept; of those the smallest net; of equal nets
-/// another than the convex curve's only for a surface flatter in its parameters by more than [`FLATTER`].
+/// another than the convex curve's only for a surface flatter in its parameters by more than [`FLATTER`]. The map of the
+/// face as it is seen (patch/seen.rs) is tried last.
 ///
 /// # Errors
 /// What [`Refused`] says, with `Refused::Stopped` once the watch stopped. A guide that cannot be honoured is no error:
@@ -211,20 +212,33 @@ fn laid_best(mesh: &Mesh, facets: &[usize], tol: f64, near: bool, guides: &[Guid
     // a wall out of turn stays so: a side runs on to the border's corners on the convex curve alone, and about the walls
     // two on sides beside each other would pass for sides across
     let turned = |k: usize| best.as_ref().is_ok_and(|b| b.uses.get(k) == Some(&Use::Sides));
-    let given: Vec<usize> = watch.indices(guides.len()).filter(|&k| !turned(k)).collect();
-    let some: Vec<Guide> = watch.watched(&given).filter_map(|&k| guides.get(k).cloned()).collect();
+    let walled: Vec<usize> = watch.indices(guides.len()).filter(|&k| !turned(k)).collect();
     watch.check()?;
-    for quarters in SHAPES {
+    for layout in SHAPES {
         held.set(best.as_ref().map_or(0, Loose::bytes));
         let most = best.as_ref().map_or(0, Loose::follows);
+        // the face as it is seen lays no guide, so it says nothing of whether one can be: it is given those the best fit
+        // follows, all where no other layout holds the vertices
+        let given: Vec<usize> = match &best {
+            Ok(b) if layout == Layout::Seen => watch.indices(guides.len()).filter(|&k| b.uses.get(k) == Some(&Use::Used)).collect(),
+            _ => walled.clone(),
+        };
+        watch.check()?;
+        if given.is_empty() {
+            continue;
+        }
+        let some: Vec<Guide> = watch.watched(&given).filter_map(|&k| guides.get(k).cloned()).collect();
         // the net to beat, where the best follows any guide (else any that follows one is better)
         let beat = best.as_ref().ok().filter(|_| most > 0).map_or(usize::MAX, Loose::net);
         // (a draft's net is the finest reached: none to beat)
-        let fitted = laid(&some, Layout::Shaped(quarters), (!near).then_some(beat));
+        let fitted = laid(&some, layout, (!near).then_some(beat));
         watch.check()?;
         let Ok(mut fit) = fitted else { continue };
-        // its guides numbered as given
-        let mut uses = vec![Use::Sides; guides.len()];
+        // its guides numbered as given, the others as the best fit has them
+        let mut uses = match &best {
+            Ok(b) if layout == Layout::Seen => b.uses.clone(),
+            _ => vec![Use::Sides; guides.len()],
+        };
         for (&k, u) in watch.watched(given.iter().zip(&fit.uses)) {
             uses[k] = u.clone();
         }
@@ -239,6 +253,7 @@ fn laid_best(mesh: &Mesh, facets: &[usize], tol: f64, near: bool, guides: &[Guid
             Ok(_) if fit.follows() != most => fit.follows() > most,
             Ok(b) if near => fit.f.worst < (1.0 - FLATTER) * b.f.worst,
             Ok(b) if fit.net() != b.net() => fit.net() < b.net(),
+            Ok(_) if layout == Layout::Seen => false,
             Ok(b) => fit.bend(watch) < (1.0 - FLATTER) * b.bend(watch),
         };
         watch.check()?;
@@ -249,9 +264,9 @@ fn laid_best(mesh: &Mesh, facets: &[usize], tol: f64, near: bool, guides: &[Guid
     best
 }
 
-/// The shapes [`fit_guided`] lays a border with walls in beside its convex curve, in quarters from a rectangle to its
-/// own ([`Layout::Shaped`]).
-const SHAPES: [u8; 2] = [2, 4];
+/// What [`fit_guided`] lays beside the border's convex curve: with walls, the border half way from a rectangle to its
+/// own shape and in it ([`Layout::Shaped`]); and the face as it is seen, kept for more guides or a smaller net alone.
+const SHAPES: [Layout; 3] = [Layout::Shaped(2), Layout::Shaped(4), Layout::Seen];
 
 /// The share by which a surface laid in one of [`SHAPES`] must be flatter in its parameters to be kept for another of as
 /// many guides and as small a net.
@@ -318,6 +333,9 @@ pub(super) enum Layout {
     Own {
         bent: bool,
     },
+    /// No border laid: the map is the face as it is seen (patch/seen.rs), turned so the guides lie the way they run, and
+    /// the guides are lines of one parameter by the fit alone.
+    Seen,
 }
 
 /// A guide on the region: its way, its vertices (the region's, in order), whether it is a wall (its edges the outer
@@ -476,6 +494,16 @@ pub(super) fn guided_loose(
         return Err(Refused::Unsolved);
     }
     let found = layout != Layout::Drawn;
+    let mut seen_held = watch.charge("a patch's map as it is seen");
+    let seen = if layout == Layout::Seen {
+        let Some(uv) = seen::seen(laid_on, &r.tris, watch)? else { return Err(Refused::Unsolved) };
+        if seen_held.set(vec_bytes(&uv)) {
+            watch.check()?;
+        }
+        Some(uv)
+    } else {
+        None
+    };
     let nat = natural(laid_on, &s, found, steps, watch)?;
     let (cap, whole) = cap(r.points.len(), most);
     // each round fits with the guides still used; one the surface cannot follow within the tolerance (the fit refused
@@ -485,22 +513,31 @@ pub(super) fn guided_loose(
     let mut nearest: Option<Refused> = None;
     loop {
         watch.check()?;
-        let Some(uv) = guided_map(
-            laid_on,
-            &r.tris,
-            &s,
-            &nat,
-            &runs,
-            &mut uses,
-            match layout {
-                Layout::Shaped(q) => Some(walls::Squared { share: 0.25 * f64::from(q.min(4)), bent: false }),
-                Layout::Own { bent } => Some(walls::Squared { share: 1.0, bent }),
-                _ => None,
-            },
-            steps,
-            watch,
-        )?
-        else {
+        let map = if let Some(uv) = &seen {
+            if guides.is_empty() {
+                let cap = beat.map_or(cap, |b| cap.min(b));
+                let f = halved(Points::of(&r.points), &r.tris, uv.clone(), &[], tol, near, cap, whole, watch)?;
+                return Ok(Loose { r, tail: Vec::new(), f, lines: Vec::new(), ids: Vec::new(), uses, tol });
+            }
+            seen_with(uv, &runs, &mut uses, watch)?
+        } else {
+            guided_map(
+                laid_on,
+                &r.tris,
+                &s,
+                &nat,
+                &runs,
+                &mut uses,
+                match layout {
+                    Layout::Shaped(q) => Some(walls::Squared { share: 0.25 * f64::from(q.min(4)), bent: false }),
+                    Layout::Own { bent } => Some(walls::Squared { share: 1.0, bent }),
+                    _ => None,
+                },
+                steps,
+                watch,
+            )?
+        };
+        let Some(uv) = map else {
             // (compared with a fit without guides, which this would be again)
             if beat.is_some() {
                 return Err(Refused::Unsolved);
@@ -532,8 +569,8 @@ pub(super) fn guided_loose(
         // a break's level the map's: its vertices tied to one value (or the border's, where it reaches the border)
         let mut lines: Vec<Line> = watch.map(&used, |run| {
             let jump = guides.get(run.guide).is_some_and(|g| g.jump);
-            // (one drawn over the facets may not be tied: its middle level)
-            let level = if along.is_some() {
+            // (one drawn over the facets may not be tied, nor any on the face as it is seen: its middle level)
+            let level = if along.is_some() || seen.is_some() {
                 let sum: f64 = watch.watched(&run.verts).filter_map(|&v| uv.get(v as usize)).map(|p| p[run.way.held()]).sum();
                 Some(sum / run.verts.len().max(1) as f64)
             } else {
@@ -844,6 +881,41 @@ pub(super) fn guided_map(
         }
         return Ok(Some(uv));
     }
+}
+
+/// The map `uv` of the face as it is seen, turned a quarter where that lays the guides still used nearer their ways (its u
+/// is the way the face is longest, whatever the guides call that). A guide that turns back along its way there is let go
+/// (`Use::Folds`): one line of one parameter through it would double the surface. None where no guide is left.
+fn seen_with(uv: &[[f64; 2]], runs: &[Run], uses: &mut [Use], watch: &Watch) -> Result<Option<Vec<[f64; 2]>>, Refused> {
+    let place = |v: &u32| uv.get(*v as usize).copied().unwrap_or([f64::NAN; 2]);
+    let mut off = 0.0;
+    for run in watch.watched(runs).filter(|run| uses.get(run.guide) == Some(&Use::Used)) {
+        if let (Some(p), Some(q)) = (run.verts.first().map(place), run.verts.last().map(place)) {
+            let k = run.way.held();
+            off += (q[k] - p[k]).abs() - (q[1 - k] - p[1 - k]).abs();
+        }
+    }
+    let quarter = off > 0.0;
+    let mut any = false;
+    for run in watch.watched(runs) {
+        let Some(u) = uses.get_mut(run.guide).filter(|u| **u == Use::Used) else { continue };
+        // (turned a quarter, the way it runs is the other of the map's)
+        let k = if quarter { run.way.held() } else { 1 - run.way.held() };
+        let (mut on, mut back) = (false, false);
+        for (a, b) in watch.watched(run.verts.iter().zip(run.verts.iter().skip(1))) {
+            let d = place(b)[k] - place(a)[k];
+            on |= d > 0.0;
+            back |= !(d > 0.0);
+        }
+        if on && back {
+            *u = Use::Folds;
+        } else {
+            any = true;
+        }
+    }
+    let turned = watch.map(uv, |p| if quarter { [-p[1], p[0]] } else { *p });
+    watch.check()?;
+    Ok(any.then_some(turned))
 }
 
 /// The turn that lays the guides `live` along their axes: each one's chord (first vertex to last) in the natural map
@@ -1165,7 +1237,7 @@ fn solve_tied(s: &Shape, value: &[f64], class: &[u32], n: usize, steps: usize, w
 /// along one guide lies along it at one level: its zero area is the guide's, not a fold. `whole`: the facets judged,
 /// the region's own where `r` is it cut along its guides: the fit takes none of the pieces, and a sliver among them
 /// turned over by a guide's tie says nothing of the facet it is of.
-fn folds(r: &Region, whole: &[[u32; 3]], uv: &[[f64; 2]], runs: &[Run], live: &[usize], watch: &Watch) -> Result<bool, Refused> {
+pub(super) fn folds(r: &Region, whole: &[[u32; 3]], uv: &[[f64; 2]], runs: &[Run], live: &[usize], watch: &Watch) -> Result<bool, Refused> {
     let nv = r.points.len();
     // each vertex's guide of each way and its place along it
     let mut pos = [vec![(NONE, 0u32); nv], vec![(NONE, 0u32); nv]];

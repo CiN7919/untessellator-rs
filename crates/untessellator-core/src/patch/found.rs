@@ -73,7 +73,8 @@ const SAME_BEND: f64 = 1e-6;
 /// first): without guides ([`fit`](super::fit)); with the border's corners found and the rest of it on arcs
 /// ([`fit_guided`](super::fit_guided)); with the border laid from a rectangle towards its own shape about the walls, a
 /// quarter of the way at a time (patch/walls.rs, `square`); and with the border in its own shape and none of the walls
-/// held as a line, the walls straight or in their own shape too (`Layout::Own`). The guides and the fit; none where a fit that holds no guide is kept.
+/// held as a line, the walls straight or in their own shape too (`Layout::Own`); and from the face as it is seen
+/// (patch/seen.rs), kept for a smaller net alone. The guides and the fit; none where a fit that holds no guide is kept.
 ///
 /// # Errors
 /// As [`fit`](super::fit): what it says where no fit is made.
@@ -161,6 +162,14 @@ pub fn fit_found(mesh: &Mesh, facets: &[usize], tol: f64, minor: usize, watch: &
         }
         watch.check()?;
     }
+    // and the face as it is seen, for a smaller net alone: a border with a notch keeps it there
+    if let Ok(seen) = laid(&[], Layout::Seen, net(&best)) {
+        watch.check()?;
+        if best.0.as_ref().map_or(true, |b| seen.net() < b.net()) {
+            offer(seen, false, &mut best);
+        }
+    }
+    watch.check()?;
     let (kept, with) = best;
     let guided = kept?.closed(true, watch)?;
     Ok(if with { (guides, guided) } else { (Vec::new(), Guided { uses: Vec::new(), levels: Vec::new(), ..guided }) })

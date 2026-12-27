@@ -43,6 +43,10 @@ pipeline and no command-line flag makes one.
   shape, the last two with no wall held as a line (`Layout::Own`: the walls straight, then in their own shape too,
   which lays a flat face as its own plane, square to its sides); of equal nets the surface flattest in its parameters,
   `Loose::bend`).
+- `patch/seen.rs`: the map as the face is seen along its facets' mean normal, its long bend straightened
+  (`Layout::Seen`), tried last by `fit_found` and `fit_guided` and kept there for a smaller net (or more guides) alone: a
+  convex border lays a notch flat, and the surface beside it may double back over the face, each vertex held by one
+  layer or the other. None where a facet is seen from behind. `fit` and `fit_drawn` do not try it.
 - `patch/unsure.rs`: `between`, how far a patch made moves between its vertices when its net is fitted to them again with
   a hundredth of the fairing: where the net is about as fine as the vertices they do not tell the surface between them,
   though each is held. Past `UNSURE` tolerances the page says so. It changes no fit, refuses none and is not saved.
