@@ -1,8 +1,17 @@
 # Working on untessellator-rs
 
-Rules for coding agents (and people). The details are on demand:
-- **`docs/agents/core.md`**: read before changing `crates/` (what each crate holds, no-panic and watch rules in full, the tolerance).
-- **`docs/agents/testing.md`**: read before running or changing tests, baselines, the work checks, hints or test data (tiers, what the gate checks, the work checks and their reference, comparing two builds with `ci/perf.sh`, the sets, adding parts).
+Rules for coding agents (and people). The details are in `docs/agents/`: read what the task needs before starting, and
+whole (where a tool cuts a file short, read it by `offset` and `limit`).
+
+| Before | Read |
+|---|---|
+| changing `crates/` | `core.md` (what each crate holds), `safety.md` (no panics, the watch, the tolerance) |
+| changing patches or extrusions | `patches.md` too |
+| changing `web/` | `web.md` |
+| running or changing tests or the gate | `testing.md` |
+| changing baselines, hints or test data, adding parts | `baselines.md` |
+| acting on a failed work check, changing a budget | `work.md` |
+| `ci/perf.sh`, `ci/seam-check.sh` (on request only) | `on-request.md` |
 
 ## CI before every commit, push and release
 
@@ -71,7 +80,8 @@ the regions' own tolerances, not `tol=` hints. Core comments explain geometry, n
 ## Test data
 
 Don't modify `testdata/`, `stls_collection/`, `stls_collection_private/` or `gallery/`. Never copy private meshes
-into a public repository. Adding parts or moving a submodule: see `docs/agents/testing.md`.
+into a public repository. Adding parts or moving a submodule: see
+`docs/agents/baselines.md`.
 
 ## Context
 
