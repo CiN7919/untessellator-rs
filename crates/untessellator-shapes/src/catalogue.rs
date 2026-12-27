@@ -145,6 +145,9 @@ pub const CHANGES: &[Param] = &[
     Param { id: "seed", name: "Seed", unit: "", default: 1.0, min: 0.0, max: 1_000_000.0, whole: true },
     Param { id: "scale", name: "Scale", unit: "", default: 1.0, min: 0.0001, max: 1000.0, whole: false },
     deg("tilt", "Turned about x, then z", 0.0, -360.0, 360.0),
+    deg("rx", "Rotated about x", 0.0, -360.0, 360.0),
+    deg("ry", "then about y", 0.0, -360.0, 360.0),
+    deg("rz", "then about z", 0.0, -360.0, 360.0),
     Param { min: -10_000.0, ..mm("x", "Moved along x", 0.0) },
     Param { min: -10_000.0, ..mm("y", "Moved along y", 0.0) },
     Param { min: -10_000.0, ..mm("z", "Moved along z", 0.0) },
@@ -870,7 +873,7 @@ pub fn made(shape: usize, values: &[f64]) -> Result<Soup, String> {
     let (own, changes) = values.split_at(shape.params.len());
     checked(shape.params, own)?;
     checked(CHANGES, changes)?;
-    let [split, from, to, flip, noise, shuffle, seed, scale, tilt, x, y, z] = *changes else { return Err(odd()) };
+    let [split, from, to, flip, noise, shuffle, seed, scale, tilt, rx, ry, rz, x, y, z] = *changes else { return Err(odd()) };
     need(from <= to, "the edges' splits must begin before they end")?;
     // each edge split adds a facet to each of its two, three edges a facet
     let facets = (shape.facets)(own) * (1.0 + 3.0 * split);
@@ -897,6 +900,9 @@ pub fn made(shape: usize, values: &[f64]) -> Result<Soup, String> {
     }
     if tilt != 0.0 {
         s = s.turned(tilt);
+    }
+    if [rx, ry, rz] != [0.0; 3] {
+        s = s.rotated([rx, ry, rz]);
     }
     if [x, y, z] != [0.0; 3] {
         s = s.moved([x, y, z]);
@@ -1162,6 +1168,25 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// About x, then y, then z, each counter-clockwise from its end, before the shape is moved; a quarter turn is exact,
+    /// and a closed shape stays closed at any angle.
+    #[test]
+    fn a_shape_is_rotated_about_each_axis_in_turn() {
+        let plain = of("box", &[]).unwrap();
+        let as_told = |set: &[(&str, f64)], f: &dyn Fn(P3) -> P3| {
+            assert!(of("box", set).unwrap().0 == plain.clone().map(f).0, "{set:?}");
+        };
+        as_told(&[("rx", 90.0)], &|[x, y, z]| [x, -z, y]);
+        as_told(&[("ry", 90.0)], &|[x, y, z]| [z, y, -x]);
+        as_told(&[("rz", 90.0)], &|[x, y, z]| [-y, x, z]);
+        as_told(&[("rx", 90.0), ("ry", 90.0)], &|[x, y, z]| [y, -z, -x]);
+        as_told(&[("rx", 90.0), ("rz", 90.0), ("x", 5.0)], &|[x, y, z]| [z + 5.0, x, y]);
+        assert_eq!(of("cup", &[("rx", 30.0), ("rz", 30.0)]).unwrap().0, of("cup", &[("tilt", 30.0)]).unwrap().0);
+        for id in ["box", "torus", "ellipsoid-hole"] {
+            assert_eq!(open(&of(id, &[("rx", 17.0), ("ry", -48.0), ("rz", 200.0)]).unwrap(), id), 0, "{id}");
         }
     }
 

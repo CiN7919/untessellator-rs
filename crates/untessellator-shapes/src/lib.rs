@@ -131,6 +131,15 @@ impl Soup {
         self.map(|[x, y, z]| [x, c * y - s * z, s * y + c * z]).map(|[x, y, z]| [c * x - s * y, s * x + c * y, z])
     }
 
+    /// Rotated about the x axis, then the y, then the z (each through the origin, counter-clockwise seen from its end) by
+    /// these degrees.
+    pub fn rotated(self, deg: V3) -> Soup {
+        let [(sx, cx), (sy, cy), (sz, cz)] = deg.map(|d| d.to_radians().sin_cos());
+        self.map(|[x, y, z]| [x, cx * y - sx * z, sx * y + cx * z])
+            .map(|[x, y, z]| [cy * x + sy * z, y, cy * z - sy * x])
+            .map(|[x, y, z]| [cz * x - sz * y, sz * x + cz * y, z])
+    }
+
     /// Its facets as a mesh. Panics where the coordinates are not whole facets: a bug of the caller's.
     pub fn mesh(&self) -> Mesh {
         Mesh::new(self.0.clone()).unwrap()

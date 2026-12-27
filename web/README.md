@@ -465,7 +465,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     a closed plate, its border a crease all round, so Edit's Add patch takes exactly the face; at 0 it is the face
     alone. The hole in the piece of an ellipsoid may be moved off its middle, over its border too, where it is a bite of
     a side or a corner; one that would cut the piece apart is refused. Any may then have its edges split (on the chord), its diagonals flipped, its
-    corners moved by noise, its facets shuffled (each drawn from the seed), and be scaled, turned and moved. Most are open
+    corners moved by noise, its facets shuffled (each drawn from the seed), and be scaled, turned, rotated about x, y and z in turn (through the origin) and moved. Most are open
     surfaces, for the painting rather than a solid; the boxes, the plates, the whole torus and the whole sphere are closed. The file is named
     by the shape and the numbers that are not its defaults; the numbers last used are remembered (`localStorage`). The
     dialog lists the shapes (basic primitives, primitives joined, curved faces, each under its heading), the parameters of the one chosen and a preview side by side; the preview is made anew by the
