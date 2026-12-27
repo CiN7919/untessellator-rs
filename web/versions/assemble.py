@@ -4,6 +4,10 @@ a folder named by its tag, master's in master/, the release picker (versions.js)
 versions.json, the list it shows; and offline.js, the service worker that keeps a page opened for use without a
 network, with offline.json, the files of each page.
 
+A browser keeps each file of the site for a while by itself, so after a deploy it may have some files of the page before
+and some of the new one. So the page at an address that changes what it shows (the root, master/) loads its files from a
+folder that never does: the latest release's own, and one named by its build for master's.
+
   web/versions/assemble.py <sites> <releases.json> <out>
 
 <sites> has a folder per release, named by its tag, as web/site.sh built it (web/versions/sites.sh gathers them);
@@ -36,6 +40,17 @@ def files_of(site):
     return {n: sha(site / n) for n in names if n not in NOT_KEPT and not n.rpartition('/')[2].startswith('.')}
 
 
+def loading_from(html, folder, files):
+    """The page loading its own files (`files`: their paths beside it) from `folder` instead."""
+    def there(m):
+        path = m[2]
+        own = path in files or path.endswith('/') and any(f.startswith(path) for f in files)
+        return f'{m[1]}./{folder}{path}"' if own else m[0]
+    # src and href, then the import map's addresses
+    html = re.sub(r'(\b(?:src|href)=")(?:\./)?([^"]+)"', there, html)
+    return re.sub(r'(:\s*")\./([^"]+)"', there, html)
+
+
 def with_picker(html, src, tag, build):
     """The page with the picker's script as the last thing in its body."""
     at = html.rfind('</body>')
@@ -64,24 +79,34 @@ def assemble(sites, releases, out):
     # each page of the site: its folder there, its own files, and its build, told from what they hold
     pages = {}
 
-    def lay(tag, folder, src):
+    def build_of(files):
+        return hashlib.sha256(json.dumps(files).encode()).hexdigest()[:16]
+
+    def lay(tag, folder, src, own=''):
+        """The page of `tag` in `folder`, its files but index.html loaded from `own`, a folder beside it."""
         files = files_of(sites / tag)
-        build = hashlib.sha256(json.dumps(files).encode()).hexdigest()[:16]
+        build = build_of(files)
         page = out / folder / 'index.html'
-        page.write_text(with_picker(page.read_text(encoding='utf-8'), src, tag, build), encoding='utf-8')
-        pages[folder] = {'build': build, 'files': {folder + n: sha(out / folder / n) for n in files}}
+        html = (sites / tag / 'index.html').read_text(encoding='utf-8')
+        if own:
+            html = loading_from(html, own, files)
+        page.write_text(with_picker(html, src, tag, build), encoding='utf-8')
+        paths = [folder + (n if n == 'index.html' else own + n) for n in files]
+        pages[folder] = {'build': build, 'files': {p: sha(out / p) for p in paths}}
 
     for r in shown:
         tag = r['tagName']
         # (an error when the root has a file or folder of that name)
         shutil.copytree(sites / tag, out / tag)
         lay(tag, f'{tag}/', '../versions.js')
-    lay(latest, '', 'versions.js')
+    # (the root keeps its own copy of the files too, for a page the browser kept from before they were loaded from there)
+    lay(latest, '', 'versions.js', f'{latest}/')
     master = None
     if (sites / 'master' / 'index.html').is_file():
-        shutil.copytree(sites / 'master', out / 'master')
-        lay('master', 'master/', '../versions.js')
-        master = json.loads((out / 'master' / 'pkg' / 'build.json').read_text(encoding='utf-8'))
+        own = build_of(files_of(sites / 'master'))
+        shutil.copytree(sites / 'master', out / 'master' / own)
+        lay('master', 'master/', '../versions.js', f'{own}/')
+        master = json.loads((sites / 'master' / 'pkg' / 'build.json').read_text(encoding='utf-8'))
     for name in ('versions.js', 'offline.js'):
         shutil.copy(here / name, out / name)
     listed = {'latest': latest, 'versions': [

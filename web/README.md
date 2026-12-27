@@ -502,8 +502,10 @@ The painting runs on one thread, as the CLI's does; WebAssembly makes it somewha
 
 `.github/workflows/pages.yml` serves the page of every release that has one, and master's: the latest release's at
 `https://<owner>.github.io/untessellator-rs/`, each release's under its tag (`/v0.6.0/`),
-master's under `/master/`. It runs on each release published, on each push to master that changes what the page is
-built from, or by hand (Actions > Pages > Run workflow). Once, in the repository's Settings > Pages, set Source to
+master's under `/master/`. It runs on each push to master that changes what the page is
+built from, on each release published (which starts it by hand, as below: a deploy by the release's own run is reported
+done but not served when master deployed the same commit before, actions/deploy-pages#383), or by hand (Actions > Pages >
+Run workflow). It ends once the site serves what it built, and fails when it does not. Once, in the repository's Settings > Pages, set Source to
 "GitHub Actions". A picker beside the title goes from one release's page to another's; the part open is not carried
 over (it asks first), but a model edited is kept in the browser, and any release that has the storage opens it (above). In `web/versions/`:
 
@@ -512,7 +514,9 @@ over (it asks first), but a model edited is kept in the browser, and any release
   `site-<tag>.tar.gz`; to have it built again, delete the asset and run the workflow by hand. A release from before
   `web/` has no page and is passed over.
 - `assemble.py` lays them out as one site (a deploy replaces it whole), with `versions.json`, the list of releases,
-  and the picker's script tag in every page, so that a page released before the picker has it too.
+  and the picker's script tag in every page, so that a page released before the picker has it too. A browser keeps each
+  file for some minutes by itself, so after a deploy it could run a new page on an old script: the root's page loads its
+  files from the latest release's folder, and master's from one named by its build, whose files never change.
 - `versions.js` is the picker, one copy at the site's root.
 - `offline.js` is the site's service worker, beside it: a page opened online once is kept whole in the browser and
   opens without a network (the picker then lists the releases kept). `offline.json`, written by `assemble.py`, says the

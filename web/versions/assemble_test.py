@@ -42,8 +42,9 @@ class Assemble(unittest.TestCase):
         pages = self.pages()
         self.assertEqual(set(pages), {'', 'v1.0.0/', 'v1.1.0/', 'master/'})
         for folder, page in pages.items():
-            # every file the page loads, as the site serves it, and no other page's
-            self.assertEqual(set(page['files']), {f'{folder}index.html', f'{folder}pkg/build.json', 'versions.js', 'versions.json'})
+            # every file the page loads, as the site serves it, from where it loads it, and no other page's
+            own = {'': 'v1.1.0/', 'master/': f'master/{page["build"]}/'}.get(folder, folder)
+            self.assertEqual(set(page['files']), {f'{folder}index.html', f'{own}pkg/build.json', 'versions.js', 'versions.json'})
             for path, sha in page['files'].items():
                 self.assertEqual(hashlib.sha256((self.out / path).read_bytes()).hexdigest(), sha, path)
         # a build is told by what its files hold: the latest's the same at the root, another's another
@@ -88,6 +89,29 @@ class Assemble(unittest.TestCase):
                                                  'date': '2026-04-02', 'path': 'master/', 'prerelease': False})
         self.assertIn('data-version="v1.0.0"', (self.out / 'index.html').read_text())
         self.assertIn('data-version="master"', (self.out / 'master' / 'index.html').read_text())
+
+    def test_files_of_two_builds_never_mixed(self):
+        # what a page names: its own files, and what is none of them
+        html = ('<link rel="stylesheet" href="style.css"><script type="importmap">{{ "imports": {{ "three": "./vendor/three.js", '
+                '"three/addons/": "./vendor/addons/" }} }}</script><a href="https://example.com/app.js">{}</a><a href="other.html"></a>'
+                '<script type="module" src="app.js"></script></body>')
+        for tag in ('v1.0.0', 'master'):
+            self.site(tag, html)
+            for n in ('style.css', 'app.js', 'vendor/three.js', 'vendor/addons/a.js'):
+                (self.sites / tag / n).parent.mkdir(parents=True, exist_ok=True)
+                (self.sites / tag / n).write_text(f'{tag} {n}')
+        assemble(self.sites, [release('v1.0.0', '2026-02-01', latest=True)], self.out)
+        build = self.pages()['master/']['build']
+        for page, own in (('', 'v1.0.0'), ('master/', build)):
+            text = (self.out / page / 'index.html').read_text()
+            for there in (f'href="./{own}/style.css"', f'"three": "./{own}/vendor/three.js"', f'"three/addons/": "./{own}/vendor/addons/"',
+                          f'src="./{own}/app.js"', 'href="https://example.com/app.js"', 'href="other.html"'):
+                self.assertIn(there, text)
+            for n in ('style.css', 'app.js', 'vendor/three.js', 'vendor/addons/a.js'):
+                self.assertTrue((self.out / page / own / n).is_file())
+                self.assertIn(f'{page}{own}/{n}', self.pages()[page]['files'])
+        # a release's own page, at an address that never changes what it shows, loads what is beside it
+        self.assertIn('src="app.js"', (self.out / 'v1.0.0' / 'index.html').read_text())
 
     def test_latest_without_a_page(self):
         self.site('v1.0.0')

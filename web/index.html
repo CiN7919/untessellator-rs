@@ -15,9 +15,13 @@
 <script>
   // the page's script failing to load or start (a missing file, an old browser) is said where the status goes
   const say = (text) => { const el = document.getElementById('status'); if (el) { el.textContent = text; el.className = 'status error'; } };
-  addEventListener('error', (e) => say(`The page's script failed: ${e.message || (e.target && e.target.src) || 'a file did not load'}${e.filename ? ` (${e.filename.split('/').pop()}:${e.lineno})` : ''}`), true);
-  addEventListener('unhandledrejection', (e) => say(`The page's script failed: ${(e.reason && (e.reason.message || e.reason)) || 'a promise was rejected'}`));
-  addEventListener('load', () => setTimeout(() => { if (!window.untessellatorReady) say("The page's script did not start, so opening a file does nothing. See the browser's console (F12) for why."); }, 4000));
+  // an error before the script has run through (untessellatorStarted) stops it: that first one is kept, not those that
+  // follow from it. A reload mends what a browser's mix of old and new files broke
+  let first = false;
+  const failed = (text) => { if (window.untessellatorStarted) return say(text); if (!first) say(`${text}. Reload the page`); first = true; };
+  addEventListener('error', (e) => failed(`The page's script failed: ${e.message || (e.target && e.target.src) || 'a file did not load'}${e.filename ? ` (${e.filename.split('/').pop()}:${e.lineno})` : ''}`), true);
+  addEventListener('unhandledrejection', (e) => failed(`The page's script failed: ${(e.reason && (e.reason.message || e.reason)) || 'a promise was rejected'}`));
+  addEventListener('load', () => setTimeout(() => { if (!window.untessellatorReady && !first) say("The page's script did not start, so opening a file does nothing. See the browser's console (F12) for why."); }, 4000));
   // a file chosen before the page's script runs (or when it never does): said at once
   addEventListener('change', (e) => { if (e.target.id === 'file' && !window.untessellatorReady) say("A file was chosen, but the page's script is not running: nothing can read it. See the browser's console (F12)."); }, true);
 </script>

@@ -2833,6 +2833,7 @@ edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasm
 // ── the Barriers state (barriers.js): seam lines drawn by hand over the part, the mesh's creases shown ──
 barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, curve, lines, meetLeave, brep, editOf: () => edit, partSize: () => partSize, paintTol: () => S.info?.tol || fieldNum('tol') || 0, touched: () => keep.touched('barriers'), cornersHash: store.cornersHash });
 stepButton();
-// started: the status says so (until now it read "Starting…", from the page)
+// started: the status says so (until now it read "Starting…", from the page), and the page's errors are each their own
+window.untessellatorStarted = true;
 status('Ready: open an STL or OpenCTM file, or try the sample bracket.');
 storageShow(true);
