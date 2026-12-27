@@ -1,6 +1,6 @@
 [package]
 name = "untessellator"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 rust-version = "1.95"
 description = "Untessellator's command-line tools: load an STL, auto-paint it into face groups, fit planes, cylinders, cones, spheres and tori, and write the part as a STEP solid."
@@ -20,8 +20,8 @@ name = "untessellator-validate"
 path = "src/bin/validate.rs"
 
 [dependencies]
-untessellator-core = { path = "crates/untessellator-core", version = "0.6.1" }
-untessellator-export = { path = "crates/untessellator-export", version = "0.6.1" }
+untessellator-core = { path = "crates/untessellator-core", version = "0.6.2" }
+untessellator-export = { path = "crates/untessellator-export", version = "0.6.2" }
 
 [features]
 # the painting's decisions recorded step by step (untessellator-core's `steps`): for its test (tests/steps.rs) and

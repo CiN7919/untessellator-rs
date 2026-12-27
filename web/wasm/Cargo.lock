@@ -44,11 +44,11 @@ dependencies = [
 
 [[package]]
 name = "untessellator-core"
-version = "0.6.1"
+version = "0.6.2"
 
 [[package]]
 name = "untessellator-export"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "openctm",
  "untessellator-core",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "untessellator-web"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "untessellator-core",
  "untessellator-export",
