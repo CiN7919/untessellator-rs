@@ -1713,10 +1713,9 @@ fn a_strip_with_a_plus_and_a_less_cut_through() {
 /// The same strips with a round hole centred on the middle of their top arc (`shapes::strips_bitten`), so that the long
 /// side of the border is two pieces with the hole's half circle between them: the patch that finds its own guides is no
 /// farther off for it and its net runs along the strip, and the extrusion follows both pieces with any set of the border.
-/// The patch with guides drawn follows the ends, the whole arc and one piece of the bitten one on the smallest net there
-/// is, no farther off between the vertices than at them: on a convex border, the hole's half circle squeezed flat, it let
-/// guides go, its net twisted and lay twelve times the tolerance off between them. The other piece it does not
-/// follow: a second U wall is the side across from the first.
+/// The patch with guides drawn follows every one, the bitten arc's two pieces on one side at one level, on the smallest
+/// net there is, no farther off between the vertices than at them: on a convex border, the hole's half circle squeezed flat, it let
+/// guides go, its net twisted and lay twelve times the tolerance off between them.
 #[test]
 fn a_strip_with_a_hole_over_the_middle_of_its_arc() {
     let w = Watch::none();
@@ -1748,9 +1747,12 @@ fn a_strip_with_a_hole_over_the_middle_of_its_arc() {
                     patch.patch.surface.count() == [4, 4] && turned[0] < 0.5 && turned[1] < 0.7,
                     "patch, {what}: its net turned by {turned:?} degrees"
                 );
-                assert!(patch.patch.worst <= 0.002 && far(&patch) <= 0.001, "patch, {what}: {} {}", patch.patch.worst, far(&patch));
-                let left = patch.uses.iter().filter(|u| **u != Use::Used).count();
-                assert!(left <= usize::from(set.contains("bitten") || lines.len() > 2), "patch, {what}: {:?}", patch.uses);
+                assert!(patch.patch.worst <= 0.001 && far(&patch) <= 0.001, "patch, {what}: {} {}", patch.patch.worst, far(&patch));
+                assert!(patch.uses.iter().all(|u| *u == Use::Used), "patch, {what}: {:?}", patch.uses);
+                if set.contains("bitten") {
+                    let [Some(a), Some(b)] = patch.levels[..] else { panic!("patch, {what}: {:?}", patch.levels) };
+                    assert!((a - b).abs() < 0.001, "patch, {what}: its pieces at {a} and {b}");
+                }
             }
             let swept = super::fit_extruded_along(&s.mesh, &every, 0.005, &guides, &w).unwrap_or_else(|e| panic!("extrusion, {what}: {}", e.why()));
             let d = normalize(swept.patch.surface.extrusion().expect("an extrusion"));

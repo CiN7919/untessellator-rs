@@ -79,13 +79,13 @@ both ways. A person sees the surface's own lines. Drawn as guides, they lay the 
 No guides: exactly `fit` (a test holds the two equal), and so when none is used. Everything not said here is the
 fit of RFC 0005.
 
-With a wall among the guides the border is laid three ways: on the convex curve of section 3.1, and about the walls half
-way to its own shape and in it (section 8.5's steps). A side with a round notch in it is squeezed flat on a convex curve:
-guides were let go and the net twisted, off the facets between the vertices by up to twelve tolerances. Kept is the fit
-that follows the most guides, then the smallest net, then (by a thousandth at least) the surface flattest in its
-parameters. Two walls in line on one side, a notch between them, are still taken for two sides across from each other:
-one of them is let go. (The tables of section 8 were
-measured before this, on the convex curve alone.)
+With a wall among the guides the border is laid three ways: on the convex curve of section 3.1, and about the walls
+half way to its own shape and in it (section 8.5's steps). A side with a round notch in it is squeezed flat on a
+convex curve: guides were let go and the net twisted, off the facets between the vertices by up to twelve tolerances.
+Kept is the fit that follows the most guides, then the smallest net, then (by a thousandth at least) the surface
+flattest in its parameters. Two walls of one way are on one side, a notch between them, where the border runs the same
+way along both, and across from each other where it has turned back. (The tables of section 8 were measured before
+this, on the convex curve alone.)
 
 1. **The guides on the region.** Each guide's points are matched to the region's welded vertices; its longest run of
    consecutive vertices joined by inner edges (edges of two of the region's facets) is the guide. None: `Outside`. A

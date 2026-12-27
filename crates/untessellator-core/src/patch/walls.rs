@@ -12,6 +12,9 @@
 //! - with the border's own corners found (`Natural::corners`, three or more) a wall's side runs on to the border's corners
 //!   either side of it, convex or not, as the natural map's polygon has it: a wall marked on part of a straight stretch
 //!   does not bend the rest of it away. Two walls of one way on one stretch are then on one side;
+//! - two walls of one way, one after the other, are on one side too where the border runs the same way along both (it has
+//!   turned by less than an eighth from the one to the other): the side has a notch in it. On the convex curve the notch
+//!   lies flat on the side between them; in the border's own shape it stays a notch;
 //! - a gap lies on an arc that turns by its share of the border, as on the circle, but by no more than keeps the curve
 //!   convex where it meets the walls. With the corners found the arc's points at the convex ones are joined by straight sides instead, as the natural map's polygon is.
 //!
@@ -24,7 +27,7 @@ use super::super::painting::BEND_MAX;
 use super::super::watch::{Watch, vec_bytes};
 use super::guides::{GAP_FLOOR, Run, Use, Way};
 use super::{NONE, Natural, Refused, Region, Shape};
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 /// An arc turning less than this is laid as its chord: its radius would be past what the numbers hold.
 const STRAIGHT: f64 = 1e-6;
@@ -40,6 +43,8 @@ struct Side {
     to: usize,
     side: usize,
     long: f64,
+    /// The next wall round the border is in line with it, on the same side of the box: a notch between them.
+    in_line: bool,
 }
 
 /// What a stretch of the border is laid on: a straight side, or an arc about `center` from angle `from` turning `sweep`.
@@ -151,7 +156,31 @@ pub(super) fn walled(
         Vec::new()
     };
     watch.check()?;
-    let sides = match sides_of(runs, live, m, &turns, &place_of, &long, watch)? {
+    // each edge's direction (edge i from place i on), and the whole turn
+    let mut heading = vec![0.0; m + 1];
+    for i in watch.indices(m) {
+        heading[i + 1] = heading[i] + PI - s.angles.get(outer[(i + 1) % m] as usize).copied().unwrap_or(PI);
+    }
+    watch.check()?;
+    if held.set(vec_bytes(&place) + vec_bytes(&uv) + vec_bytes(&heading)) {
+        watch.check()?;
+    }
+    // the mean direction of the border from place a on to place b, by length
+    let runs_at = |a: usize, b: usize| {
+        let (mut sum, mut whole) = (0.0, 0.0);
+        for k in watch.indices((b + m - a) % m) {
+            let e = (a + k) % m;
+            let l = along[e + 1] - along[e];
+            sum += l * (heading[e] + if e < a { heading[m] } else { 0.0 });
+            whole += l;
+        }
+        if whole > 0.0 { sum / whole } else { heading[a] }
+    };
+    let in_line = |a: &Side, b: &Side| {
+        let on = if b.from < a.from { heading[m] } else { 0.0 };
+        (runs_at(b.from, b.to) + on - runs_at(a.from, a.to)).abs() < FRAC_PI_4
+    };
+    let sides = match sides_of(runs, live, m, &turns, squared.is_none(), &in_line, &place_of, &long, watch)? {
         Ok(sides) => sides,
         Err(refused) => return Ok(Err(refused)),
     };
@@ -194,7 +223,7 @@ pub(super) fn walled(
         stretches.push(Stretch { from, to: b.from, on: Laid::Straight(at, next), slid: Vec::new() });
         watch.check()?;
     }
-    if held.set(vec_bytes(&place) + vec_bytes(&uv) + vec_bytes(&turns) + vec_bytes(&stretches)) {
+    if held.set(vec_bytes(&place) + vec_bytes(&uv) + vec_bytes(&heading) + vec_bytes(&turns) + vec_bytes(&stretches)) {
         watch.check()?;
     }
     if let Some(k) = slide(&mut stretches, runs, live, m, &place_of, &long, watch)? {
@@ -228,13 +257,16 @@ fn moved(slid: &[(f64, f64)], t: f64) -> f64 {
 /// bottom, or the first V wall at the right, each after it the next side of its way. A U and a V wall alone: the V wall
 /// at the right where the border runs the shorter way from the U wall's end to it, else at the left. A third wall of one
 /// way, a fourth out of turn, one on the stretch of a wall of the other way or beside one of its own: refused (`Sides`). `turns`: the border's
-/// corners, which a wall's side runs on to (none: it is the wall's own stretch).
+/// corners, which a wall's side runs on to (none: it is the wall's own stretch). Walls `in_line` one after the other are
+/// on one side; `merged`: given as one wall, from the first's start to the last's end.
 #[allow(clippy::type_complexity, reason = "the walls, or the run refused with why; and the watch's stop")]
 fn sides_of(
     runs: &[Run],
     live: &[usize],
     m: usize,
     turns: &[usize],
+    merged: bool,
+    in_line: &dyn Fn(&Side, &Side) -> bool,
     place_of: &dyn Fn(Option<&u32>) -> Option<usize>,
     long: &dyn Fn(usize, usize) -> f64,
     watch: &Watch,
@@ -266,32 +298,55 @@ fn sides_of(
             }
             return Ok(Err((k, Use::Sides)));
         }
-        sides.push(Side { run: k, from, to, side: 0, long: long(from, to) });
+        sides.push(Side { run: k, from, to, side: 0, long: long(from, to), in_line: false });
         sides.sort_by_key(|s| s.from);
-        let same = sides.iter().filter(|s| way(s) == run.way).count();
-        let alternate = (0..sides.len()).all(|i| way(&sides[i]) != way(&sides[(i + 1) % sides.len()]));
-        // two of one way with nothing between them: no turn of the border between their two levels
+        // (a wall in line with the one before it is on that one's side: no side of its own)
         let n = sides.len();
+        for i in watch.indices(n) {
+            let (a, b) = (&sides[i], &sides[(i + 1) % n]);
+            let on = n > 1 && a.to != b.from && way(a) == way(b) && in_line(a, b);
+            sides[i].in_line = on;
+        }
+        let own: Vec<Way> = watch.indices(n).filter(|&i| !sides[(i + n - 1) % n].in_line).map(|i| way(&sides[i])).collect();
+        let same = own.iter().filter(|w| **w == run.way).count();
+        let alternate = (0..own.len()).all(|i| own[i] != own[(i + 1) % own.len()]);
+        // two of one way with nothing between them: no turn of the border between their two levels
         let beside = n > 1 && (0..n).any(|i| sides[i].to == sides[(i + 1) % n].from && way(&sides[i]) == way(&sides[(i + 1) % n]));
-        if beside || same > 2 || (sides.len() == 4 && !alternate) {
+        if beside || same > 2 || (own.len() == 4 && !alternate) || own.len() > 4 {
             return Ok(Err((k, Use::Sides)));
         }
     }
     watch.check()?;
+    // each group of walls in line on one side of the box, the first group beginning the list
     let n = sides.len();
-    let ways: Vec<Way> = sides.iter().map(|s| runs[s.run].way).collect();
-    let mut side = if ways.first() == Some(&Way::U) { 0 } else { 1 };
-    for i in 0..n {
-        if i > 0 {
-            side += if ways[i] == ways[i - 1] { 2 } else { 1 };
-        }
-        sides[i].side = side % 4;
+    let before = |sides: &[Side], i: usize| n > 1 && sides[(i + n - 1) % n].in_line;
+    if let Some(first) = watch.indices(n).find(|&i| !before(&sides, i)) {
+        sides.rotate_left(first);
     }
-    if let [a, b] = &mut sides[..]
-        && ways[0] != ways[1]
-        && gap_long(b.to, a.from, long) < gap_long(a.to, b.from, long)
+    let starts: Vec<usize> = watch.indices(n).filter(|&i| !before(&sides, i)).collect();
+    let end_of = |g: usize| starts.get(g + 1).copied().unwrap_or(n);
+    let mut side = if sides.first().is_some_and(|s| runs[s.run].way == Way::U) { 0 } else { 1 };
+    for (g, &at) in starts.iter().enumerate() {
+        if g > 0 {
+            side += if runs[sides[at].run].way == runs[sides[starts[g - 1]].run].way { 2 } else { 1 };
+        }
+        for s in &mut sides[at..end_of(g)] {
+            s.side = side % 4;
+        }
+    }
+    if let [a, b] = starts[..]
+        && runs[sides[a].run].way != runs[sides[b].run].way
+        && gap_long(sides[n - 1].to, sides[a].from, long) < gap_long(sides[b - 1].to, sides[b].from, long)
     {
-        b.side = (a.side + 3) % 4;
+        let left = (sides[a].side + 3) % 4;
+        sides[b..].iter_mut().for_each(|s| s.side = left);
+    }
+    if merged {
+        let one = |g: usize| {
+            let (a, b) = (&sides[starts[g]], &sides[end_of(g) - 1]);
+            Side { run: a.run, from: a.from, to: b.to, side: a.side, long: long(a.from, b.to), in_line: false }
+        };
+        return Ok(Ok(watch.indices(starts.len()).map(one).collect()));
     }
     Ok(Ok(sides))
 }
@@ -303,6 +358,9 @@ fn gap_long(a: usize, b: usize, long: &dyn Fn(usize, usize) -> f64) -> f64 {
 
 /// How far the curve turns from wall i to the next, in quarter turns (one wall alone: the whole way round).
 fn turn_between(sides: &[Side], i: usize) -> usize {
+    if sides[i].in_line {
+        return 0;
+    }
     let next = sides[(i + 1) % sides.len()].side;
     match (next + 4 - sides[i].side) % 4 {
         0 => 4,
@@ -524,14 +582,15 @@ fn square(sides: &[Side], s: &Shape, outer: &[u32], along: &[f64], how: Squared,
             }
         }
         let quarters = turn_between(sides, i) as f64;
-        if !(hb > ha) {
+        let straight_on = a.in_line;
+        if !(straight_on || hb > ha) {
             return Ok(None);
         }
         let count = if n == 1 { m - (a.to + m - a.from) % m } else { (b.from + m - a.to) % m };
         // the rectangle's side each edge of the gap lies on: the first wall's, then the sides between, then the next
         // wall's, each taking over where the least length of edges lies across its side
         let d = turn_between(sides, i);
-        let angle = |e: usize| quarters * (from_a(e) - ha) / (hb - ha) * FRAC_PI_2;
+        let angle = |e: usize| if straight_on { from_a(e) - ha } else { quarters * (from_a(e) - ha) / (hb - ha) * FRAC_PI_2 };
         let gap: f64 = watch.indices(count).map(|k| length((a.to + k) % m)).sum();
         let leave = |j: usize, p: f64| EVEN * (p - gap * (j + 1) as f64 / (d + 1) as f64).abs();
         let mut best = [f64::INFINITY; 5];

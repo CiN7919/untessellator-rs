@@ -36,7 +36,8 @@ pipeline and no command-line flag makes one.
 - `patch/cut.rs`: a guide drawn over the facets, where no edges run along it (`Guide::on`, its `Crossing`s of the mesh's
   edges; RFC 0008): a copy of the region with the facets split along it, for the map alone. The vertices added are held on
   their line, never fitted as points nor measured; with no such guide there is no copy.
-- `patch/walls.rs`: the border laid by walls, guides along it: each a straight side of the domain along its axis.
+- `patch/walls.rs`: the border laid by walls, guides along it: each a straight side of the domain along its axis; two in
+  line, a notch between them, on one side (`Side::in_line`).
 - `patch/found.rs`: guides a patch finds itself (`guides_found`: the four biggest curves of its border at right angles
   in turn as walls, and edge lines beside them) and the fit with them (`fit_found`: the smallest net of the layouts tried, from a rectangle to the border's own
   shape, the last two with no wall held as a line (`Layout::Own`: the walls straight, then in their own shape too,
