@@ -550,6 +550,50 @@ fn loop_thin_and_tangent_edge() {
     told(DefectKind::TangentEdge, &checked(&halved(), 1e-3), Some(2), &sound);
 }
 
+/// Two edges of a face along each other: a plate thinner than the tolerance (each side's two long edges), a sliver of
+/// a triangle; not the edges of a sound box, nor a plate's four tolerances thick.
+#[test]
+fn edges_overlap() {
+    let sound = checked(&boxed([0.0; 3], [10.0, 10.0, 0.004], &Odd::default()), 1e-3);
+    let plate = checked(&boxed([0.0; 3], [10.0, 10.0, 0.0005], &Odd::default()), 1e-3);
+    told(DefectKind::EdgesOverlap, &plate, Some(4), &sound);
+    assert!(plate.defects.iter().filter(|d| d.kind == DefectKind::EdgesOverlap).all(|d| d.what == "face" && (d.size - 10.0).abs() < 1e-9));
+}
+
+/// A sheet over x 0 to 10 and y 0 to 10 that, `folded`, runs out along x to 10, back to 5 a little higher and out
+/// again; else flat. Its one face's edges are its four sides, the one along y = 0 straight.
+fn sheet(folded: bool) -> String {
+    let mut w = W::default();
+    let xs = if folded { [0.0, 20.0, -10.0, 10.0] } else { [0.0, 10.0 / 3.0, 20.0 / 3.0, 10.0] };
+    let zs = if folded { [0.0, 0.0, 1e-4, 1e-4] } else { [0.0; 4] };
+    let net: Vec<String> = (0..4)
+        .map(|i| {
+            let row: Vec<String> = [0.0, 10.0].iter().map(|&y| format!("#{}", w.point([xs[i], y, zs[i]]))).collect();
+            format!("({})", row.join(","))
+        })
+        .collect();
+    let s =
+        w.rec(format!("B_SPLINE_SURFACE_WITH_KNOTS('',3,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,(4,4),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)", net.join(",")));
+    let p = [[0.0; 3], [10.0, 0.0, zs[3]], [10.0, 10.0, zs[3]], [0.0, 10.0, 0.0]];
+    let v = p.map(|p| w.vertex(p));
+    let es: Vec<(u64, bool)> = (0..4).map(|k| (w.line(v[k], p[k], v[(k + 1) % 4], p[(k + 1) % 4]), true)).collect();
+    let b = w.bound(&es, true);
+    let f = w.face(s, &[b], true);
+    w.solid(&[f])
+}
+
+/// An edge along a surface that folds back on itself, each sheet within the tolerance of it: every point of the edge
+/// near the surface, but its feet jump between the sheets.
+#[test]
+fn edge_jumps() {
+    let (folded, flat) = (checked(&sheet(true), 1e-3), checked(&sheet(false), 1e-3));
+    told(DefectKind::EdgeJumps, &folded, None, &flat);
+    let d = folded.defects.iter().find(|d| d.kind == DefectKind::EdgeJumps).unwrap();
+    assert!(d.what == "face" && d.other.is_some_and(|o| o.0 == "edge") && d.size > 1e-2, "{d:?}");
+    // a warning, not a failure
+    assert!(!d.kind.fails() && folded.summary().contains("\n  warning: a modeller may refuse it: "), "{}", folded.summary());
+}
+
 /// A box's twelve facets, outward.
 fn facets(lo: V3, hi: V3) -> Vec<f64> {
     let v = |i: usize| [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }];
@@ -669,7 +713,13 @@ mod verdict {
     fn gaps_past_the_tolerance_are_blocked() {
         // the lower circle's curve 0.01 out from the cylinder its side lies on
         let b = blockers(&cylinder(5.01, false));
-        assert!(b.iter().any(|l| l.starts_with("an edge ") && l.contains("from its face's surface, past the file's tolerance")), "{b:?}");
+        assert!(
+            b.iter().any(|l| l.starts_with("an edge ")
+                && l.contains("from its face's surface, past the file's tolerance")
+                && l.contains(" mm: edge #")
+                && l.contains(" of face #")),
+            "{b:?}"
+        );
         // the cube's first corner's vertex written 0.01 off the lines that start at it
         let cube = cube(&Odd::default());
         let first = cube.lines().find(|l| l.starts_with("#1=")).unwrap();

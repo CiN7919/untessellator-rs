@@ -8,7 +8,7 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
-import { brepState, checkSaid } from './brep.js';
+import { brepState, checkSaid, foundSaid } from './brep.js';
 import { editState, colourFacet, surfOf, splitGeometry } from './edit.js';
 import { navCube } from './navcube.js';
 import { barrierState } from './barriers.js';
@@ -885,7 +885,10 @@ function solidSave(built) {
   const demoted = i.demoted > 0 ? `; ${i.demoted} faces as facets` : '';
   const invalid = i.blockers?.length ? ` though it is not a valid solid (${i.blockers.join('; ')})` : '';
   const check = checkSaid(i) ? `; ${checkSaid(i)}` : '';
-  status(`Saved ${built.name} (${sizeText(built.blob.size)})${invalid}: ${back}${demoted}${check}`, '', i.demoted > 0 || i.readBack == null || !i.closed || i.blockers?.length > 0);
+  // what a modeller may still refuse a valid solid for
+  const risks = invalid ? [] : foundSaid(i, true);
+  const noted = risks.length ? `; a modeller may refuse some of its faces (${risks.join('; ')}): B-rep shows which` : '';
+  status(`Saved ${built.name} (${sizeText(built.blob.size)})${invalid}: ${back}${demoted}${check}${noted}`, '', risks.length > 0 || i.demoted > 0 || i.readBack == null || !i.closed || i.blockers?.length > 0);
 }
 // the share of the mesh's area the B-rep check may give up, in percent (0 to 100), as set in the STEP question's box:
 // every solid built takes it, for other files too, remembered as the theme is; null: the module's default
@@ -926,7 +929,7 @@ function stepAsk(built) {
       : `The B-rep check gave up ${c.givenUp} faces, ${(100 * c.area).toFixed(2)}% of the area, to make it so; the checks found at them:`;
     // and, where the B-rep check gave faces up and went back (or could give none up), that it did and why
     const tried = checkSaid(i) && !c?.kept ? [checkSaid(i)] : [];
-    const lines = bad ? [...i.blockers, ...tried] : c.kinds ?? [];
+    const lines = bad ? [...i.blockers, ...foundSaid(i), ...tried] : [...(c.kinds ?? []), ...foundSaid(i).map((t) => `still a warning, a modeller may refuse it: ${t}`)];
     $('stepAskWhy').replaceChildren(...lines.map((t) => Object.assign(document.createElement('li'), { textContent: t })));
     const back = i.readBack != null ? `read back: ${i.readBack}` : `not read back: ${i.readBackError ?? 'no reason given'}`;
     $('stepAskChecks').textContent = `${back}\n\nchecks: ${i.checks ?? 'not run (not read back)'}`;

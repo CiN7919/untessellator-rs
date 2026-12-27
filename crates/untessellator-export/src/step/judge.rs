@@ -89,7 +89,12 @@ fn measure_blockers(ms: &Measure) -> Vec<String> {
         out.push(format!("a vertex {vertex:.3e} mm from its edge's end, past the file's tolerance {:.1e} mm", ms.tolerance));
     }
     if edge > ms.tolerance {
-        out.push(format!("an edge {edge:.3e} mm from its face's surface, past the file's tolerance {:.1e} mm", ms.tolerance));
+        let at = ms.bodies.iter().find(|b| b.edge_gap == edge).and_then(|b| b.edge_gap_at);
+        let at = at.map_or(String::new(), |(e, f, p)| {
+            let e = e.map_or(String::new(), |e| format!("edge #{e} of "));
+            format!(": {e}face #{f} at ({:.4}, {:.4}, {:.4})", p[0], p[1], p[2])
+        });
+        out.push(format!("an edge {edge:.3e} mm from its face's surface, past the file's tolerance {:.1e} mm{at}", ms.tolerance));
     }
     out
 }

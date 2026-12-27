@@ -15,7 +15,11 @@
 //! - a cone's face on both sides of its apex, or on the side its placement does not name;
 //! - an edge whose curve turns back on itself;
 //! - faces that meet where they share no edge: passing through each other (by more than the tolerance) or touching
-//!   (noted); edges along which their two faces stay tangent are noted too.
+//!   (noted); edges along which their two faces stay tangent are noted too;
+//! - noted: two edges of a face that run along each other within the tolerance (a splinter of a face, or a spur of
+//!   one), and an edge that cannot be followed on the surface of a face it bounds, a B-spline or swept one: where the
+//!   surface comes back past itself within reach of the edge, the points of it nearest the edge jump from one sheet to
+//!   the other, however near each is. Modellers refuse faces for either.
 //!
 //! Every distance is judged by the file's own tolerance (`measure`'s) or by the sizes involved, and the file is
 //! judged as it is written: a modeller that mends what it reads may take a file these checks refuse. Nothing here
@@ -26,8 +30,8 @@
 //!
 //! What is not found: two faces that pass through each other with no edge of either through the other (a closed
 //! curve of intersection inside both); an edge through a face between two of its sampled points and back; anything
-//! on a surface with no chart here (a B-spline or swept surface: its faces' loops are counted as not judged, its
-//! edges' and vertices' distances from it not measured).
+//! on a surface with no chart here but an edge's nearest points jumping (a B-spline or swept surface: its faces' loops
+//! are counted as not judged, its edges' and vertices' distances from it not measured).
 //!
 //! Loops are judged in their surface's parameters (`Chart`): each loop is a polygon there, through its edges' sampled
 //! points, run with the face on its left, and unwrapped where a parameter goes round. A point's count (`Chart::winds`)
@@ -35,7 +39,7 @@
 //! anticlockwise, 0 outside; a face is where its loops' counts sum to one more than outside it.
 
 use super::super::read::{Curve, Loop, Model, Surface};
-use super::{Bbox, SAMPLES, anchored, at, breaks, directions, param, run, tolerance, wrap};
+use super::{Bbox, Feet, SAMPLES, anchored, at, breaks, directions, param, run, tolerance, wrap};
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::{PI, TAU};
 use untessellator_core::geom::{V3, add, cross, dot, norm, normalize, perp, scale, solve3, sub};
@@ -54,6 +58,16 @@ const NAMED: usize = 1;
 const LEAF: usize = 8;
 /// The most steps a smooth piece of an edge is followed in.
 const STEPS: usize = 4096;
+/// An edge is held against another of its face at this many points of it, evenly along it.
+const ALONG: usize = 32;
+/// Two edges run along each other where at least this share of the shorter lies within the tolerance of the other, and
+/// no less than so many tolerances of its length: edges that only meet at a corner lie near each other there too.
+const ALONG_SHARE: f64 = 0.5;
+const ALONG_LEAST: f64 = 4.0;
+/// An edge's nearest points on a surface are looked for at this many points of it at most, and between two whose feet
+/// lie apart by halving, so many times.
+const FEET: usize = 64;
+const HALVINGS: usize = 8;
 
 /// What a check found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -95,6 +109,11 @@ pub enum DefectKind {
     Unseamed,
     /// Noted: a loop narrower than the tolerance (it holds less area than its length times half of it).
     LoopThin,
+    /// Noted: two edges of one face run along each other within the tolerance, for half the shorter one or more.
+    EdgesOverlap,
+    /// Noted: the points of a face's surface nearest an edge of it jump from one sheet of the surface to another: it
+    /// comes back past itself there, and the edge has no curve of its own on it.
+    EdgeJumps,
     /// Noted: an edge along which its two faces stay tangent within the tolerance.
     TangentEdge,
     /// Noted: faces of two bodies pass through each other by more than the tolerance: the bodies, each a solid of
@@ -103,7 +122,7 @@ pub enum DefectKind {
 }
 
 impl DefectKind {
-    pub const ALL: [DefectKind; 18] = [
+    pub const ALL: [DefectKind; 20] = [
         DefectKind::EdgeUse,
         DefectKind::EdgeDoubled,
         DefectKind::LoopDirection,
@@ -120,13 +139,30 @@ impl DefectKind {
         DefectKind::FacesTouch,
         DefectKind::Unseamed,
         DefectKind::LoopThin,
+        DefectKind::EdgesOverlap,
+        DefectKind::EdgeJumps,
         DefectKind::TangentEdge,
         DefectKind::BodiesCross,
     ];
 
     /// Whether one of these makes the file no valid solid; the others are noted.
     pub fn fails(self) -> bool {
-        !matches!(self, DefectKind::FacesTouch | DefectKind::Unseamed | DefectKind::LoopThin | DefectKind::TangentEdge | DefectKind::BodiesCross)
+        !matches!(
+            self,
+            DefectKind::FacesTouch
+                | DefectKind::Unseamed
+                | DefectKind::LoopThin
+                | DefectKind::EdgesOverlap
+                | DefectKind::EdgeJumps
+                | DefectKind::TangentEdge
+                | DefectKind::BodiesCross
+        )
+    }
+
+    /// Whether one of these, no reason to call the file invalid, is told as a warning: a modeller may refuse the face
+    /// or fail on it (a splinter of a face, a surface that folds back on itself at an edge).
+    pub fn warns(self) -> bool {
+        matches!(self, DefectKind::LoopThin | DefectKind::EdgesOverlap | DefectKind::EdgeJumps)
     }
 
     /// A short name for tables.
@@ -148,18 +184,25 @@ impl DefectKind {
             DefectKind::FacesTouch => "faces-touch",
             DefectKind::Unseamed => "unseamed",
             DefectKind::LoopThin => "loop-thin",
+            DefectKind::EdgesOverlap => "edges-overlap",
+            DefectKind::EdgeJumps => "edge-jumps",
             DefectKind::TangentEdge => "tangent-edge",
             DefectKind::BodiesCross => "bodies-cross",
         }
     }
 
     /// `n` of them, in words.
-    fn says(self, n: usize) -> String {
+    pub fn says(self, n: usize) -> String {
         let (one, many) = match self {
             DefectKind::LoopOnPole => {
                 ("loop passes beside a pole of its surface, within the tolerance", "loops pass beside a pole of their surface, within the tolerance")
             }
             DefectKind::LoopThin => ("loop narrower than the tolerance", "loops narrower than the tolerance"),
+            DefectKind::EdgesOverlap => ("pair of edges of a face runs along each other", "pairs of edges of a face run along each other"),
+            DefectKind::EdgeJumps => (
+                "edge cannot be followed on its face's surface, which folds back there",
+                "edges cannot be followed on their face's surface, which folds back there",
+            ),
             DefectKind::EdgeUse => ("edge not used once each way", "edges not used once each way"),
             DefectKind::EdgeDoubled => ("edge given twice (two records on one curve)", "edges given twice (two records on one curve)"),
             DefectKind::LoopDirection => ("loop runs against its face", "loops run against their faces"),
@@ -264,7 +307,13 @@ impl Checks {
             let named: Vec<String> = of.iter().take(NAMED).map(|d| d.says()).collect();
             out.push_str(&format!(
                 "\n  {}{}: {}{}",
-                if kind.fails() { "" } else { "noted: " },
+                if kind.fails() {
+                    ""
+                } else if kind.warns() {
+                    "warning: a modeller may refuse it: "
+                } else {
+                    "noted: "
+                },
                 kind.says(n),
                 if n > NAMED { "the largest " } else { "" },
                 named.join("; ")
@@ -668,6 +717,8 @@ impl<'a> Ck<'a> {
         let gaps = self.corners(id, &verts);
         self.coincide(id, &verts);
         self.edges(id, &edges, &gaps);
+        self.overlaps(id, &faces);
+        self.jumps(id, &faces);
         self.meetings(id, &faces, &edges, &charts, &gaps);
         if m.bodies.len() > 1 {
             self.judged.push(Judged { id, faces, edges, charts });
@@ -1120,6 +1171,168 @@ impl<'a> Ck<'a> {
                 }
             }
         }
+    }
+
+    /// Two edges of one face that run along each other: the shorter, at points evenly along it, within the tolerance
+    /// of the other for its larger part. Told of the face, by the shorter edge.
+    fn overlaps(&mut self, body: u64, faces: &[usize]) {
+        let m = self.m;
+        for &fi in faces {
+            let mut es: Vec<usize> = self.loops[fi].iter().flat_map(|lp| lp.uses.iter().map(|u| u.0)).filter(|&e| self.pts[e].len() >= 2).collect();
+            es.sort_unstable();
+            es.dedup();
+            // by their boxes, a sweep along x
+            let mut boxed: Vec<(V3, V3, usize)> = es
+                .iter()
+                .map(|&e| {
+                    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+                    for q in &self.pts[e] {
+                        for k in 0..3 {
+                            lo[k] = lo[k].min(q.p[k] - self.tol);
+                            hi[k] = hi[k].max(q.p[k] + self.tol);
+                        }
+                    }
+                    (lo, hi, e)
+                })
+                .collect();
+            boxed.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]).then(a.2.cmp(&b.2)));
+            for (i, a) in boxed.iter().enumerate() {
+                for b in boxed[i + 1..].iter().take_while(|b| b.0[0] <= a.1[0]) {
+                    if (1..3).any(|k| b.0[k] > a.1[k] || a.0[k] > b.1[k]) {
+                        continue;
+                    }
+                    let (short, long) = if self.len[a.2] <= self.len[b.2] { (a.2, b.2) } else { (b.2, a.2) };
+                    let Some((run, p)) = self.along(short, long) else { continue };
+                    let f = &m.faces[fi];
+                    let note = format!(
+                        "how much of that edge, {:.3e} mm long, lies within the tolerance of edge #{}",
+                        self.len[short], m.edges[long].record
+                    );
+                    self.out.push(defect(
+                        DefectKind::EdgesOverlap,
+                        body,
+                        "face",
+                        f.record,
+                        Some(("edge", m.edges[short].record)),
+                        f.surface.type_name(),
+                        p,
+                        run,
+                        note,
+                    ));
+                }
+            }
+        }
+    }
+
+    /// How much of the edge `a` lies within the tolerance of the edge `b`, and a point in the middle of that, where it
+    /// is enough for the two to run along each other.
+    fn along(&self, a: usize, b: usize) -> Option<(f64, V3)> {
+        let len = self.len[a];
+        if !(len > ALONG_LEAST * self.tol) {
+            return None;
+        }
+        let far = |p: V3| {
+            let steps = self.pts[b].windows(2).filter(|w| !w[1].joint).map(|w| {
+                let (d, q) = (sub(w[1].p, w[0].p), sub(p, w[0].p));
+                let l2 = dot(d, d);
+                norm(sub(q, scale(d, if l2 > 0.0 { (dot(q, d) / l2).clamp(0.0, 1.0) } else { 0.0 })))
+            });
+            steps.fold(f64::INFINITY, f64::min)
+        };
+        // the middles of ALONG equal pieces of it
+        let mut near: Vec<V3> = Vec::new();
+        let (mut gone, mut k) = (0.0, 0usize);
+        for w in self.pts[a].windows(2).filter(|w| !w[1].joint) {
+            let step = norm(sub(w[1].p, w[0].p));
+            while k < ALONG && (k as f64 + 0.5) * len / ALONG as f64 <= gone + step {
+                let t = if step > 0.0 { ((k as f64 + 0.5) * len / ALONG as f64 - gone) / step } else { 0.0 };
+                let p = add(w[0].p, scale(sub(w[1].p, w[0].p), t));
+                if far(p) <= self.tol {
+                    near.push(p);
+                }
+                k += 1;
+            }
+            gone += step;
+        }
+        let run = len * near.len() as f64 / ALONG as f64;
+        (near.len() as f64 >= ALONG_SHARE * ALONG as f64 && run > ALONG_LEAST * self.tol).then(|| near.get(near.len() / 2).map(|&p| (run, p)))?
+    }
+
+    /// Edges that cannot be followed on the surface of a face they bound: between two points of the edge however near
+    /// each other, the surface halfway between their feet (in its parameters) lies off the edge by more than the
+    /// tolerance. On one sheet it comes to the edge as the two points do; where the feet lie on two sheets it does not.
+    fn jumps(&mut self, body: u64, faces: &[usize]) {
+        let m = self.m;
+        for &fi in faces {
+            let f = &m.faces[fi];
+            let Some(feet) = Feet::of(&f.surface, self.tol) else { continue };
+            let mut es: Vec<usize> = self.loops[fi].iter().flat_map(|lp| lp.uses.iter().map(|u| u.0)).filter(|&e| self.pts[e].len() >= 2).collect();
+            es.sort_unstable();
+            es.dedup();
+            for e in es {
+                let Some((d, p, n)) = self.jump(e, &feet) else { continue };
+                let note = format!(
+                    "how far the surface between the two feet lies from the edge; {n} {} along the edge, {:.3e} mm long",
+                    if n == 1 { "jump" } else { "jumps" },
+                    self.len[e]
+                );
+                self.out.push(defect(
+                    DefectKind::EdgeJumps,
+                    body,
+                    "face",
+                    f.record,
+                    Some(("edge", m.edges[e].record)),
+                    f.surface.type_name(),
+                    p,
+                    d,
+                    note,
+                ));
+            }
+        }
+    }
+
+    /// The largest jump of the edge's feet on a surface, where it is, and how many there are; None for none.
+    fn jump(&self, e: usize, feet: &Feet) -> Option<(f64, V3, usize)> {
+        let (pts, c) = (&self.pts[e], &self.curves[e]);
+        let every = pts.len().div_ceil(FEET).max(1);
+        let mut found: Option<(f64, V3, usize)> = None;
+        let mut last: Option<(f64, [f64; 2])> = None;
+        for (k, q) in pts.iter().enumerate() {
+            let ends = q.joint || k + 1 == pts.len() || pts[k + 1].joint;
+            if !ends && k % every != 0 {
+                continue;
+            }
+            let Some(uv) = feet.foot(q.p) else {
+                last = None;
+                continue;
+            };
+            if let Some((t, was)) = last.filter(|_| !q.joint) {
+                let (mut a, mut b) = ((t, was), (q.t, uv));
+                for left in (0..HALVINGS).rev() {
+                    let mid = 0.5 * (a.0 + b.0);
+                    let (Some((p, _)), Some(s)) = (at(c, mid), feet.between(a.1, b.1)) else { break };
+                    let off = norm(sub(s, p));
+                    if off <= self.tol {
+                        break;
+                    }
+                    if left == 0 {
+                        let n = found.map_or(0, |x| x.2) + 1;
+                        found = Some(found.filter(|x| x.0 >= off).map_or((off, p, n), |x| (x.0, x.1, n)));
+                        break;
+                    }
+                    // the half whose own middle lies farther off
+                    let Some(at_mid) = feet.foot(p) else { break };
+                    let off_by = |x: (f64, [f64; 2]), y: (f64, [f64; 2])| match (at(c, 0.5 * (x.0 + y.0)), feet.between(x.1, y.1)) {
+                        (Some((p, _)), Some(s)) => norm(sub(s, p)),
+                        _ => 0.0,
+                    };
+                    let m = (mid, at_mid);
+                    if off_by(a, m) >= off_by(m, b) { b = m } else { a = m }
+                }
+            }
+            last = Some((q.t, uv));
+        }
+        found
     }
 
     /// Why the faces round one edge given as two records do not pair off, where they do not. Each face leaves the

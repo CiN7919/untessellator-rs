@@ -15,7 +15,7 @@ import * as THREE from 'three';
 const C = {
   off: '#d55e00', unmet: '#cc79a7', corner: '#f0e442', pair: '#56b4e9', tangent: '#9a9a9a',
   line: '#ffffff', circle: '#e69f00', bspline: '#009e73', vertex: '#ffffff', demoted: '#d55e00', none: '#8d8d8d',
-  open: '#d55e00', crowded: '#cc79a7', sameWay: '#f0e442', stacked: '#56b4e9',
+  fails: '#d55e00', noted: '#f0e442', open: '#d55e00', crowded: '#cc79a7', sameWay: '#f0e442', stacked: '#56b4e9',
 };
 const KINDS = ['line', 'circle', 'B-spline'];
 // a face on a B-spline surface: a patch, or a linear extrusion
@@ -40,6 +40,14 @@ export function checkSaid(i) {
   if (c.kept) return `the B-rep check gave up ${what}`;
   const why = c.ended === 'budget' ? over : c.ended === 'nothing' ? 'no face blamed is left to give up' : c.ended === 'refused' ? 'a round was refused' : '';
   return `the check gave up ${what}, and did not repair the file${why ? ` (${why})` : ''}: nothing kept`;
+}
+
+// what the STEP file's checks find that a modeller may refuse it for (the info's `found`), a line a kind: how many and
+// the largest, with its records and place; `noted`: the kinds alone that do not make it an invalid solid (a splinter of
+// a face, a surface that folds back on itself at an edge)
+export function foundSaid(i, noted = false) {
+  const of = (i?.found ?? []).filter((c) => (c.fails && !noted) || c.warns);
+  return of.map((c) => (noted ? c.says : `${c.says}: ${c.all > 1 ? 'the largest ' : ''}${c.at[0]?.text ?? ''}`));
 }
 
 export function brepState(d) {
@@ -393,6 +401,22 @@ export function brepState(d) {
             : `${m.group == null ? 'A face on a surface' : `${name(m.group)}, a face on a surface,`} left as ${m.n} facets: the surfaces of the faces round it do not meet near the mesh${m.at ? ' here' : ''}` })),
         (items) => (dem.length ? [...fill(dem.flatMap((m) => m.tris), C.demoted, 0.5), ...dots(items.map((x) => x.at), C.demoted)] : []),
         { title: 'Faces on a surface in the painting that the solid leaves as facets: because the surfaces round them do not meet near the mesh (a fault), or given up by the B-rep check for a defect the STEP file\'s checks found at them. The dot is where they missed or where the defect is; the largest first', shape: 'fill' });
+      const checks = Z.info.found ?? [], of = Z.info.foundFaces ?? {};
+      const segs = new Map(checks.length ? Z.edges.map((e) => [e.id, e.seg]) : []);
+      for (const c of checks) {
+        const col = c.fails ? C.fails : C.noted;
+        const items = c.at.map((x) => {
+          const groups = [...new Set(x.faces.map((f) => of[f]?.group).filter((g) => g != null))];
+          const facets = x.faces.filter((f) => of[f]?.group == null).length;
+          const where = [groups.length ? names(groups) : '', facets ? `${facets} ${facets === 1 ? 'facet' : 'facets'} of no group` : ''].filter(Boolean).join(' and ');
+          return { at: x.p, pts: [x.p], groups, faces: x.faces, text: `${where ? `${where}: ` : ''}${c.name}, ${x.text}` };
+        });
+        row('checks', `check-${c.name}`, c.says.replace(/^\d+ /, ''), col, items, (its) => {
+          const edges = new Set(its.flatMap((x) => x.faces.flatMap((f) => of[f]?.edges ?? [])));
+          const seg = [...edges].flatMap((e) => segs.get(e) ?? []);
+          return [...(seg.length ? throughLines(seg, col, 3) : []), ...dots(its.map((x) => x.at), col)];
+        }, { title: `${c.fails ? 'Makes the file no valid solid' : c.warns ? 'A warning: the file is a valid solid with it, but a modeller may refuse the face' : 'Noted: the file is a valid solid with it'}. The faces concerned outlined, a dot where it is; the largest first${c.all > items.length ? `, the first ${items.length} of ${c.all}` : ''}. The numbers are the STEP file's records`, count: c.all, shape: 'line' });
+      }
       const loose = pieces(Z.loose);
       row('solid', 'none', 'facets with no surface', C.none,
         loose.map((p) => ({ at: mid(p.flat()), pts: p.flat(), text: `${p.length} facets with no trusted surface, each a planar face of the solid` })),
@@ -442,7 +466,7 @@ export function brepState(d) {
   // ── the dashboard ────────────────────────────────────────────────────────
   // a swatch, outlined (a white one shows on the light theme)
   const sw = (c, shape = '') => `<span class="sw ${shape}" style="background:${c};box-shadow:inset 0 0 0 1px rgba(0,0,0,.45)"></span>`;
-  const SECTIONS = { borders: 'Borders against the surfaces', solid: 'The solid', volume: 'Where the volume differs', mesh: 'Why the mesh is no solid' };
+  const SECTIONS = { borders: 'Borders against the surfaces', solid: 'The solid', checks: 'What the STEP file\'s checks find', volume: 'Where the volume differs', mesh: 'Why the mesh is no solid' };
   // the volumes to compare: the mesh's (as the builder closed it), the solid's (read back from its faces) and the
   // solid's less the mesh's, also in per cent of the mesh's
   function volumes(i) {
@@ -468,10 +492,10 @@ export function brepState(d) {
     const k = B.k, F = B.faults, Z = B.solid;
     const head = !k ? '' : k.building && !Z ? 'Building the solid…'
       : Z?.error ? `No solid: ${escHtml(Z.error)}`
-      : Z ? `${Z.info.demoted > 0 || Z.info.readBack == null || !Z.info.closed || Z.info.blockers?.length ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml((Z.info.readBack ?? `not read back (${Z.info.readBackError})`).replace(/\s*\n\s*/g, '; '))}`
+      : Z ? `${Z.info.demoted > 0 || Z.info.readBack == null || !Z.info.closed || Z.info.blockers?.length || foundSaid(Z.info, true).length ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml((Z.info.readBack ?? `not read back (${Z.info.readBackError})`).replace(/\s*\n\s*/g, '; '))}`
       : 'Building the solid…';
     let html = `<div class="dash-title"><b>B-rep</b><span class="count"></span><button class="close" data-close title="Leave B-rep">×</button></div><div class="brep-verdict">${head}</div>`;
-    const sections = ['borders', 'solid', 'volume', 'mesh'];
+    const sections = ['borders', 'checks', 'solid', 'volume', 'mesh'];
     for (const s of sections) {
       const rs = B.rows.filter((r) => r.section === s);
       if (s === 'volume') {

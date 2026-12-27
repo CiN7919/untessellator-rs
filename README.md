@@ -271,7 +271,11 @@ record's number, its surface, a point and a size in millimetres. The kinds (`ste
 | `faces-cross` | two faces that share no edge pass through each other by more than the tolerance |
 
 Noted, and no reason to call the file invalid: `faces-touch` (such faces meeting within the tolerance), `unseamed`
-(a face winding round its surface without a seam), `loop-thin` (a loop narrower than the tolerance), `tangent-edge`
+(a face winding round its surface without a seam), `loop-thin` (a loop narrower than the tolerance), `edges-overlap`
+(two edges of one face running along each other within the tolerance: a splinter of a face, which a modeller may refuse
+for its coincident edges), `edge-jumps` (an edge that cannot be followed on the B-spline or swept surface of its face:
+the surface folds back on itself there, and the point nearest the edge jumps between its sheets; a modeller may refuse
+the face, telling of an edge far off its surface), these last three told as warnings, `tangent-edge`
 (an edge along which its two faces stay tangent) and `bodies-cross` (in a file of several bodies, a face of one
 passing through a face of another by more than the tolerance, clear of that face's outline: the two solids, each
 sound, hold some of the same space; bodies that touch, or one filling a hole of another, do not). Two lines more

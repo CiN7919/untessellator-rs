@@ -66,6 +66,8 @@ pub struct BodyMeasure {
     pub vertex_gap: f64,
     /// The largest distance of an edge's points from the surface of a face it bounds.
     pub edge_gap: f64,
+    /// Where that is, where there is any: the edge's record (none for a vertex loop's vertex), the face's, the point.
+    pub edge_gap_at: Option<(Option<u64>, u64, V3)>,
     /// Faces whose edges' distance from their surface could not be measured (a surface not read).
     pub gap_unmeasured: usize,
     /// The most panels the integrals of any one face of it took (each 16 evaluations; at most FACE_PANELS_MAX).
@@ -212,6 +214,7 @@ impl Cx<'_> {
             faces: BTreeMap::new(),
             vertex_gap: 0.0,
             edge_gap: 0.0,
+            edge_gap_at: None,
             gap_unmeasured: 0,
             face_panels: 0,
             bbox: None,
@@ -262,7 +265,12 @@ impl Cx<'_> {
                     bbox.add(p);
                 }
                 match self.gap(f, &lp) {
-                    Some(g) => out.edge_gap = out.edge_gap.max(g),
+                    Some((g, at)) => {
+                        if g > out.edge_gap {
+                            out.edge_gap = g;
+                            out.edge_gap_at = at.map(|(e, p)| (e.and_then(|e| self.m.edges.get(e)).map(|e| e.record), f.record, p));
+                        }
+                    }
                     None => out.gap_unmeasured += 1,
                 }
                 self.g.start();
@@ -366,18 +374,25 @@ impl Cx<'_> {
         }
     }
 
-    /// The largest distance of the face's edges' sampled points from its surface; None for a surface that cannot be
-    /// measured.
-    fn gap(&self, f: &Face, lp: &Loops) -> Option<f64> {
-        let mut worst = 0.0f64;
+    /// The largest distance of the face's edges' sampled points from its surface, with the edge (none for a vertex
+    /// loop's vertex) and the point it is at; None for a surface that cannot be measured.
+    #[allow(clippy::type_complexity, reason = "a distance and where it is")]
+    fn gap(&self, f: &Face, lp: &Loops) -> Option<(f64, Option<(Option<usize>, V3)>)> {
+        let mut worst = (0.0f64, None);
         let mut each = |d: &dyn Fn(V3) -> Option<f64>| -> Option<()> {
             for &(e, _) in &lp.uses {
                 for &p in self.samples.get(e)? {
-                    worst = worst.max(d(p)?);
+                    let g = d(p)?;
+                    if g > worst.0 {
+                        worst = (g, Some((Some(e), p)));
+                    }
                 }
             }
             for &p in &lp.points {
-                worst = worst.max(d(p)?);
+                let g = d(p)?;
+                if g > worst.0 {
+                    worst = (g, Some((None, p)));
+                }
             }
             Some(())
         };
@@ -1473,15 +1488,13 @@ impl<'a> Param<'a> {
         }
     }
 
-    /// The (u, v) of the surface's point nearest p and its distance: from the hint if Newton's steps from it reach
-    /// within tol; else the nearest found from the hint and from the four best distinct points of a grid over the
-    /// parameters (four to each span between knots, a profile's spans for a swept surface, an unbounded direction
-    /// placed by projection).
-    fn invert(&self, p: V3, hint: Option<(f64, f64)>, tol: f64) -> Option<(f64, f64, f64)> {
+    /// The (u, v) Gauss–Newton on |S − p|² comes to from (u, v), each step halved until it brings S nearer, and S's
+    /// distance from p there; `round`: the directions the surface closes in, whose ends the steps may cross.
+    fn descend(&self, p: V3, u: f64, v: f64, round: [bool; 2]) -> Option<(f64, f64, f64)> {
         let dom = self.domain();
         let dist = |u: f64, v: f64| self.at(u, v).map_or(f64::INFINITY, |(s, _, _)| norm(sub(p, s)));
         // kept in the ranges: across the seam where a direction closes (`round`), else at its end
-        let keep = |u: f64, v: f64, round: [bool; 2]| {
+        let keep = |u: f64, v: f64| {
             let k = |x: f64, k: usize| match dom[k] {
                 Some((lo, hi)) if round[k] && hi > lo => lo + (x - lo).rem_euclid(hi - lo),
                 Some((lo, hi)) => x.clamp(lo, hi),
@@ -1489,44 +1502,51 @@ impl<'a> Param<'a> {
             };
             (k(u, 0), k(v, 1))
         };
-        // Gauss–Newton on |S − p|², each step halved until it brings S nearer
-        let newton = |u: f64, v: f64, round: [bool; 2]| -> Option<(f64, f64, f64)> {
-            let (mut u, mut v) = keep(u, v, round);
-            let mut d = dist(u, v);
-            for _ in 0..60 {
-                let (s, su, sv) = self.at(u, v)?;
-                let r = sub(p, s);
-                let (a, b, c) = (dot(su, su), dot(su, sv), dot(sv, sv));
-                let (x, y) = (dot(su, r), dot(sv, r));
-                let det = a * c - b * b;
-                // where the surface collapses (one derivative nothing) a step along the other alone
-                let (du, dv) = if det.abs() > 1e-12 * a * c && det.abs() > 0.0 {
-                    ((c * x - b * y) / det, (a * y - b * x) / det)
-                } else if a >= c && a > 0.0 {
-                    (x / a, 0.0)
-                } else if c > 0.0 {
-                    (0.0, y / c)
-                } else {
-                    break;
-                };
-                let mut f = 1.0;
-                let mut moved = false;
-                for _ in 0..30 {
-                    let (nu, nv) = keep(u + f * du, v + f * dv, round);
-                    let nd = dist(nu, nv);
-                    if nd < d {
-                        (u, v, d) = (nu, nv, nd);
-                        moved = true;
-                        break;
-                    }
-                    f *= 0.5;
-                }
-                if !moved || d == 0.0 {
+        let (mut u, mut v) = keep(u, v);
+        let mut d = dist(u, v);
+        for _ in 0..60 {
+            let (s, su, sv) = self.at(u, v)?;
+            let r = sub(p, s);
+            let (a, b, c) = (dot(su, su), dot(su, sv), dot(sv, sv));
+            let (x, y) = (dot(su, r), dot(sv, r));
+            let det = a * c - b * b;
+            // where the surface collapses (one derivative nothing) a step along the other alone
+            let (du, dv) = if det.abs() > 1e-12 * a * c && det.abs() > 0.0 {
+                ((c * x - b * y) / det, (a * y - b * x) / det)
+            } else if a >= c && a > 0.0 {
+                (x / a, 0.0)
+            } else if c > 0.0 {
+                (0.0, y / c)
+            } else {
+                break;
+            };
+            let mut f = 1.0;
+            let mut moved = false;
+            for _ in 0..30 {
+                let (nu, nv) = keep(u + f * du, v + f * dv);
+                let nd = dist(nu, nv);
+                if nd < d {
+                    (u, v, d) = (nu, nv, nd);
+                    moved = true;
                     break;
                 }
+                f *= 0.5;
             }
-            Some((u, v, d))
-        };
+            if !moved || d == 0.0 {
+                break;
+            }
+        }
+        Some((u, v, d))
+    }
+
+    /// The (u, v) of the surface's point nearest p and its distance: from the hint if Newton's steps from it reach
+    /// within tol; else the nearest found from the hint and from the four best distinct points of a grid over the
+    /// parameters (four to each span between knots, a profile's spans for a swept surface, an unbounded direction
+    /// placed by projection).
+    fn invert(&self, p: V3, hint: Option<(f64, f64)>, tol: f64) -> Option<(f64, f64, f64)> {
+        let dom = self.domain();
+        let dist = |u: f64, v: f64| self.at(u, v).map_or(f64::INFINITY, |(s, _, _)| norm(sub(p, s)));
+        let newton = |u: f64, v: f64, round: [bool; 2]| self.descend(p, u, v, round);
         let hinted = hint.and_then(|(u, v)| newton(u, v, [false; 2]));
         if let Some(x) = hinted
             && x.2 <= tol
@@ -1590,6 +1610,77 @@ impl<'a> Param<'a> {
         }
         let round = [self.closes(0, tol.max(1e-9)), self.closes(1, tol.max(1e-9))];
         picked.iter().filter_map(|&(u, v, _)| newton(u, v, round)).chain(hinted).min_by(|a, b| a.2.total_cmp(&b.2))
+    }
+}
+
+/// The feet of points on a surface that may come back past itself (a B-spline, or one swept along a line): the nearest
+/// of all its sheets, each point looked for afresh, from no other's foot.
+struct Feet<'a> {
+    s: Param<'a>,
+    /// A grid over the parameters, row by row along v (`wide` to a row; a swept surface's one, its profile's points).
+    grid: Vec<(f64, f64, V3)>,
+    wide: usize,
+    round: [bool; 2],
+}
+
+/// The most sheets of a surface a foot is looked for on.
+const SHEETS: usize = 6;
+
+impl<'a> Feet<'a> {
+    /// None for a surface of another kind, or one with no parameters to look over.
+    fn of(s: &'a Surface, tol: f64) -> Option<Feet<'a>> {
+        let s = Param::of(s)?;
+        let (us, vs) = match &s {
+            Param::BSpline(b) => {
+                (spread(spans(&b.u_knots, b.u_degree, b.control.len())), spread(spans(&b.v_knots, b.v_degree, b.control.first().map_or(0, Vec::len))))
+            }
+            Param::Extrusion { profile, .. } => (spread(profile_spans(profile)), vec![0.0]),
+            _ => return None,
+        };
+        let mut grid = Vec::with_capacity(us.len() * vs.len());
+        for &u in &us {
+            for &v in &vs {
+                grid.push((u, v, s.at(u, v)?.0));
+            }
+        }
+        let round = [s.closes(0, tol.max(1e-9)), s.closes(1, tol.max(1e-9))];
+        (!grid.is_empty()).then_some(Feet { s, grid, wide: vs.len(), round })
+    }
+
+    /// The parameters of the surface's point nearest p: from every point of the grid nearer than those round it, the
+    /// nearest SHEETS of them.
+    fn foot(&self, p: V3) -> Option<[f64; 2]> {
+        let far: Vec<(f64, f64)> = self
+            .grid
+            .iter()
+            .map(|&(_, v, q)| match &self.s {
+                Param::Extrusion { along, .. } => {
+                    let l2 = dot(*along, *along);
+                    let v = if l2 > 0.0 { dot(sub(p, q), *along) / l2 } else { 0.0 };
+                    (norm(sub(p, add(q, scale(*along, v)))), v)
+                }
+                _ => (norm(sub(p, q)), v),
+            })
+            .collect();
+        let lowest = |k: usize| {
+            let (i, j) = (k / self.wide, k % self.wide);
+            (i.saturating_sub(1)..=i + 1)
+                .all(|a| (j.saturating_sub(1)..=(j + 1).min(self.wide - 1)).all(|b| far.get(a * self.wide + b).is_none_or(|d| far[k].0 <= d.0)))
+        };
+        let mut low: Vec<usize> = (0..far.len()).filter(|&k| lowest(k)).collect();
+        low.sort_by(|&a, &b| far[a].0.total_cmp(&far[b].0));
+        let feet = low.iter().take(SHEETS).filter_map(|&k| self.s.descend(p, self.grid[k].0, far[k].1, self.round));
+        feet.min_by(|a, b| a.2.total_cmp(&b.2)).map(|(u, v, _)| [u, v])
+    }
+
+    /// The surface's point halfway between two parameters, the short way round where it closes.
+    fn between(&self, a: [f64; 2], b: [f64; 2]) -> Option<V3> {
+        let dom = self.s.domain();
+        let mid = |k: usize| match dom[k] {
+            Some((lo, hi)) if self.round[k] && (a[k] - b[k]).abs() > 0.5 * (hi - lo) => lo + (0.5 * (a[k] + b[k] + hi - lo) - lo).rem_euclid(hi - lo),
+            _ => 0.5 * (a[k] + b[k]),
+        };
+        self.s.at(mid(0), mid(1)).map(|x| x.0)
     }
 }
 

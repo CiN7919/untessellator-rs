@@ -33,7 +33,10 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   sets none), its STEP text in `step_*` and the info (the solid's counts, the read-back
   summary, `blockers`: what makes the file no valid solid by the command line's verdict, `step::judge`, a line each,
   empty for a file to download, and `checks`: the checks' summary, null where not read back; the text is there with
-  blockers too); the STEP's name goes in through `input(len)`. Nothing is painted again for it. A solid of several bodies
+  blockers too), and `found`: what the checks found, located (a kind each: `name`, `fails`, `warns`, `all` its count, `says`, and
+  `at`, the largest 200, each with its `text`, point `p` and the solid's `faces` there; tangent edges and faces with no
+  seam left out), with `foundFaces`: each of those faces' `group`, whether on a `surface`, and `edges` (as
+  `solid_edges_*` numbers them); the STEP's name goes in through `input(len)`. Nothing is painted again for it. A solid of several bodies
   is painted body by body (`pipeline::Options::bodies`: each body at its own tolerances, by its own size; the report's
   `bodies` and each group's `body`, the info's `bodies` count, `bodies_*` each facet's body as a u32), and
   `paint_body(body, tol, face, flow)` paints one body of the painting kept anew, at tolerances of its own, the others
@@ -247,7 +250,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     3 became 576 facets"; one the B-rep check gave up names the defect, "given up by the B-rep check, left as 4
     facets: the STEP file's checks find vertices-coincide at it"; the solid's summary counts the faces on patches,
     names a patch given up, counts those the check gave up and says when it tried and kept nothing) and the facets
-    with no surface; for a mesh that is no solid, its open edges, edges of more than two facets, edges two facets run
+    with no surface; what the STEP file's checks find, a row a kind (orange what makes the file no valid solid, yellow
+    a warning or what is only noted), the faces concerned outlined and named by their groups and the file's records; for a mesh that
+    is no solid, its open edges, edges of more than two facets, edges two facets run
     the same way and facets lying on another. The faults' markers show through the part. A click on one says what it is,
     with a button that chooses its groups in Surfaces. Hidden in the experiments' views and the debugger. Under the
     volumes, **Where the volume differs** (a checkbox, off at first): asked, `gaps()` measures the gap between each

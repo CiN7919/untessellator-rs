@@ -1319,7 +1319,8 @@ pub(crate) fn painting_output(
 /// group, kind and facets, [`demotions_json`]), the edges and their curves by kind, `solid` the command
 /// line's `solid:` line, `readBack` the read-back summary or `readBackError` why it could not be read, `blockers` what
 /// makes the file no valid solid (a line each, as the command line refuses it: the page asks before downloading such
-/// a file; the text is given all the same), `checks` the checks' summary (null where not read back), `closed`:
+/// a file; the text is given all the same), `checks` the checks' summary (null where not read back), `found` and
+/// `foundFaces` what they found, located ([`found_json`]), `closed`:
 /// read back as bodies all closed, `apart`: each body built on its own, of bodies painted apart (pipeline::solid),
 /// `whole`: why the mesh was built whole instead, where a body alone was refused (else null), `meshVolume` the volume the mesh encloses as the builder closed it (the bodies' less
 /// their voids') and `volume` the solid's, read back from its faces (null where it could not be measured), both in the
@@ -1367,14 +1368,15 @@ pub fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> 
     // solid, as the command line judges it (the page asks before downloading such a file). Built whole, the check
     // judged that file already; of bodies built apart it judged each body's, and the solid of them all is written and
     // judged here
-    let (text, omitted, verdict) = match judge.take(done.checked.kept).filter(|_| done.judged_whole) {
-        Some((w, v)) => (w.text, w.omitted, v),
+    let (step::Written { text, omitted, records, .. }, verdict) = match judge.take(done.checked.kept).filter(|_| done.judged_whole) {
+        Some(judged) => judged,
         None => {
-            let (text, _, omitted) = step::write_reported(&b, name);
-            let verdict = step::judge(&text, &omitted);
-            (text, omitted, verdict)
+            let w = step::write_mapped(&b, name);
+            let verdict = step::judge(&w.text, &w.omitted);
+            (w, verdict)
         }
     };
+    let found = found_json(&verdict, &records, &b, painted);
     let c = done.checked;
     let curves = b.curve_counts();
     let line = format!(
@@ -1416,7 +1418,7 @@ pub fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> 
     }
     let kinds = kinds.iter().map(|k| format!("\"{}\"", esc(k))).collect::<Vec<_>>().join(",");
     let info = format!(
-        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"patchFaces\":{patch_faces},\"demoted\":{},\"demotedFacets\":{},\"demotions\":[{}],\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed},\"apart\":{apart},\"whole\":{whole},\"meshVolume\":{},\"volume\":{},\"check\":{{\"rounds\":{},\"givenUp\":{},\"area\":{},\"ended\":\"{}\",\"kept\":{},\"kinds\":[{}]}},\"budget\":{},\"budgetDefault\":{}}}",
+        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"patchFaces\":{patch_faces},\"demoted\":{},\"demotedFacets\":{},\"demotions\":[{}],\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},{found},\"closed\":{closed},\"apart\":{apart},\"whole\":{whole},\"meshVolume\":{},\"volume\":{},\"check\":{{\"rounds\":{},\"givenUp\":{},\"area\":{},\"ended\":\"{}\",\"kept\":{},\"kinds\":[{}]}},\"budget\":{},\"budgetDefault\":{}}}",
         b.bodies,
         b.surface_faces(),
         b.facet_faces(),
@@ -1465,6 +1467,83 @@ fn verdict_json(v: &step::Verdict) -> (bool, String) {
     let blockers = v.blockers.iter().map(|b| quoted(b)).collect::<Vec<_>>().join(",");
     let checks = v.checks.as_ref().map_or("null".to_string(), |c| quoted(&c.summary()));
     (closed, format!("{read_back},\"blockers\":[{blockers}],\"checks\":{checks}"))
+}
+
+/// The most defects of one kind the info locates (the largest; `found`'s `all` counts them all).
+const FOUND: usize = 200;
+
+/// What the verdict's checks found in the file of `b` (written with `records`), located, as the info's fields. `found`:
+/// a kind each, in the checks' order, with its `name`, whether it `fails` the file or `warns` of it, `all` how many there are, `says`
+/// that in words, and `at` the largest [`FOUND`] of them: each one's `text` (its records, place, size and note), its
+/// point `p` and the solid's `faces` it concerns. Edges tangent along them and faces with no seam are left out: a sound
+/// solid has them. An edge past the file's tolerance from a surface the checks do not measure is of the kind
+/// "edge-gap", from the measure. `foundFaces`: by its index, each face named: its `group` of the painting (null for
+/// none), whether it lies on a `surface`, and its `edges` (as `solid_edges` numbers them).
+fn found_json(v: &step::Verdict, records: &step::Records, b: &brep::Brep, painted: &painting::Painted) -> String {
+    let mut named = std::collections::BTreeSet::new();
+    let mut item = |text: &str, p: [f64; 3], faces: &[usize]| {
+        named.extend(faces.iter().copied());
+        let faces = faces.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
+        format!("{{\"text\":\"{}\",\"p\":[{:e},{:e},{:e}],\"faces\":[{faces}]}}", esc(text), p[0], p[1], p[2])
+    };
+    let kind = |name: &str, (fails, warns): (bool, bool), all: usize, says: &str, at: &[String]| {
+        format!("{{\"name\":\"{name}\",\"fails\":{fails},\"warns\":{warns},\"all\":{all},\"says\":\"{}\",\"at\":[{}]}}", esc(says), at.join(","))
+    };
+    let mut kinds = Vec::new();
+    if let Some(m) = &v.measure {
+        let far = m.bodies.iter().filter(|x| x.edge_gap > m.tolerance);
+        let at: Vec<String> = far
+            .filter_map(|x| x.edge_gap_at.map(|(e, f, p)| (x.edge_gap, e, f, p)))
+            .map(|(gap, e, f, p)| {
+                let e = e.map_or(String::new(), |e| format!("edge #{e} of "));
+                item(&format!("{e}face #{f}, {gap:.3e} mm from its surface (the file's tolerance {:.1e} mm)", m.tolerance), p, records.faces(f))
+            })
+            .collect();
+        if !at.is_empty() {
+            kinds.push(kind("edge-gap", (true, false), at.len(), "the edge farthest from its face's surface, past the tolerance", &at));
+        }
+    }
+    let defects = v.checks.as_ref().map_or(&[][..], |c| &c.defects);
+    for k in step::DefectKind::ALL {
+        if matches!(k, step::DefectKind::TangentEdge | step::DefectKind::Unseamed) {
+            continue;
+        }
+        let mut of: Vec<&step::Defect> = defects.iter().filter(|d| d.kind == k).collect();
+        if of.is_empty() {
+            continue;
+        }
+        of.sort_by(|x, y| y.size.total_cmp(&x.size));
+        let at: Vec<String> = of
+            .iter()
+            .take(FOUND)
+            .map(|d| {
+                // the faces it names; where it names none, those at its edges and vertices
+                let of = |face: bool| {
+                    let named = std::iter::once((d.what, d.record)).chain(d.other).filter(|(w, _)| (*w == "face") == face);
+                    named.flat_map(|(_, r)| records.faces(r).iter().copied()).collect::<std::collections::BTreeSet<usize>>()
+                };
+                let faces = Some(of(true)).filter(|x| !x.is_empty()).unwrap_or_else(|| of(false));
+                item(&d.says(), d.at, &faces.into_iter().collect::<Vec<_>>())
+            })
+            .collect();
+        kinds.push(kind(k.name(), (k.fails(), k.warns()), of.len(), &k.says(of.len()), &at));
+    }
+    let mut group = std::collections::BTreeMap::new();
+    for (t, f) in b.facet_face.iter().enumerate().filter(|(_, f)| named.contains(f)) {
+        if let Some(g) = painted.owner.get(t).and_then(|&g| usize::try_from(g).ok()) {
+            group.entry(*f).or_insert(g);
+        }
+    }
+    let faces: Vec<String> = named
+        .iter()
+        .filter_map(|f| b.faces.get(*f).map(|x| (f, x)))
+        .map(|(f, x)| {
+            let edges = x.loops.iter().flatten().map(|(e, _)| e.to_string()).collect::<Vec<_>>().join(",");
+            let g = group.get(f).map_or("null".to_string(), usize::to_string);
+            format!("\"{f}\":{{\"group\":{g},\"surface\":{},\"edges\":[{edges}]}}", x.on_surface())
+        })
+        .collect();
+    format!("\"found\":[{}],\"foundFaces\":{{{}}}", kinds.join(","), faces.join(","))
 }
 
 /// The faces the solid `b` demoted to facets, in the order of its demotions (`solid_demotions`), as the info says
@@ -2343,6 +2422,7 @@ mod check_tests {
             "{info}"
         );
         assert!(info.contains("\"budget\":1.5e1,\"budgetDefault\":1.5e1}"), "{info}");
+        assert!(!info.contains("\"fails\":true"), "{info}");
         assert!(
             info.contains("\"blockers\":[]") && info.contains("1 given up by the check") && info.contains("\"reason\":\"vertices-coincide\""),
             "{info}"
@@ -2357,6 +2437,10 @@ mod check_tests {
         let Built { text, info, .. } = super::solid_with(Some(&kept), b"strip", None, 0.05).expect("a solid");
         assert!(info.contains("\"givenUp\":1,") && info.contains("\"ended\":\"budget\",\"kept\":false,\"kinds\":[]}"), "{info}");
         assert!(info.contains("and did not repair the file: nothing kept") && !info.contains("\"blockers\":[]"), "{info}");
+        // what fails it, located: the kind, where, the faces there and their groups and edges
+        assert!(info.contains("{\"name\":\"vertices-coincide\",\"fails\":true,\"warns\":false,\"all\":"), "{info}");
+        assert!(info.contains("\"text\":\"vertex #") && !info.contains("\"faces\":[]"), "{info}");
+        assert!(info.contains("\"foundFaces\":{\"") && info.contains("\"surface\":true,\"edges\":["), "{info}");
         assert_eq!(text, unchecked(&kept, "strip"));
     }
 
