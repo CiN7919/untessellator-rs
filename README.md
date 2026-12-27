@@ -9,13 +9,13 @@ without its learned models. The core needs only the standard library, and paints
 
 ## Crates
 
-A Cargo workspace of four crates:
+A Cargo workspace of the following crates:
 
 | Crate | What it holds |
 |---|---|
 | `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the regions, fitting, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its feature: `steps` (the painting's decisions recorded for the web page's debugger). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
 | `untessellator-export` (`crates/untessellator-export`) | The file formats: STL and OpenCTM in (`stl`, `ctm`: MG1, the lossless method, through the `openctm` crate); out the JSON report and GLB (`report`) and the solid as STEP AP214 (`step`); a STEP read back and measured (`step::read`, `step::measure`). Builds for WebAssembly. |
-| `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate`, and a library re-exporting the other two (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
+| `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate`, and a library re-exporting the others (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
 
 A program that only paints and fits depends on `untessellator-core` alone:
 
@@ -40,15 +40,32 @@ cargo build --release
 The input may also be an OpenCTM file (`.ctm`, the MG1 method: the same facets, compressed about tenfold;
 `ctmconv part.stl part.ctm --method MG1 --level 9` makes one). It is told by its header.
 
-This writes two files to `out/` (the web page, `web/`, shows a part painted):
+This writes the following files to `out/` (the web page, `web/`, shows a part painted):
 
 | File | What it holds |
 |---|---|
 | `SampleBracket.glb` | The part as glTF binary, one coloured node per face group, named by type and number from 1 (`Cylinder 3`). Its `extras` hold the group id (from 0, as in the JSON) and type, and each corner carries `_LEVEL`, its deviation level. Any glTF viewer opens it. |
 | `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`) and memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle). Of bodies painted apart (`--bodies`): each body (`bodies`: its triangles, its own `diagonal`, its `tolerance`, its bars, its groups' place and kinds, its own `deviation`) and each group's body (`body`). |
 
-Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`, `--allow-invalid`,
-`--no-brep-check`, `--brep-check-budget <percent>`, `--bodies`, `--classic`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 4 the STEP
+Options (`--help` says each in full):
+
+| Option | What it does |
+|---|---|
+| `-o`, `--out <dir>` | where to write (default: next to the input) |
+| `--tol <mm>` | the point tolerance, below |
+| `--face-tol <mm>` | the face tolerance: how far a facet's edges' midpoints may lie from the surface holding it (default: each edge by its own sag as a chord of the surface) |
+| `--memory <MB>` | the memory quota, below |
+| `--bodies` | a solid of several bodies painted body by body, below |
+| `--solid` | also write the STEP solid, below; with it `--allow-invalid`, `--no-brep-check`, `--brep-check-budget <percent>` |
+| `--ng` | the NG pipeline (experimental), the default |
+| `--overlap` | NG only: a walk takes facets already painted too, so regions may overlap; a facet of several is painted as the largest one's |
+| `--classic` | the classic pipeline, which the CI gate and the tests run |
+| `--passes <n>` | classic only: at most n regions passes (default 8; 1: the fill alone) |
+| `--tol-rounds <n>` | classic only: at most n rounds of the tolerance game (default 20; 0: none; none with `--tol`) |
+| `--no-planes` | classic only: no plane detection first |
+| `-q`, `--quiet` | no progress or summary on stderr |
+
+Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 4 the STEP
 file no valid solid and not written (`--solid` without `--allow-invalid`), 130 cancelled (the first Ctrl-C stops the
 painting, a second ends the program).
 
@@ -90,40 +107,65 @@ are given up to facets and it is built again. `--no-brep-check` (with `--solid` 
 `--brep-check-budget <percent>` (with `--solid`, not with `--no-brep-check`; 0 to 100, default 15) is the share of the
 mesh's area the check may give up; 0 judges the solid and gives nothing up.
 
-The CLI and the web page paint by the NG pipeline (experimental): see [The NG pipeline](#the-ng-pipeline). `--classic`
-(on the web page, the list beside Paint) paints by the classic one, which the CI gate and the tests run; `--passes`,
-`--tol-rounds` and `--no-planes` are its alone, refused without it.
+The CLI and the web page paint by the NG pipeline (experimental): see [The NG pipeline](#the-ng-pipeline); on the web
+page, the list beside Paint picks the classic one.
 
 ## The painting
 
-The painter, in `crates/untessellator-core/src/`:
+`pipeline::untessellate` (`crates/untessellator-core/src/pipeline.rs`) takes a mesh to its measured painting, its steps
+numbered as the CLI's log numbers them:
 
-1. **The planes** (`plane_detection.rs`, PD): the planes among the facets, each a region.
-2. **The seeding** (`painting.rs`). From the largest facet down, each facet no region holds yet seeds a patch round
-   it, explored along the curve its facets show. Exploring is behind a trait (`painting::Explorer`), picked by
-   `Settings::explorer`, so a walk can be swapped or called alone; the classic walk is `painting/explore_classic.rs`
-   (`painting::Classic`); `painting::ExplorerNg` (`painting/explore_ng.rs`, RFC 0001) is the
-   NG pipeline's, below. Each kind is fitted to it and grown as it doubles, and the simplest kind that still holds all of it at the last size any did becomes
-   a region, its tolerance a little past the farthest corner of that patch, up to 2.5 times the mesh's.
-3. **The passes.** The regions fill until none can go on; then each region overfills, its neighbours no larger than it
-   are merged whole where one fit holds both (the simplest kind that does, unless a more complex one is 1.2 times
-   closer), and facets are claimed past it where they fit it better or make the two more compact. The regions go to
-   the painting as these passes leave them.
+| Step | What it does |
+|---|---|
+| 0 | With `--bodies`: the bodies told apart, then steps 1 to 6 on each (`0.1`, `0.2`, ...) |
+| 1 | The tolerances not given, read from the mesh's bends (`bends.rs`) |
+| 2 | The tolerance game (classic only, and not with `--tol`): both tolerances widened while trial regions hold enough more area for it (`painting::calibrate`) |
+| 3 | With `--solid`: the mesh checked as a solid, and refused when it is none |
+| 4 | The regions, each a surface and the facets it holds: by the classic pipeline or the NG one, below |
+| 5 | The painting: each facet given to one group (`painting::painted`) |
+| 6 | The measurement: each group's deviation from its surface (`measurements.rs`) |
+| 7 | With `--bodies`: the paintings joined into one |
+| 8 | With `--solid`: the B-rep check, as the solid is built (see [Solid output](#solid-output)) |
 
-`painting::painted` then makes each region's connected pieces groups (`Group`, `Painted`); nothing is
-joined or smoothed after the regions.
+### The classic pipeline
+
+`pipeline::Flow::Classic` (`painting.rs`) reads the regions in the following stages:
+
+1. **The planes** (4.1; `plane_detection.rs`, PD): the planes among the facets, each a region.
+2. **The game** (4.2). In its first pass the planes fill, then each facet no region holds yet, the most curved first,
+   seeds a patch round it, explored along the curve its facets show. Exploring is behind a trait
+   (`painting::Explorer`), picked by `Settings::explorer`, so a walk can be swapped or called alone; the classic walk is
+   `painting/explore_classic.rs` (`painting::Classic`). Each kind is fitted to the patch and grown as it doubles, and
+   the simplest kind that still holds all of it at the last size any did becomes a region, its tolerance a little past
+   the farthest corner of that patch, up to 2.5 times the mesh's. The passes after it reclaim, the largest region
+   first: each overfills, its neighbours no larger than it are merged whole where one fit holds both (the simplest kind
+   that does, unless a more complex one is 1.2 times closer), and facets are claimed past it where they fit it better
+   or make the two more compact. They go on while one makes the outlines shorter or the deviation lower, at most
+   `--passes`.
+3. **The borders** (4.3): a facet on a border that its own surface does not hold within the mesh's tolerance, and the
+   one beside it does, may move there, so that borders lie where the surfaces meet. Nothing is fitted again.
+
+`painting::painted` then makes each region's connected pieces groups (`Group`, `Painted`), in both pipelines.
 
 ### The NG pipeline
 
 `pipeline::Flow::Ng`, experimental: the same steps, but no tolerance game, and the regions read by one loop
-(`painting::surfaces_ng`, `painting/loop_ng.rs`). First the facets are grouped by likeness
-(`painting::likeness`, `painting/likeness_ng.rs`): those side by side more than 0.5 alike (`similarity.rs`) are of one
-group, its value the average likeness of its facets side by side x their number / the roughness of its outline. Then
-the facets are taken from the best group down, each group's in the classic seeding order, the most curved first; from
-each no region has yet the NG walk explores, and what it wins is a region as it stands. No plane
-detection, no passes: nothing is merged, claimed or fitted again after a walk, and no border is settled. The solid and the
-measurement are the classic flow's. The same loop may start from facets painted already (`painting::surfaces_ng_over`,
-the web page's Edit, Paint the rest): no seed is taken on them and no region it makes holds one.
+(`painting::surfaces_ng`, `painting/loop_ng.rs`; RFC 0001):
+
+1. **The likeness** (4.1; `painting::likeness`, `painting/likeness_ng.rs`). Facets side by side more than 0.5 alike
+   (`similarity.rs`) are of one group, its value the average likeness of its facets side by side x their number / the
+   roughness of its outline.
+2. **The seeds** (4.2): the facets from the best group down, in each the most curved first.
+3. **The walks** (4.3). From each facet no region has yet the NG walk (`painting::ExplorerNg`,
+   `painting/explore_ng.rs`) grows a candidate surface of each kind at once, and the best is a region. Then facets on
+   its border go to the region beside them whose surface curves more, where they are clearly that one's
+   (`painting/claim_ng.rs`; not with `--overlap`).
+4. **The cleanup** (4.4; `painting/cover_ng.rs`): a region whose every facet another holds is dropped.
+
+There is no plane detection and there are no passes: no regions are merged, and none is fitted again after its walk. The
+solid and the measurement are the classic pipeline's. The same loop may start from facets painted already
+(`painting::surfaces_ng_over`, the web page's Edit, Paint the rest): no seed is taken on them and no region it makes
+holds one.
 
 A caller may give the NG flow barriers (`painting::Barriers`, `painting/barrier_ng.rs`; `pipeline::Options::barriers`,
 `painting::ExplorerNg::barriers`): edges of the mesh, each as the two facets it lies between, that no walk steps
@@ -131,12 +173,15 @@ across, for borders it knows of where two surfaces meet smoothly and the facets 
 not the facets beside them: a walk goes round the end of one that stops short. The web page gives the seams drawn in
 its Barriers state; the command line gives none, and the classic flow reads none.
 
-No freeform surface is fitted. Progress,
-stopping and the memory quota go through the watch.
-
 `ci/region-check.sh` (not in the gate) scores the regions themselves against every gallery part's STEP faces
 (`tests/gallery/regions.rs`): faces recalled, area partitioned right, noise and parameter errors, against
 `ci/region/gallery-baseline.tsv`.
+
+### Freeform faces
+
+Neither pipeline fits a freeform surface by itself. On the web page's Edit a person can make one by hand: a B-spline
+patch (`patch.rs`, `nurbs.rs`; RFC 0005), with guides drawn on it (RFC 0006), or a linear extrusion (RFC 0007). The
+solid takes such a group as a face on its surface.
 
 ## Solid output
 
@@ -154,9 +199,9 @@ on a solid's faces, say).
 solid is built with, numbered alike (bodies touching along an edge or face to face apart, a cavity's facets with
 their body's); for a mesh that is none, its pieces joined across edges, with the reason it is no solid.
 
-- **Faces.** Every group on an analytic surface (plane, cylinder, cone, sphere, torus), doubtful or exact, becomes
-  one face on that surface per connected piece. Facets with no trusted surface (unpainted, likely wrong) stay
-  planar facets.
+- **Faces.** Every group on an analytic surface (plane, cylinder, cone, sphere, torus), doubtful or exact, or on a
+  patch made by hand, becomes one face on that surface per connected piece. Facets with no trusted surface (unpainted,
+  likely wrong) stay planar facets.
 - **Corners** are where three or more faces of a body meet, where a body's boundary forks, and every facet's
   vertices. Every boundary vertex is moved onto all its faces' surfaces at once (Gauss-Newton, the least-norm step,
   damped past three surfaces and halved until the worst miss shrinks) and kept when it lands within the tolerance
@@ -171,23 +216,11 @@ their body's); for a mesh that is none, its pieces joined across edges, with the
 - **Demotion.** Where the surfaces do not meet near the mesh (a corner or an edge that will not land), the doubtful
   face, else the one with fewer facets, becomes planar facets and the faces are laid out again. The solid is
   therefore closed whenever the mesh is.
-- **Facet vertices merged.** Each vertex of a facet face is a vertex of the solid, and a fine mesh has edges shorter
-  than the solid's tolerance, which a reader takes as one vertex. Once laid out, two vertices of facet faces within
-  the tolerance (by the numbers the file writes) are merged. The vertices that stay (centres) are chosen first: those
-  that may not go (faces on more than one surface round them, or a centre of a round before), then the borders'
-  vertices, then the free ones, each a centre unless one lies within the tolerance of it among what it reaches
-  through vertices within the tolerance (along its border, for a border's vertex); every other vertex goes into its
-  nearest centre so reached and nothing else, nearest first, in passes until one merges none, when the two are the
-  ends of one edge or the apexes of the two facets either side of one. So no centre moves, every vertex ends within
-  the tolerance of where it was, and no two centres free to go lie within the tolerance. The one that goes has only
-  facet faces round it, in one fan; the centre stays where it is (on its curves, if it is a corner of a face on a
-  surface); the two facets between them go. A merge that would fold facets onto each other (the link condition),
-  turn one over or leave it flat is not made, and its vertex stays where it is. The faces are laid out again after each round of merges
-  (which may demote a face, and so on). A mesh facet merged away lies in the face of one beside it, its own
-  demoted face's where it has one. A vertex on the border of one face on a surface, facet faces round it otherwise,
-  goes along that border into its centre the same way, the face keeping its surface and at least a facet, and
-  not pinched or split there (it meets other faces round the vertex that stays across as many edges as before).
-  Should the merged facets give a solid that is refused, the solid is built from the facets as they were.
+- **Facet vertices merged** (`brep/merge.rs`). A fine mesh has edges shorter than the solid's tolerance, and a reader
+  takes two vertices that close as one. So facet faces' vertices within the tolerance of each other are merged where
+  that folds no facet over and keeps the topology, none moving by more than the tolerance; a vertex on the border of a
+  face on a surface goes along that border. Should the merged facets give a solid that is refused, the solid is built
+  from the facets as they were.
 - **Topology.**
   - The mesh's vertices are welded (to 1e-6 of the diagonal).
   - A sliver, a facet whose middle vertex lies on its long edge (an STL's way of filling a T-junction), is dropped,
@@ -198,17 +231,10 @@ their body's); for a mesh that is none, its pieces joined across edges, with the
     with the next one running the other way through its material, and two facets within the tolerance of one angle
     lie on each other. So each body is its own solid, and each face is one body's (bodies touching at a vertex
     share it).
-- **Seams.** A face that winds round its closed surface (a band round a cylinder, cone, sphere or torus between two
-  loops that each go once round its axis or its tube, a cap round a sphere's pole or a cone's apex) is written with a
-  seam, as STEP's writers give one and its readers expect: one edge along the surface's closing direction (a ruling, an
-  arc of a meridian or of a parallel) used once each way in the face's one loop, between vertices of its loops on the
-  same closing line (a vertex a hair off it seated on it), else from one to where that line crosses the other (that
-  loop's single circle started there, or its edge split there), or to a new vertex at the pole; never along (or a hair
-  beside) an edge of a loop that runs along the closing direction. A sphere's face whose circles go round another line
-  through its centre than its frame's axis is written on its sphere turned to that line, seamed about it. The seams are
-  the file's: the model has none. A face whose loops wind otherwise (a cap round a spindle torus's apex among them:
-  readers follow a seam to it only from some vertices), or where no closing line is clear of its other loops, is written
-  with its loops alone and counted.
+- **Seams** (`step/seams.rs`). A face that winds round its closed surface (a band round a cylinder, cone, sphere or
+  torus, a cap round a sphere's pole or a cone's apex) is written with a seam, as STEP's readers expect: one edge along
+  the surface's closing direction, used once each way in the face's one loop. The seams are the file's: the model has
+  none. A face with no clear place for one is written with its loops alone and counted.
 
 The STEP written is then read back from its text (`step::read`) and measured (`step::measure`), and the solid
 reported as the file holds it: its bodies and voids, whether each is closed (every edge used once each way in its
@@ -258,46 +284,17 @@ solid: it does not read back, or reads back with no body; a body is not closed; 
 curve or face past the file's tolerance; the writer had to leave part of the solid out (`step::Omitted`); or the
 checks find a defect that fails a solid. Each is a line: the command line's `error:` (exit code 4, the file not
 written) or, with `--allow-invalid`, its `warning:`; the page asks before downloading. Faces demoted to facets, the
-kinds only noted, a volume not measured and loops not judged are said as before and hold nothing back:
+kinds only noted, a volume not measured and loops not judged are said as before and hold nothing back.
 
-```
-$ untessellator testdata/obj_1_Galaxy_Watch_Stand.step.stl --solid -q -o out
-error: out/obj_1_Galaxy_Watch_Stand.step.step not written: the checks find 34 defects of 5 kinds; --allow-invalid writes it anyway
-```
-
-What a file's failing defects are laid at (`step::blame`): the writer maps each face, edge and vertex record of the
-file to the solid's faces (`step::write_mapped`, `step::Records`: a face's record its face, an edge's the faces
-either side, a vertex's the faces round it, seams' records too), and each failing defect is blamed on the faces on
-surfaces it names as faces, else on those at the edges and vertices it names (`brep::Blame::at`); where it names
-facet faces alone, on the faces on surfaces beside them (`near`). The other reasons a file is held back name no
-record and are blamed on nothing.
-
-The B-rep check (`pipeline::solid_checked`, step 8; the command line's default with `--solid`, `--no-brep-check`
-leaves it out; the web page's solid is checked too) builds the solid, judges it as its STEP file reads back, and gives up
-the faces the failing defects are blamed on, round by round (8.1, 8.2, ...), inside the builder
-(`brep::build_checked`: the welded facets, the candidates and the merges are the build's own). The judge is the
-caller's (`brep::Check`: a `&Brep` to its blames and a line; `step::StepJudge` writes, reads back, checks and
-blames, and keeps the first and the last round's file and verdict, so the solid returned is not written or checked
-again). Each round gives up, for each blame, the weakest face left on a surface among those at the defect (doubtful
-first, then the least mesh area: facets count the tessellation, not the face), else among those near it, passing
-over a blame at a face the round gives up already; a demotion's reason is the defect's kind
-(`brep::Reason::Check`), its place the defect's. It ends when the file is valid, when nothing is left to give up (nothing
-blamed, as for a file not read back or not closed, or no blamed face left on a surface), when a round is refused, when the watch stops it, or at the budget: the mesh area the check gives
-up stays within `brep::CHECK_BUDGET` (15%; `--brep-check-budget <percent>`) of the mesh's (each body's, built apart), and a give-up that would pass
-it is not made. All or nothing: unless it ends with the file valid, the solid is the one first built, none of the
-check's give-ups kept (`brep::Checked::kept`), byte for byte what `--no-brep-check` gives; bodies built apart are
-all repaired or all built again unchecked. The solid's line names the faces given up by the check apart from the
-builder's own, with their share of the area, or what the check gave up and went back on ("nothing kept"):
-
-```
-step 8.1 round (0.54 s): the checks find 34 defects of 5 kinds; 34 defects blamed; 13 faces given up
-step 8.2 round (0.54 s): the checks find 13 defects of 3 kinds; 13 defects blamed; 6 faces given up
-step 8.3 round (0.55 s): the checks find 6 defects of 2 kinds; 6 defects blamed; 4 faces given up
-step 8.4 round (0.58 s): the checks find 2 defects of 1 kind; 2 defects blamed; 1 faces given up
-step 8.5 round (0.59 s): the checks find 2 defects of 1 kind; 2 defects blamed; 1 faces given up
-step 8.6 round (0.60 s): the checks find 2 defects of 1 kind; 2 defects blamed; no face blamed is left to give up; nothing kept
-step 8 B-rep check (3.42 s): 6 rounds, 25 faces given up by the check (12.64% of the area): no face blamed is left to give up; nothing kept, the solid as first built
-```
+The B-rep check (`pipeline::solid_checked`, `brep::build_checked`, step 8; the command line's default with `--solid`,
+the web page's too) builds the solid, judges it as its STEP file reads back, gives up to facets the faces the failing
+defects are blamed on (`step::blame`: the faces a defect names, else those at its edges and vertices), and builds it
+again, round by round (8.1, 8.2, ...). Each round gives up, for each blame, the weakest face there: doubtful first,
+then the least mesh area. It ends when the file is valid, when nothing blamed is left to give up, or when the next face
+would take the area given up past the budget (`brep::CHECK_BUDGET`, 15%; `--brep-check-budget <percent>`). All or
+nothing: unless it ends with the file valid, the solid is the one first built, as `--no-brep-check` gives it. The
+judge is the caller's (`brep::Check`; `step::StepJudge` writes, reads back, checks and blames), since the core writes
+no files.
 
 The volume and areas come without tessellating: each face's share of the volume is a third of ∬ p·n dA, taken
 with its area round its loops by its surface's own formula (the vector area ½∮ p × dp for any surface; distance
@@ -307,14 +304,8 @@ that cannot be measured leaves its body's volume unknown, with the reason, never
 whole boundary of AP203/AP214/AP242 solids (manifold solids and solids with voids, sheet bodies said to be so,
 assembly placements, length and angle units); records it does not use are counted by type.
 
-Of the gallery parts painted wholly on their surfaces, all but five become closed solids with as many bodies as
-their STEP (December 2026). The five are refused as not manifold:
-- in four, the STEP's own bodies overlap, touch face to face, or include an open sheet body;
-- in the fifth, the mesh of a single body is itself defective.
-
-The gears of the extended set, whose involute flanks no primitive holds, keep those flanks as facets. *Closed* is
-read from the file's topology: no kernel checks that faces do not cross one another or that the solid is
-manifold in space.
+*Closed* is read from the file's topology, and the checks above are untessellator's own: no CAD kernel confirms that
+the solid is manifold in space.
 
 `ci/compare-solids.sh [id...]` checks the solids against the gallery's original STEP, from the two STEP texts and
 the mesh alone (`tests/gallery/solids.rs`, no CAD kernel):
@@ -379,27 +370,43 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 
 | Rust | From (Untessellator `js/`) |
 |---|---|
-| `stl.rs` (untessellator-export): binary and ASCII STL loading | |
 | `geom.rs`: vectors, small linear solves, a direction square to another | `meshCore.js`, `gaussMap.js` |
 | `mesh.rs`: welding (`welded`), edge pairing, dihedral adjacency, facet curvature, the tolerance | `meshCore.js`, `bodies.js` (`pairEdges`), `curvature.js` |
 | `surface.rs`: the analytic surfaces: distance, normal, type | `regionGrow.js` (`surfaceEval`) |
-| `fit.rs`: the five fitters, Levenberg–Marquardt refinement with Cauchy weights, start selection, the simplest-first classifier, a cache of fits by facet set | `gaussMap.js` |
+| `fit.rs`: the fitters, Levenberg–Marquardt refinement with Cauchy weights, start selection, the simplest-first classifier, a cache of fits by facet set | `gaussMap.js` |
+| `fit_ng.rs`: the NG walk's own copy of `fit.rs` | `gaussMap.js` |
 | `measurements.rs`: corner levels, group verdicts, facet angles and distances, outlines (perimeter, turning) | `studio/studio.js` |
-| `pipeline.rs`: the flow from a mesh to its measured painting, every step in order (`untessellate`): the tolerances, the tolerance game, the solid check, the regions (the painter's stages, numbered on in `painting.rs`), the painting, the measurement; each step told to the watch with what it did, timed by the caller's clock (`Watch::with_clock`) | (not in the studio) |
-| `borders.rs` (experimental, no flow uses it): the borders a mesh shows, read from the mesh alone before any painting: chains of edges each the other's straightest continuation (turning `TURN_MOST` at most), cut into runs where the bend crosses the walk's crease limit (`painting::BEND_MAX`); a run bending past it is a crease, one under it inside a face, tangent join or undecided by its bend across and the bend each side shows beyond it, agreeing within the mesh's rounding and the run's own scatter | (not in the studio) |
-| `plane_detection.rs` (**PD**): the planes among a region's facets, found by the facets alone (the regions' stage 4.1), reading the likeness of two facets side by side (`similarity.rs`); `plane_examples.rs` their test patches | (not in the studio) |
-| `similarity.rs`: how alike two facets side by side are (`score`), how far they bend apart and how near parallel their sides are | (not in the studio; the viewer's Similar game) |
-| `painting.rs`: the painter: the regions, and the painting made of them (`Group`, `Painted`) | (not in the studio) |
-| `watch.rs`: stopping, progress and the memory ledger | (not in the studio) |
-| `hashing.rs`: the hash maps and sets on a fixed hasher made for the core's keys (std's default one is barred by `clippy.toml`) | (not in the studio) |
 | `report.rs` (untessellator-export): the GLB and the JSON report | `studio/` (the viewer) |
-| `validate.rs`: bugs and warnings besides deviation (`untessellator-validate`) | (not in the studio) |
-| `nurbs.rs`: a B-spline surface (`Nurbs`: clamped, non-rational): its points and derivatives, the nearest point (hence distance and normal), its lines and grid to draw; the B-spline basis | (not in the studio; see RFC 0005) |
-| `patch.rs`: a patch painted by hand: the space a seam or crease closes (`space`), and one B-spline surface fitted to its facets within the tolerance (`fit`: mean-value parameters, least squares, spans halved); with `patch/guides.rs`, the same fitted with U and V guides drawn on it as its iso-parameter lines (`fit_guided`); with `patch/extruded.rs`, a linear extrusion, its profile and its direction fitted together (`fit_extruded`) | (not in the studio; see RFC 0005, RFC 0006, RFC 0007) |
-| `brep.rs`: the painted part as a B-rep solid (`--solid`) | (not in the studio) |
-| `step.rs` (untessellator-export): the solid as STEP AP214 | (not in the studio) |
-| `step/read.rs`, `step/measure.rs` (untessellator-export): a STEP read, and measured from its faces | (not in the studio) |
-| `src/main.rs`, `src/bin/validate.rs` (untessellator, the root): the two command-line tools | |
+
+Not in the studio, in the core:
+
+| Rust | What it holds |
+|---|---|
+| `pipeline.rs` | the flow from a mesh to its measured painting, every step in order (`untessellate`), each told to the watch with what it did, timed by the caller's clock (`Watch::with_clock`) |
+| `bends.rs` | the mesh's bends, and the tolerances read from them |
+| `plane_detection.rs` (**PD**) | the planes among a region's facets, found by the facets alone; `plane_examples.rs` its test patches |
+| `similarity.rs` | how alike two facets side by side are (`score`), how far they bend apart and how near parallel their sides are |
+| `painting.rs` | the painter: the classic regions, and the painting made of any regions (`Group`, `Painted`); `painting/explore_classic.rs` the classic walk, `painting/*_ng.rs` the NG pipeline |
+| `cloud.rs` | a region's sparse cloud: a few facets spread evenly over it, for fitting it cheaply |
+| `certainty.rs` | how likely a surface is what its facets are of, a level by kind (RFC 0003) |
+| `nurbs.rs` | a B-spline surface (`Nurbs`: clamped, non-rational): its points and derivatives, the nearest point, its lines and grid to draw; the B-spline basis |
+| `patch.rs`, `patch/` | faces made by hand: the space a seam or crease closes (`space`) and a B-spline surface fitted to it (`fit`), with guides (`fit_guided`; `guides.rs`, `cut.rs`, `walls.rs`, `found.rs`), or a linear extrusion (`fit_extruded`; `extruded.rs`); `fill.rs`, `pinch.rs` and `even.rs` deal with holes, pinched borders and uneven nets |
+| `brep.rs`, `brep/` | the painted part as a B-rep solid: the builder, facet vertices merged (`merge.rs`), the model checked (`faults.rs`) |
+| `validate.rs` | bugs and warnings besides deviation (`untessellator-validate`) |
+| `watch.rs` | stopping, progress and the memory ledger |
+| `steps.rs` | the painting's decisions recorded for the web page's debugger (the `steps` feature) |
+| `hashing.rs` | the hash maps and sets on a fixed hasher made for the core's keys (std's default one is barred by `clippy.toml`) |
+| `borders.rs`, `merged.rs` | experimental, no flow uses them: the borders a mesh shows, read before any painting, and the regions between them, read by merging groups of facets |
+
+Not in the studio, in untessellator-export (`crates/untessellator-export/src/`) and the root:
+
+| Rust | What it holds |
+|---|---|
+| `stl.rs`, `ctm.rs` | binary and ASCII STL, and OpenCTM (MG1), loaded |
+| `step.rs`, `step/seams.rs` | the solid written as STEP AP214, with its seams |
+| `step/read.rs`, `step/measure.rs` | a STEP read, and measured from its faces |
+| `step/checks.rs`, `step/judge.rs`, `step/blame.rs` | the read model's defects, the verdict on the file, and the faces its defects are blamed on |
+| `src/main.rs`, `src/bin/validate.rs` | the command-line tools |
 
 ## Differences from the studio
 
@@ -438,12 +445,12 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
   - Measure the ledger's peak per triangle (`memory.perTriangle` in each report) on every test, extended and
     gallery part with no quota, leaving out the hint-skipped parts.
   - Set the base and per-triangle constants with a margin above the largest, and update the usage text with them.
-- **Bound the regions' work on large gears.** Seven gears of the extended set are skipped as too slow for the painting
+- **Bound the regions' work on large gears.** Some gears of the extended set are skipped as too slow for the painting
   (`ci/hints.tsv`).
 
 ## CI
 
-`ci/check.sh` is the gate. The parts are in three groups by size (`tests/common/groups.rs`): small up to 20,000
+`ci/check.sh` is the gate. The parts are in groups by size (`tests/common/groups.rs`): small up to 20,000
 triangles, medium up to 100,000, large above. It runs the groups asked for, small first, and stops at the first
 failing step:
 
@@ -455,6 +462,8 @@ ci/check.sh --group medium          # one group alone (any list of small, medium
 ci/check.sh --quick                 # without the CLI end to end (while iterating)
 ci/check.sh --freeform              # also the gallery and private parts with freeform STEP faces (left out by default)
 ci/check.sh --group all --update    # regenerate the baselines of the groups run (intended changes only)
+ci/check.sh --update-work           # record work over its limits (only for a slowdown approved)
+ci/check.sh --planes full           # the plane check over every part (simple: a few parts, the default; full with --group all; none)
 GALLERY_ONLY=00005663,p-00000378 ci/check.sh   # some gallery and private parts, after a build, nothing else
 ```
 
@@ -465,7 +474,10 @@ Before the groups, once, it checks:
 4. The library built for WebAssembly (`wasm32-unknown-unknown`, `wasm32-wasip1`: `rustup target add` them), with
    SampleBracket painted under Node's WASI exactly as natively (`examples/paint_summary.rs`).
 5. No panics in `untessellator-core` (its lints and an `assert` scan), and clippy with every warning an error.
-6. The unit tests.
+6. The unit tests, and those of the fitters, exploring, the validator, the solids, the memory ledger, the CLI's STEP
+   gate and the `steps` feature.
+7. The web page: its crate `web/wasm` formatted, linted (natively and for the browser) and tested; its scripts parsed;
+   its scripts' own tests.
 
 Then, for each group, every set's parts of that group:
 1. The labelled test parts against their truth (`tests/truth.rs`).
@@ -473,6 +485,10 @@ Then, for each group, every set's parts of that group:
    and truth scores; anything worse or any changed count fails.
 3. The CLI on the test parts, with what it writes checked.
 4. The extended set, the gallery and the private set, below.
+
+Last, the plane check (`tests/gallery/planes.rs`): the plane detection alone against each part's STEP planes, its report
+written to `ci/planes/simple.txt` or `full.txt`, tracked in git so that a change shows. It fails only when a part cannot
+be read.
 
 On your own machine every part's work is checked too (`tests/common/work.rs`), never its time:
 - The work is the user-space instructions of the thread a part paints on (a hardware counter on that thread), so
@@ -487,6 +503,7 @@ runner with `CI` set skips it too): there the budgets are CPU seconds and the wa
 
 Outside the gate:
 - `ci/region-check.sh`: the regions against the gallery's STEP faces.
+- `ci/seam-check.sh`: how well the web page's seam tracker (`web/seam.js`) follows the smooth borders between CAD faces.
 - `ci/equivalence.sh <commit>`: a change meant to change no output, checked. It paints every part as built from
   that commit and from the working tree, and compares the files and the CPU each took (with `--solid` in
   `EQUIV_FLAGS`, `--allow-invalid` to a build that knows it, so that both write every STEP file).
@@ -508,30 +525,28 @@ Outside the gate:
 
 `ci/hints.tsv` gives a test part, gear or gallery part hints (`tests/common/hints.rs`): `skip`, or `tol=<mm>` to
 paint it with that tolerance, as `--tol` does. Each line says why.
-- **Two gallery parts carry a tolerance:**
+- **Gallery parts that carry a tolerance:**
   - 00005511_003, at 1.6e-5 of its diagonal: 30 facets on no face of its STEP, 0.46 µm off its r = 0.5 cylinder.
   - 00008046_007: its STEP is itself a triangle mesh.
 - **Skipped:**
-  - gallery parts whose STEP has freeform faces, or whose mesh is too coarse to paint automatically;
-  - the Galaxy watch stand, whose ruled and other freeform faces are no longer fitted;
-  - eight gears: seven too slow for the painting for now, and the worm gear, whose helical flanks are patches.
+  - parts whose mesh is too coarse or too broken to paint automatically, or too costly;
+  - the Galaxy watch stand, whose ruled and other freeform faces are not fitted;
+  - some gears: those too slow for the painting for now, and the worm gear, whose helical flanks are patches.
+
+Parts whose STEP has freeform faces need no hint: they are left out unless `--freeform`.
 
 ## The gallery, the private set and the extended set
 
 `gallery/` is the [Untessellator Gallery](https://github.com/h0witzer/Untessellator-Gallery) as a git submodule:
-313 CAD parts (ABC dataset parts meshed by Onshape, plus hand-painted ones), each with its input STL and original
-STEP. They are the 185 the studio matched (172 one-shot, 13 painted by hand) and the 128 one-shot parts it missed
-("not matched yet": their STL beside the zip, not in it). 26 are skipped by their hints.
-
-Of the 287 painted, 265 are painted face for face: all 185 matched ones, and 80 of the 102 misses, finding 99.7% of
-their faces whole.
+CAD parts (ABC dataset parts meshed by Onshape, plus hand-painted ones), each with its input STL and original STEP:
+those the studio matched, and the one-shot parts it missed ("not matched yet": their STL beside the zip, not in it).
 
 `ci/check.sh` fetches the gallery if needed, extracts the parts to `target/gallery/`, and runs `tests/gallery/`
 on each group's parts whose STEP faces are all analytic (a part with a B-spline or other freeform face runs only
 with `--freeform`), every part on its own core (and at most 4 million triangles at once, `GALLERY_TRIANGLES`).
-The same test scores the private collection's annotated parts (`stls_collection_private/annotated/`, 236 CAD parts
-from public Onshape documents, each `input.ctm` and `original.step.zst`) where it is checked out, against
-`ci/private-baseline.tsv`:
+The same test scores the private collection's annotated parts (`stls_collection_private/annotated/`, CAD parts
+from public Onshape documents, each `input.ctm` and `original.step.zst`) where it is checked out. The results are in
+the baselines, `ci/gallery-baseline.tsv` and `ci/private-baseline.tsv`:
 
 - **The truth** comes from the original STEP (`tests/gallery/step.rs` reads its faces' analytic surfaces).
   - A triangle belongs to the face whose surface holds all three of its corners, within 1e-5 of the diagonal.
@@ -556,8 +571,8 @@ from public Onshape documents, each `input.ctm` and `original.step.zst`) where i
 - **The extended set** is meshes with no CAD to compare with. The ignored test `extended_against_the_baseline` in
   `tests/regression.rs` measures them like SampleBracket (counts, deviation, area on the surfaces, outline) against
   `ci/extended-baseline.tsv`, with the regression test's rules. Its parts:
-  - `stls_collection/unannotated/`: 17 gears from Thingiverse, up to 151k triangles, many with involute flanks (no
-    surface: no freeform is fitted). 9 of them are measured; the hints skip the others. They are in the
+  - `stls_collection/unannotated/`: gears from Thingiverse, many with involute flanks (no surface of theirs is
+    fitted); the hints skip some. They are in the
     [untessellator-rs_stls_collection](https://github.com/romanjumper/untessellator-rs_stls_collection) repository,
     a git submodule that `ci/check.sh` fetches like the gallery (see its README for sources and licenses).
   - `stls_collection_private/`, optional and private: meshes shared without a license to publish them, named
@@ -592,25 +607,13 @@ cargo test --release -- --nocapture
 - `tests/truth.rs`: the painting on the labelled meshes in `testdata/` (`*.truth.json` gives every triangle's true face
   and each face's type). Every face must be found whole, with the right type.
 - `tests/regression.rs`: every test part's numbers against `ci/baseline.tsv` and its work against its reference,
-  and the report and GLB well formed (the gate's last group).
+  and the report and GLB well formed.
+- `tests/step_gate.rs`: the CLI's `--solid`: an invalid file is not written (exit code 4) unless `--allow-invalid`.
+- `tests/steps.rs` (feature `steps`): the decisions recorded, played back, give the painting's regions exactly.
+- `tests/gallery/`: the gallery, the private set and the plane check, above.
 
-In the tables below, deviation is × the diagonal, and *on* is the share of the area whose group is on its surface.
-
-| Part | Faces | Groups | Clean | Worst dev. | RMS dev. | On |
-|---|---|---|---|---|---|---|
-| tangent-fillet | 4 | 4 | 100% | 2.5e-8 | 6.0e-9 | 100% |
-| ball-seat | 3 | 3 | 100% | 2.0e-8 | 7.8e-9 | 100% |
-| cone-sweep | 10 | 10 | 100% | 1.6e-8 | 4.3e-9 | 100% |
-| countersunk-plate | 5 | 5 | 100% | 1.5e-8 | 4.2e-9 | 100% |
-| strip-fillet-A (synthetic) | 3 | 3 | 100% | 1.3e-8 | 3.7e-9 | 100% |
-| strip-fillet-C (synthetic) | 3 | 3 | 100% | 1.2e-8 | 3.1e-9 | 100% |
-
-`testdata/` also holds two parts without labels. The Galaxy watch stand, with ruled and other freeform faces that
-are no longer fitted, is skipped (`ci/hints.tsv`). SampleBracket:
-
-| Part | Triangles | Groups | Worst dev. | RMS dev. | On | Doubtful | No surface |
-|---|---|---|---|---|---|---|---|
-| SampleBracket | 1,500 | 24 | 5.7e-8 | 5.0e-9 | 100% | 0% | 0% |
+The test parts' results are in `ci/baseline.tsv`. `testdata/` also holds parts without labels: SampleBracket and
+the Galaxy watch stand (skipped: `ci/hints.tsv`).
 
 ## Test data and license
 
