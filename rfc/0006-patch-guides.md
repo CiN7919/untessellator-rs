@@ -214,7 +214,7 @@ guided fit at any ask, `tests/memory.rs` holds its ledger to its heap.
 
 ## 6. Tests
 
-- Core (`patch/tests.rs`): no guides is `fit`, and so is a guide off the mesh (`Outside`); guides as iso-parameter
+- Core (`tests/patch/`, and `patch/tests.rs` for what only the core reaches): no guides is `fit`, and so is a guide off the mesh (`Outside`); guides as iso-parameter
   lines on a saddle (a U across, a U and a V crossing, a U with free ends, a V from the border): at the sag each used,
   each vertex of it within the tolerance of its line; at the mesh's own tolerance the U across too,
   a guide no net under the cap follows let go as `Loose` and the patch then the one fitted with the rest; guides
@@ -232,10 +232,10 @@ guided fit at any ask, `tests/memory.rs` holds its ledger to its heap.
   unmarked, no patch holds it at the mesh's tolerance; the seam marked a break, the patch fits (15 x 11, the seam's
   level a double knot), the solid is built and valid and its STEP read back passes the checks with one B-spline
   surface. Its volume is not measured yet (section 9), as asserted.
-- `patch/shapes.rs` (test-only, `std` alone): those faces and their guide sets, and on their own (`staggered`) bent
+- `untessellator_shapes::faces` (`crates/untessellator-shapes/src/faces.rs`): those faces and their guide sets, and on their own (`staggered`) bent
   strips whose middle row and bottom arc are staggered against the top arc, plain and with a + and a < cut through (`strips_cut`),
-  and with a round hole over the middle of the top arc (`strips_bitten`), for patches and extrusions both; `examples/patch_shapes.rs` includes
-  it by path and writes each face as the top of a plate (its border a crease all round) into `target/patch-shapes/`,
+  and with a round hole over the middle of the top arc (`strips_bitten`), for patches and extrusions both; `examples/patch_shapes.rs`
+  writes each face as the top of a plate (its border a crease all round) into `target/patch-shapes/`,
   with `shapes.txt` (the guides to draw on each) and `<face>.guides.json` (their points).
 - `tests/watch.rs`, `tests/memory.rs`: a guided fit with a U and a V guide on the saddle of 7200 facets.
 - Module (`edit.rs`): a curve marked a break read from the buffer marked, the info saying so, the patch's knots
@@ -312,7 +312,7 @@ still does.
 
 ### 8.1 Freeform faces
 
-The faces of `patch/shapes.rs`, each a mesh that is no regular grid aligned to the guides: a structured mesh's inner
+The faces of `untessellator_shapes::faces`, each a mesh that is no regular grid aligned to the guides: a structured mesh's inner
 nodes jittered by up to 0.3 of a cell and each cell split along a random diagonal, but along the lines the guides
 follow (a CAD tessellation has its feature lines as chains of edges; here the guides' lines are the only straight
 chains), or fans of subdivided triangles (six-sided, three-sided), or rings round a hole out to a square. Nets as
@@ -511,7 +511,7 @@ three (`fit` unchanged, and so the painting and the gate's work); against it, th
 
 Each row: the net (its control points) and its farthest vertex in tolerances, without guides, with the walls and the
 corners found, and with the walls laid by hand alone (`fit_drawn`). The faces `quad` (four-sided, freeform), `quad-skew`
-(the same surface, its border a skew quadrilateral) and `quad-curved` (one wall curved) are in `patch/shapes.rs` with the rest. Each at
+(the same surface, its border a skew quadrilateral) and `quad-curved` (one wall curved) are in `untessellator_shapes::faces` with the rest. Each at
 the mesh's own tolerance and at 1e-4 of the diagonal. The last column: the guides not used, by their place.
 
 | face / guides | tolerance | none | walls | walls, by hand | not used |

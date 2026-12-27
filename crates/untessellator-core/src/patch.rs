@@ -1441,6 +1441,4 @@ pub use guides::{Guide, Guided, Use, Way, fit_drawn, fit_drawn_near, fit_guided,
 pub use pinch::unpinched;
 
 #[cfg(test)]
-mod shapes;
-#[cfg(test)]
 mod tests;

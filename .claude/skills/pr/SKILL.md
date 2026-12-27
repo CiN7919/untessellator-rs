@@ -31,7 +31,7 @@ every row that applies:
 | `.claude/`, `.gitignore` and the like, which no test reads | nothing but that the file parses |
 | Any Rust | `cargo fmt --check`; `cargo clippy --release --workspace --all-targets -- -D warnings` |
 | Fitters, geometry (`fit*.rs`, `surface.rs`, `geom.rs`) | `cargo test --release -p untessellator-core --lib`; `cargo test --release --test fits`; the painting row too |
-| Patches, extrusions (`patch/`, `nurbs.rs`) | `cargo test --release -p untessellator-core --lib patch` (and `nurbs`); `cargo test --release --test brep patch` |
+| Patches, extrusions (`patch/`, `nurbs.rs`) | `cargo test --release -p untessellator-core --lib patch` (and `nurbs`); `cargo test --release --test patch`; `cargo test --release --test brep patch` |
 | Solids (`brep.rs`, `brep/`) | `cargo test --release -p untessellator-core --lib brep`; `cargo test --release --test brep --test step_gate` |
 | File formats (`untessellator-export`) | `cargo test --release -p untessellator-export`; `cargo test --release --test step_gate` |
 | New loops, stages or large arrays | `cargo test --release --test watch --test memory` |

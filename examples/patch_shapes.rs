@@ -1,17 +1,14 @@
-//! Writes the freeform faces of the guided fit's tests (the core's `patch/shapes.rs`, included here by path) as solids
+//! Writes the freeform faces of the guided fit's tests (`untessellator_shapes::faces`) as solids
 //! for the page: each face the top of a plate, its bottom the face moved inward along its vertex normals by THICK, its
 //! sides joining the two along the face's border (and round a hole), so the border is a crease all round and Edit's
 //! Add patch takes exactly the face. Binary STL, into `target/patch-shapes/` of the clone, with `shapes.txt` saying
 //! which guides to draw on each and `<face>.guides.json` their points (for a scripted walk through the page).
 //! Run: `cargo run --release --example patch_shapes`.
 
-#[path = "../crates/untessellator-core/src/patch/shapes.rs"]
-#[allow(dead_code, reason = "the faces' true points between their vertices are for the tests, not the files")]
-mod shapes;
-
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
+use untessellator_shapes::faces;
 
 /// The plate's thickness (mm): under the faces' least radius of curvature, so the bottom does not fold.
 const THICK: f64 = 0.8;
@@ -121,20 +118,20 @@ fn stl(tris: &[[P3; 3]]) -> Vec<u8> {
 fn main() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("patch-shapes");
     std::fs::create_dir_all(&dir).expect("target/patch-shapes made");
-    let mut said = String::from("Freeform faces for Edit's Patch mode (the core's patch/shapes.rs). Each file: the face is the top of a plate;\n");
+    let mut said = String::from("Freeform faces for Edit's Patch mode (untessellator_shapes::faces). Each file: the face is the top of a plate;\n");
     said.push_str("Edit, Add patch on the face, then Edit patch and draw the guides named (a U curve is a line of one v).\n\n");
     // the faces with their walls marked: new ones, and more sets of the others'
-    let mut all = shapes::all();
-    for w in shapes::walled() {
+    let mut all = faces::all();
+    for w in faces::walled() {
         match all.iter_mut().find(|s| s.file == w.file) {
             Some(s) => s.sets.extend(w.sets),
             None => all.push(w),
         }
     }
-    all.extend(shapes::strips());
-    all.extend(shapes::strips_cut());
-    all.extend(shapes::strips_bitten());
-    all.push(shapes::meshed());
+    all.extend(faces::strips());
+    all.extend(faces::strips_cut());
+    all.extend(faces::strips_bitten());
+    all.push(faces::meshed());
     for s in all {
         // (a strip cut through: its bottom on the cylinder about the same axis, THICK under it)
         let solid = if s.file.ends_with("-cut.stl") {

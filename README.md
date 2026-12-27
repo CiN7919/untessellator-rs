@@ -591,6 +591,8 @@ cargo test --release -- --nocapture
 - `tests/explore/`: exploring (`painting::Explorer`) on meshes made, not stored, by `crates/untessellator-shapes`:
   primitives, profiles of lines and arcs revolved or extruded into faces labelled per facet, and the same with noise,
   split edges, flipped diagonals or shuffled facets. A fault found stays as an ignored test naming it.
+- `tests/patch/`: patches and extrusions fitted to freeform faces, with and without guides: every vertex within the
+  tolerance, each guide used on its line, and how near the true surface the fit stays between the vertices.
 - `tests/validate.rs`: a clean part has no bugs, and a facet in two groups is one.
 - `tests/brep.rs`: the solids.
   - The exact test parts (tangent-fillet, ball-seat, cone-sweep, countersunk-plate, SampleBracket) become solids of

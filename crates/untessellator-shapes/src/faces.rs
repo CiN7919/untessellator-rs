@@ -13,8 +13,7 @@
 //! picked at random; the six-sided and three-sided faces are fans of subdivided triangles, the face with a hole rings
 //! round it out to a square.
 //!
-//! Only `std`, and neither `super::` nor `crate::`: the core's tests include it as a module, and the root crate's
-//! example `patch_shapes` includes it by path, to write each face as the top of a solid for the page.
+//! The root crate's example `patch_shapes` writes each face as the top of a solid for the page.
 
 use std::f64::consts::PI;
 
@@ -756,7 +755,6 @@ pub fn strips() -> Vec<Shape> {
 }
 
 /// The six-sided piece of [`all`], every other of its sides marked a U wall: one more than a face has.
-#[allow(dead_code, reason = "for the tests, not the example's files")]
 pub fn six_walls() -> Shape {
     let shape = all().into_iter().find(|s| s.file == "ellipsoid-six.stl").expect("the six-sided piece");
     let s = sides(&shape.tris, [0.0; 3]);

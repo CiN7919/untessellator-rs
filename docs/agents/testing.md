@@ -38,7 +38,7 @@ as one does, and fix it.
    (exploring on meshes made by `crates/untessellator-shapes`; known faults as ignored tests),
    `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, each STEP read back and measured by
    `step::read` and `step::measure`; the B-rep check with a made judge, and a made solid the STEP judge repairs),
-   `tests/memory.rs`, `tests/step_gate.rs` (the CLI's STEP gate: an invalid file not written unless
+   `tests/memory.rs`, `tests/patch/` (patches), `tests/step_gate.rs` (the CLI's STEP gate: an invalid file not written unless
    `--allow-invalid`, the B-rep check told and `--no-brep-check` building once, a valid solid the same either
    way), and the gallery's own: every
    original STEP read, the reader of compressed STEP files, and damaged solids failing the comparison.
@@ -82,8 +82,9 @@ direction and the profile found, what is no extrusion refused), `tests/brep.rs`'
 
 Patches (B-spline faces made by hand, RFC 0005) are no part of the baselines either: no flow makes one, so every set
 paints none and its outputs are those from before them. They are held by tests on meshes made in the tests:
-`nurbs.rs`'s and `patch/tests.rs`'s own (the basis, known surfaces, `nearest`; the space at barriers and creases,
-fits within the tolerance, refusals), the painting's and the export's report test (a patch's group reported and
+`nurbs.rs`'s own (the basis, known surfaces, `nearest`), `tests/patch/` (the space at barriers and creases, fits
+within the tolerance, guides, extrusions, on the freeform faces of `untessellator_shapes::faces` too) and, for what only
+the core reaches (the net's cap, refusals, the map laid by hand), its `patch/tests.rs`, the painting's and the export's report test (a patch's group reported and
 measured), `tests/brep.rs` on a box with a waved top (`tests/common/patched.rs`: the top one patch, two patches across
 a seam, a patch tangent to a plane, a patch beside unpainted facets, a malformed patch left out; each solid's STEP
 written, read back, checked and measured), `tests/watch.rs` and `tests/memory.rs` (`a_patch_…`,
