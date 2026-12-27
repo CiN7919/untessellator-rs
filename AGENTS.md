@@ -13,19 +13,22 @@ whole (where a tool cuts a file short, read it by `offset` and `limit`).
 | acting on a failed work check, changing a budget | `work.md` |
 | `ci/perf.sh`, `ci/seam-check.sh` (on request only) | `on-request.md` |
 
-## CI before every commit, push and release
+## Changes go to `master` by pull request, with the checks that cover them
+
+Every change goes by a pull request, never a direct push: follow the `pr` skill (`.claude/skills/pr/SKILL.md`; read it
+where skills are not loaded by themselves). It holds the table of which checks cover which change.
 
 ```sh
-ci/check.sh --quick                 # while iterating only (no CLI step)
-ci/check.sh                         # the small parts
-ci/check.sh --group small,medium    # before every commit
-ci/check.sh --group all             # before every push and release; push only if it ends with `CI passed`
+ci/check.sh --quick                 # while iterating (no CLI step)
+ci/check.sh                         # the small parts: what GitHub runs on a pull request
+ci/check.sh --group small,medium    # a change to the painting
+ci/check.sh --group all             # a release, regenerated baselines, or when asked: slow
 ```
 
-- No exceptions for changes touching `src/`, `crates/`, `tests/`, `ci/`, `testdata/` or `web/`.
-- Before a push: commit, then run the gate on a clean tree; anything changed afterwards means running it again.
-- On failure fix the cause; never weaken the gate. When reporting a commit or push, name the groups passed and paste
-  the last lines; if it could not run, say so and don't push.
+- Run the least that covers the change, not the whole gate by habit. Documents alone: no checks.
+- Code always gets the checks that cover it. Say in the pull request which ran, and what was not run and why.
+- On failure fix the cause; never weaken the gate. When reporting, name the checks passed and paste the last lines;
+  if one that covers the change could not run, say so and don't push.
 - Iterate cheapest first: `cargo test --release --lib --test fits`, then `ci/check.sh --quick`,
   `GALLERY_ONLY=<id>,<id> ci/check.sh` for painting changes. For a regression, check that part alone first, then its
   group, then everything. Stop a run as soon as a regression prints.

@@ -2,14 +2,15 @@
 # The CI gate for untessellator-rs. It must end with "CI passed".
 #
 #   ci/check.sh                         the small parts: run it while working, and it is what a CI runner runs
-#   ci/check.sh --group small,medium    before every commit
-#   ci/check.sh --group all             before every push and release
+#   ci/check.sh --group small,medium    a change to the painting
+#   ci/check.sh --group all             a release, or regenerated baselines (which checks a change needs:
+#                                       .claude/skills/pr/SKILL.md)
 #   ci/check.sh --group medium          the medium parts alone (any list of small, medium, large; all)
-#   ci/check.sh --quick                 without the CLI end-to-end step (while iterating, never before a commit)
+#   ci/check.sh --quick                 without the CLI end-to-end step (while iterating)
 #   ci/check.sh --freeform              also the parts whose original STEP has freeform faces (B-spline, revolution,
 #                                       extrusion, offset): left out by default, as no freeform surface is fitted
 #   ci/check.sh --group all --update    regenerate the baselines of the groups run (intended changes only: AGENTS.md);
-#                                       writes no work over a limit (the work in an update: docs/agents/testing.md)
+#                                       writes no work over a limit (the work in an update: docs/agents/work.md)
 #   ci/check.sh --update-work           record the work even over its limits, marked accepted: only for a slowdown
 #                                       the user approved (AGENTS.md); with --update, the baselines too
 #   ci/check.sh --planes full           the plane check over every gallery and private part (default: simple, the ten

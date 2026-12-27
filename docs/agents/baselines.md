@@ -63,7 +63,7 @@ The gallery and the private set end with the parts to review (not face for face,
 - No freeform part runs in CI: of the gallery and the private set, only the parts whose STEP faces are all analytic
   (plane, cylinder, cone, sphere, torus) run, as no freeform surface is fitted. A part with a B-spline or other
   freeform face (a surface of revolution, an extrusion, an offset) is left out, its baseline row kept unchecked.
-  `--freeform` takes them too, for a run that looks at them on purpose; the gate before a commit or push does not.
+  `--freeform` takes them too, for a run that looks at them on purpose; the gate does not by default.
 - A part whose original STEP is itself a triangle mesh (90% or more of its faces a plane with three straight edges),
   or has no faces at all (`tests/gallery/step.rs`), has no design faces to score against: it is not annotated. Its
   face scores are 0 and left out of the summary, and it is reviewed on its deviation alone; the rest of its row is

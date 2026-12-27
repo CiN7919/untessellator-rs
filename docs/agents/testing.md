@@ -9,8 +9,9 @@ Run the cheapest checks first and the long ones only when a change is ready:
 1. While iterating: `cargo test --release --lib --test fits` (seconds), then
    `ci/check.sh --quick` (the small parts), and for painting changes `GALLERY_ONLY=<id>,<id> ci/check.sh` on the
    parts concerned.
-2. Before every commit: `ci/check.sh --group small,medium`.
-3. Before every push and release: `ci/check.sh --group all`.
+2. Before a pull request: the checks that cover the change, by the table in `.claude/skills/pr/SKILL.md`
+   (`ci/check.sh --group small,medium` for the painting).
+3. Before a release, or with regenerated baselines: `ci/check.sh --group all`.
 
 When fixing a regression, check the part that regressed first, on its own (`GALLERY_ONLY=<id> ci/check.sh`
 for a gallery or private part, or that part alone in a probe for a test part or a gear), then its group
@@ -58,7 +59,7 @@ as one does, and fix it.
 
 8. After the groups, the plane check (`tests/gallery/planes.rs`): the plane detection (**PD**,
    `crates/untessellator-core/src/plane_detection.rs`) alone, no painting, against each part's STEP planes. A STEP plane
-   is found when one detected plane holds 90% of its facets. `simple` (the default, before every commit) runs the ten
+   is found when one detected plane holds 90% of its facets. `simple` (the default) runs the ten
    parts of `ci/planes/simple-parts.txt` (4 small, 4 medium, 2 large, gallery and private); `full` (with `--group all`,
    or `--planes full`) every gallery and private part; `--planes none` skips it. Its report,
    `ci/planes/<simple|full>.txt`, is tracked in git: the STEP planes found of all (in all, by group, by set), the planes

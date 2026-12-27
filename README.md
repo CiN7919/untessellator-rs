@@ -456,8 +456,8 @@ failing step:
 
 ```sh
 ci/check.sh                         # the small parts: while working, and what a CI runner runs
-ci/check.sh --group small,medium    # before every commit
-ci/check.sh --group all             # before every push and release
+ci/check.sh --group small,medium    # a change to the painting
+ci/check.sh --group all             # a release, or regenerated baselines
 ci/check.sh --group medium          # one group alone (any list of small, medium, large; all)
 ci/check.sh --quick                 # without the CLI end to end (while iterating)
 ci/check.sh --freeform              # also the gallery and private parts with freeform STEP faces (left out by default)

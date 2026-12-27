@@ -1,7 +1,10 @@
 name: CI
 on:
+  # not for documents alone: no test reads them
   push:
+    paths-ignore: ['**.md', 'docs/**', 'rfc/**', '.claude/**']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'rfc/**', '.claude/**']
 permissions:
   contents: read
 jobs:
