@@ -8,7 +8,7 @@ use super::super::geom::*;
 use super::super::nurbs::Nurbs;
 use super::super::watch::{Watch, vec_bytes};
 use super::guides::Line;
-use super::{DEGREE, FAIR, Fitted, Points, Refused, domain_of, fit_corrected, fit_net, measure, worst_of};
+use super::{DEGREE, FAIR, Fitted, Points, Refused, domain_of, fairing_of, fit_corrected, fit_net, measure, worst_of};
 
 /// The fairing the vertices slide under, beside the data as [`FAIR`] is: as heavy as the data.
 const SLIDING: f64 = 1e4 * FAIR;
@@ -92,8 +92,9 @@ fn slid(x: Points, lines: &[Line], f: &Fitted, watch: &Watch) -> Result<Vec<[f64
     let (lo, hi) = domain_of(&f.uv, watch)?;
     let mut uv = f.uv.clone();
     let mut tail = x.tail.to_vec();
+    let (fair, _fair_held) = fairing_of(&f.knots, free, watch)?;
     for _ in 0..SLIDES {
-        let control = fit_net(&f.knots, &uv, Points { own: x.own, tail: &tail }, free, SLIDING, watch)?;
+        let control = fit_net(&f.knots, &uv, Points { own: x.own, tail: &tail }, &fair, SLIDING, watch)?;
         let s = Nurbs::new([DEGREE; 2], count, control, f.knots.clone(), watch).ok_or(Refused::Unsolved)?;
         (_, uv, _, tail) = measure(&s, x, &uv, [false; 2], lines, watch)?;
         let (l, h) = domain_of(&uv, watch)?;

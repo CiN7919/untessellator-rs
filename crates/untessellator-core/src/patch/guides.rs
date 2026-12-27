@@ -221,7 +221,7 @@ pub fn fit_drawn_near(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide],
 /// The nearest fit of `facets` with `guides` laid by `layout`: no guide is let go for being loose, and the finest net
 /// reached is the answer.
 pub(super) fn nearest(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], layout: Layout, watch: &Watch) -> Result<Guided, Refused> {
-    guided_loose(mesh, facets, tol, true, guides, layout, SOLVER_STEPS, MAX_UNKNOWNS, watch)?.closed(true, watch)
+    guided_loose(mesh, facets, tol, true, guides, layout, SOLVER_STEPS, MAX_UNKNOWNS, None, watch)?.closed(true, watch)
 }
 
 /// As [`fit_guided`], but laid by the guides alone: no corners of the border found, no side of them laid along u. The
@@ -365,12 +365,14 @@ pub(super) fn guided_stepped(
     most: usize,
     watch: &Watch,
 ) -> Result<Guided, Refused> {
-    guided_loose(mesh, facets, tol, false, guides, layout, steps, most, watch)?.closed(tight, watch)
+    guided_loose(mesh, facets, tol, false, guides, layout, steps, most, None, watch)?.closed(tight, watch)
 }
 
 /// [`guided_stepped`]'s fit before it is finished ([`Loose::closed`]): several are compared by their nets before one
 /// is kept and made tight. With `near`, the finest net reached where none holds the vertices within `tol` (`halved`),
-/// so no guide is let go as loose.
+/// so no guide is let go as loose. With `beat`, the control points of the best fit so far (usize::MAX: none yet), a fit
+/// that could not be better is refused as soon as that is known: one of a larger net where no guide is left to let go,
+/// or one that follows no guide.
 #[allow(clippy::too_many_arguments, reason = "the two fits' arguments and the solver's bounds, for the tests to set")]
 pub(super) fn guided_loose(
     mesh: &Mesh,
@@ -381,6 +383,7 @@ pub(super) fn guided_loose(
     layout: Layout,
     steps: usize,
     most: usize,
+    beat: Option<usize>,
     watch: &Watch,
 ) -> Result<Loose, Refused> {
     if !(tol > 0.0 && tol.is_finite()) {
@@ -424,9 +427,13 @@ pub(super) fn guided_loose(
             watch,
         )?
         else {
+            // (compared with a fit without guides, which this would be again)
+            if beat.is_some() {
+                return Err(Refused::Unsolved);
+            }
             // none used: the natural map turned as ever, the fit as `fit` makes it (of the region uncut)
             if along.is_some() {
-                return match guided_loose(mesh, facets, tol, near, &[], layout, steps, most, watch) {
+                return match guided_loose(mesh, facets, tol, near, &[], layout, steps, most, None, watch) {
                     Err(e @ Refused::Loose { .. }) => Err(nearest.unwrap_or(e)),
                     l => Ok(Loose { uses, ..l? }),
                 };
@@ -442,6 +449,7 @@ pub(super) fn guided_loose(
         if matches!(layout, Layout::Own { .. }) {
             let mut uv = uv;
             uv.truncate(r.points.len());
+            let cap = beat.map_or(cap, |b| cap.min(b));
             let f = halved(Points::of(&r.points), &r.tris, uv, &[], tol, near, cap, whole, watch)?;
             return Ok(Loose { r, tail: Vec::new(), f, lines: Vec::new(), ids: Vec::new(), uses, tol });
         }
@@ -461,6 +469,9 @@ pub(super) fn guided_loose(
         });
         watch.check()?;
         let (uv, tail) = if along.is_some() { tail_of(laid_on, r.points.len(), uv, &mut lines, watch)? } else { (uv, Vec::new()) };
+        // the last guide: past the best net it is a larger one, or let go and nothing followed. With more of them, the fit
+        // without one may still be the best
+        let cap = beat.filter(|_| used.len() == 1).map_or(cap, |b| cap.min(b));
         let f = match halved(Points { own: &r.points, tail: &tail }, &r.tris, uv, &lines, tol, near, cap, whole, watch) {
             Ok(f) => f,
             Err(e @ Refused::Loose { .. }) => {
@@ -1165,6 +1176,10 @@ pub(super) fn on_line(s: &Nurbs, q: V3, start: [f64; 2], f: [f64; 2]) -> (f64, [
             let fp = dist2(s.point(to));
             if fp < best {
                 next = Some((to, fp));
+                break;
+            }
+            // the step no longer moves the point: nor does a shorter one
+            if to == at {
                 break;
             }
             a *= 0.5;

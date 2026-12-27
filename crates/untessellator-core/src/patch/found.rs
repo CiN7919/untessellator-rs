@@ -82,7 +82,11 @@ pub fn fit_found(mesh: &Mesh, facets: &[usize], tol: f64, minor: usize, watch: &
     if guides.is_empty() {
         return super::fit(mesh, facets, tol, watch).map(|patch| (guides, Guided { patch, uses: Vec::new(), levels: Vec::new() }));
     }
-    let laid = |with: &[Guide], layout: Layout| guided_loose(mesh, facets, tol, false, with, layout, SOLVER_STEPS, MAX_UNKNOWNS, watch);
+    let laid = |with: &[Guide], layout: Layout, beat: Option<usize>| {
+        guided_loose(mesh, facets, tol, false, with, layout, SOLVER_STEPS, MAX_UNKNOWNS, beat, watch)
+    };
+    // the net a fit has to beat (or equal, the flatter one kept)
+    let net = |b: &(Result<Loose, Refused>, bool)| Some(b.0.as_ref().map_or(usize::MAX, Loose::net));
     // the fits are compared before any is finished, so each is left as its halvings end (`Loose`) and only the one
     // kept is made as tight as its net holds the vertices. The best so far is held while the next is fitted
     let mut held = watch.charge("a patch's fits compared");
@@ -90,7 +94,7 @@ pub fn fit_found(mesh: &Mesh, facets: &[usize], tol: f64, minor: usize, watch: &
         held.set(best.as_ref().map_or(0, Loose::bytes));
     };
     // the best so far, whether it follows the guides, and how far from flat it is in its parameters (once asked)
-    let mut best = (laid(&[], Layout::Found), false);
+    let mut best = (laid(&[], Layout::Found, None), false);
     let mut bend: Option<f64> = None;
     count(&best.0);
     watch.check()?;
@@ -118,7 +122,7 @@ pub fn fit_found(mesh: &Mesh, facets: &[usize], tol: f64, minor: usize, watch: &
             count(&best.0);
         }
     };
-    if let Ok(arcs) = laid(&guides, Layout::Found) {
+    if let Ok(arcs) = laid(&guides, Layout::Found, net(&best)) {
         watch.check()?;
         if arcs.followed() {
             offer(arcs, true, &mut best);
@@ -131,7 +135,7 @@ pub fn fit_found(mesh: &Mesh, facets: &[usize], tol: f64, minor: usize, watch: &
     // changes nothing (the walls are the whole border) ends it
     let mut before = None;
     for quarter in 0..=4u8 {
-        let fitted = laid(&guides, Layout::Shaped(quarter));
+        let fitted = laid(&guides, Layout::Shaped(quarter), net(&best));
         watch.check()?;
         let Ok(fit) = fitted else { continue };
         if !fit.followed() {
@@ -149,7 +153,7 @@ pub fn fit_found(mesh: &Mesh, facets: &[usize], tol: f64, minor: usize, watch: &
     // what the walls found are worth where the surface cannot follow them as lines (they are not straight), and the
     // fit of a flat face along its sides. Its guides are none: it follows none
     for bent in [false, true] {
-        if let Ok(own) = laid(&guides, Layout::Own { bent }) {
+        if let Ok(own) = laid(&guides, Layout::Own { bent }, net(&best)) {
             watch.check()?;
             if own.followed() {
                 offer(own, false, &mut best);

@@ -372,7 +372,8 @@ fn a_surface_waving_between_the_vertices_fails_the_check() {
     }
     let inner: Vec<f64> = (1..60).map(|k| -5.5 + 11.0 * k as f64 / 60.0).collect();
     let knots = [clamped(-5.5, 5.5, &inner), clamped(-5.5, 5.5, &inner)];
-    let control = fit_net(&knots, &uv, Points::of(&x), [false; 2], super::FAIR, &w).unwrap();
+    let (fair, _held) = super::fairing_of(&knots, [false; 2], &w).unwrap();
+    let control = fit_net(&knots, &uv, Points::of(&x), &fair, super::FAIR, &w).unwrap();
     let surface = Nurbs::new([3, 3], [63, 63], control, knots, &w).unwrap();
     let wave = Patch { surface, worst: 0.0, at: [0.0; 3], rms: 0.0, vertices: 121 };
     let (on, off) = distances(&s, &wave);
@@ -1276,6 +1277,35 @@ fn ragged() -> Vec<(&'static str, Sheet)> {
         ("half-disc", sheet(&curved, [-5.0, 5.0], [0.0, 5.0], [40, 20], &|a, b| a * a + b * b < 25.0)),
         ("disc", disc(&|a, b| [a, b, 0.05 * (a * a + a * b) + (b / 3.0).sin()], 5.0, 12, 48)),
     ]
+}
+
+/// A fit told the net to beat (`guided_loose`'s `beat`, as `fit_found` tells it) is the fit without one wherever that
+/// follows a guide on a net no larger, and never one that follows none.
+#[test]
+fn a_net_to_beat_changes_no_fit_that_could_be_kept() {
+    use super::guides::{Layout, Loose, guided_loose};
+    let w = Watch::none();
+    let mut same = 0;
+    for shape in super::shapes::all().into_iter().filter(|s| ["loft.stl", "ellipsoid-hole.stl"].contains(&s.file)) {
+        let mesh = Mesh::new(shape.tris.iter().flatten().flatten().copied().collect()).unwrap();
+        let facets: Vec<usize> = (0..mesh.count).collect();
+        let tol = 1e-4 * mesh.diagonal;
+        let guides = guides_found(&mesh, &facets, 0, &w).unwrap();
+        assert!(!guides.is_empty(), "{}", shape.file);
+        for layout in [Layout::Found, Layout::Shaped(0), Layout::Shaped(4), Layout::Own { bent: true }] {
+            let fit = |beat: Option<usize>| guided_loose(&mesh, &facets, tol, false, &guides, layout, SOLVER_STEPS, MAX_UNKNOWNS, beat, &w);
+            let Some(plain) = fit(None).ok().filter(Loose::followed) else {
+                assert!(!fit(Some(usize::MAX)).is_ok_and(|f| f.followed()), "{}", shape.file);
+                continue;
+            };
+            for beat in [plain.net(), usize::MAX] {
+                let Ok(f) = fit(Some(beat)) else { panic!("{}: a fit of {} refused at {beat}", shape.file, plain.net()) };
+                assert!(f.mark() == plain.mark(), "{}: another fit at {beat}", shape.file);
+                same += 1;
+            }
+        }
+    }
+    assert!(same > 0);
 }
 
 /// The faces of shapes.rs, the five and the ragged ones, at the mesh's own tolerance and at 1e-4 of its diagonal, each

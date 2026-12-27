@@ -421,6 +421,10 @@ impl Nurbs {
                     next = Some((to, fp));
                     break;
                 }
+                // the step no longer moves the point: nor does a shorter one
+                if to == uv {
+                    break;
+                }
                 t *= 0.5;
             }
             let Some((to, fp)) = next else { break };

@@ -912,13 +912,10 @@ impl Banded {
 }
 
 /// The net fitted to the points `x` at parameters `uv` on these knots: least squares, and `fairing` ([`FAIR`]) of
-/// thin-plate fairing; where one way is left free by the data (`free`: fewer rows of facets across it than a cubic has control
-/// points), the fairing keeps the bend along that way and the twist and leaves out the bend along the other, so
-/// between the rows the surface runs straight along the free way, as the facets do, and the curve the rows draw along
-/// the other way is the data's (the thin plate would flatten it, the rows being far apart). None for a system not
-/// positive definite (Unsolved), or once stopped.
+/// thin-plate fairing, its matrix `fair` made on the same knots ([`fairing_of`]). None for a system not positive definite
+/// (Unsolved), or once stopped.
 #[allow(clippy::needless_range_loop)] // the two ways' basis rows and the net's numbers, indexed together
-fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: Points, free: [bool; 2], fairing: f64, watch: &Watch) -> Result<Vec<V3>, Refused> {
+fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: Points, fair: &Banded, fairing: f64, watch: &Watch) -> Result<Vec<V3>, Refused> {
     let count = [knots[0].len() - DEGREE - 1, knots[1].len() - DEGREE - 1];
     // the unknowns numbered along the way with fewer first, so the band is narrowest
     let inner_v = count[1] <= count[0];
@@ -927,11 +924,10 @@ fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: Points, free: [bool; 2], f
     let band = DEGREE * count[if inner_v { 1 } else { 0 }] + DEGREE;
     let mut held = watch.charge("a patch's system");
     let mut data = Banded { n, band, a: Vec::new() };
-    if held.set(n.saturating_mul(band + 1).saturating_mul(2 * 8) + n * 3 * 8) {
+    if held.set(n.saturating_mul(band + 1).saturating_mul(8) + n * 3 * 8) {
         watch.check()?;
     }
     data.a = vec![0.0; n * (band + 1)];
-    let mut fair = Banded { n, band, a: vec![0.0; n * (band + 1)] };
     let mut rhs = vec![[0.0; 3]; n];
     for (k, p) in watch.watched(uv.iter().enumerate()) {
         let (fu, nu) = basis(&knots[0], DEGREE, count[0], p[0]);
@@ -953,6 +949,57 @@ fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: Points, free: [bool; 2], f
         }
     }
     watch.check()?;
+    let (td, tf) = (data.diagonal_sum(watch), fair.diagonal_sum(watch));
+    let lambda = if tf > 0.0 && td > 0.0 { fairing * td / tf } else { 0.0 };
+    for span in watch.spans(data.a.len()) {
+        for i in span {
+            data.a[i] += lambda * fair.a[i];
+        }
+    }
+    watch.check()?;
+    if !data.factor(watch) {
+        watch.check()?;
+        return Err(Refused::Unsolved);
+    }
+    let mut control = vec![[0.0; 3]; n];
+    let mut b = vec![0.0; n];
+    for d in 0..3 {
+        for i in watch.indices(n) {
+            b[i] = rhs[i][d];
+        }
+        if !data.solve(&mut b, watch) {
+            watch.check()?;
+            return Err(Refused::Unsolved);
+        }
+        for k in watch.indices(n) {
+            control[k][d] = b[number(k / count[1], k % count[1])];
+        }
+    }
+    watch.check()?;
+    if !watch.watched(&control).all(|&p| finite3(p)) {
+        return Err(Refused::Unsolved);
+    }
+    Ok(control)
+}
+
+/// The thin plate's matrix on these knots ([`fit_net`]'s `fair`), counted while it is kept. The knots alone make it, not
+/// the points, so the fits of one net's corrections share it. Its unknowns are numbered as [`fit_net`]'s. One way left
+/// free by the data (`free`: fewer rows of facets across it than a cubic has control points), it keeps the bend along
+/// that way and the twist and leaves out the bend along the other, so between the rows the surface runs straight along
+/// the free way, as the facets do, and the curve the rows draw along the other way is the data's (the thin plate would
+/// flatten it, the rows being far apart).
+#[allow(clippy::needless_range_loop)] // the two ways' basis rows and the net's numbers, indexed together
+fn fairing_of<'w, 'a>(knots: &[Vec<f64>; 2], free: [bool; 2], watch: &'w Watch<'a>) -> Result<(Banded, Charge<'w, 'a>), Refused> {
+    let count = [knots[0].len() - DEGREE - 1, knots[1].len() - DEGREE - 1];
+    let inner_v = count[1] <= count[0];
+    let number = |i: usize, j: usize| if inner_v { i * count[1] + j } else { j * count[0] + i };
+    let n = count[0] * count[1];
+    let band = DEGREE * count[if inner_v { 1 } else { 0 }] + DEGREE;
+    let mut held = watch.charge("a patch's fairing");
+    if held.set(n.saturating_mul(band + 1).saturating_mul(8)) {
+        watch.check()?;
+    }
+    let mut fair = Banded { n, band, a: vec![0.0; n * (band + 1)] };
     // the fairing: the integral of |Suu|^2 + 2 |Suv|^2 + |Svv|^2 over the domain, span by span (with one way free, not
     // the other way's bend)
     let spans = [count[0] - DEGREE, count[1] - DEGREE];
@@ -991,38 +1038,7 @@ fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: Points, free: [bool; 2], f
         }
     }
     watch.check()?;
-    let (td, tf) = (data.diagonal_sum(watch), fair.diagonal_sum(watch));
-    let lambda = if tf > 0.0 && td > 0.0 { fairing * td / tf } else { 0.0 };
-    for span in watch.spans(data.a.len()) {
-        for i in span {
-            data.a[i] += lambda * fair.a[i];
-        }
-    }
-    drop(fair);
-    watch.check()?;
-    if !data.factor(watch) {
-        watch.check()?;
-        return Err(Refused::Unsolved);
-    }
-    let mut control = vec![[0.0; 3]; n];
-    let mut b = vec![0.0; n];
-    for d in 0..3 {
-        for i in watch.indices(n) {
-            b[i] = rhs[i][d];
-        }
-        if !data.solve(&mut b, watch) {
-            watch.check()?;
-            return Err(Refused::Unsolved);
-        }
-        for k in watch.indices(n) {
-            control[k][d] = b[number(k / count[1], k % count[1])];
-        }
-    }
-    watch.check()?;
-    if !watch.watched(&control).all(|&p| finite3(p)) {
-        return Err(Refused::Unsolved);
-    }
-    Ok(control)
+    Ok((fair, held))
 }
 
 /// Each vertex's foot on the surface from its parameters: the distances and the feet's parameters (held within the
@@ -1079,8 +1095,9 @@ fn fit_corrected(
     let count = [knots[0].len() - DEGREE - 1, knots[1].len() - DEGREE - 1];
     let free = rows.map(|r| r < (DEGREE + 1) as f64);
     let held = [0, 1].map(|k| count[k] as f64 >= rows[k]);
+    let (fair, _fair_held) = fairing_of(knots, free, watch)?;
     let make = |uv: &[[f64; 2]], x: Points| -> Result<Nurbs, Refused> {
-        let control = fit_net(knots, uv, x, free, fairing, watch)?;
+        let control = fit_net(knots, uv, x, &fair, fairing, watch)?;
         Nurbs::new([DEGREE; 2], count, control, knots.clone(), watch).ok_or_else(|| match watch.check() {
             Err(e) => Refused::Stopped(e),
             Ok(()) => Refused::Unsolved,
