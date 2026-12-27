@@ -17,6 +17,10 @@ A workspace (see README, Crates); keep each to its part:
   CTM by its header), report JSON, GLB and STEP out, and a STEP read back, measured and checked (`step::read`,
   `step::measure`, `step::check`: the defects a modeller refuses a solid for, by kind). It reads and writes no file
   but through `stl::load`; it runs no process.
+- `crates/untessellator-shapes`: the meshes the tests make, and `catalogue`: those the page's Generate offers, each with
+  its parameters, their defaults and ranges. `catalogue::made` checks the numbers: a value out of range or a shape that
+  cannot be is an error, never a panic. A shape added to `SHAPES` is in the page with nothing changed there; a function
+  the tests call keeps its output, as they count on its coordinates.
 - The flow is `pipeline.rs` in the core (`pipeline::untessellate`): from a mesh to its measured painting, one call
   per step, numbered as the step log numbers it (the tolerances, the tolerance game, the solid check, the regions,
   the painting, the measurement; the painter's stages go on as `4.1`.. in `painting.rs`, each game pass `4.2.<pass>`).

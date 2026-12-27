@@ -1,0 +1,15 @@
+[package]
+name = "untessellator-shapes"
+version = "0.6.2"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/romanjumper/untessellator-rs"
+description = "Meshes made, not stored, for Untessellator's tests and its web page: primitives and faces joined, made harder by noise, splits and flips."
+publish = false
+
+[dependencies]
+untessellator-core = { path = "../untessellator-core" }
+
+[lints]
+workspace = true

@@ -70,6 +70,10 @@
 //! input, as the CI's plane check does: at the tolerance given, else the bends'. Its outputs: `planes_ptr`/
 //! `planes_len` (each facet's plane, a little-endian u32; u32::MAX for none) and the info (JSON).
 //!
+//! Experimental: `shapes()` gives the shapes the page can make as the info (untessellator_shapes::catalogue: each with its
+//! parameters, and the changes any may take); `generate(shape)` makes one, by its place there, from the numbers written
+//! to the input (little-endian f64: its parameters', then the changes'): `stl_ptr`/`stl_len`, a binary STL.
+//!
 //! Experimental: `likeness()` runs the NG flow's first stage alone, the facets grouped by likeness (painting::likeness):
 //! `likeness_ptr`/`likeness_len`, how alike the facets side by side are (similarity::score), three little-endian f32 a facet,
 //! one a side (from corner 0 to 1, 1 to 2, 2 to 0), each 0 (unlike) to 1 (the same), NaN where no facet is across;
@@ -136,6 +140,7 @@ use untessellator_core::pipeline::{self, BodyPainted, Flow, Options, Untessellat
 use untessellator_core::watch::{Progress, Watch};
 use untessellator_core::{bends, borders, brep, merged, mesh::Mesh, painting, plane_detection};
 use untessellator_export::{ctm, report, step, stl};
+use untessellator_shapes::catalogue;
 
 /// What the solid of a painting needs, kept from the painting (brep::build_watched takes them), and its face tolerance
 /// for the borders against the surfaces (brep::conflicts_located).
@@ -210,6 +215,8 @@ struct State {
     info: Vec<u8>,
     planes: Vec<u8>,
     triangles: Vec<u8>,
+    /// The shape made last (`generate()`), a binary STL.
+    stl: Vec<u8>,
     clouds: Vec<u8>,
     overlaps: Vec<u8>,
     sharing: Vec<u8>,
@@ -271,6 +278,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     info: Vec::new(),
     planes: Vec::new(),
     triangles: Vec::new(),
+    stl: Vec::new(),
     clouds: Vec::new(),
     overlaps: Vec::new(),
     sharing: Vec::new(),
@@ -709,6 +717,36 @@ pub extern "C" fn regions() -> u32 {
     }
 }
 
+/// Experimental: the catalogue of the shapes the page can make (untessellator_shapes::catalogue), as the info (JSON).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn shapes() {
+    state().info = catalogue::json().into_bytes();
+}
+
+/// Experimental: shape `shape` of the catalogue made from the input, its numbers (little-endian f64: its parameters',
+/// then the changes'): 0 when made (stl set; info {"facets": n}), 1 on an error (info: {"error": ...}).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn generate(shape: usize) -> u32 {
+    let data = std::mem::take(&mut state().input);
+    let values: Vec<f64> = data.as_chunks::<8>().0.iter().map(|b| f64::from_le_bytes(*b)).collect();
+    let out = catalogue::made(shape, &values);
+    let mut st = state();
+    match out {
+        Ok(soup) => {
+            st.info = format!("{{\"facets\":{}}}", soup.count()).into_bytes();
+            st.stl = soup.stl();
+            0
+        }
+        Err(e) => {
+            st.stl = Vec::new();
+            st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
+            1
+        }
+    }
+}
+
 macro_rules! getters {
     ($($ptr:ident, $len:ident, $($field:ident).+;)*) => {$(
         #[doc = concat!("The address of the last painting's ", stringify!($($field).+), ".")]
@@ -731,6 +769,7 @@ getters! {
     info_ptr, info_len, info;
     planes_ptr, planes_len, planes;
     triangles_ptr, triangles_len, triangles;
+    stl_ptr, stl_len, stl;
     clouds_ptr, clouds_len, clouds;
     overlaps_ptr, overlaps_len, overlaps;
     sharing_ptr, sharing_len, sharing;
@@ -1816,6 +1855,34 @@ pub(crate) fn topped_stl(boxes: &[[f64; 3]], n: usize, wave: &dyn Fn(f64, f64) -
 
 #[cfg(test)]
 mod tests {
+    /// The page's Generate: each shape made through the module's calls, read back as a file is, and painted.
+    #[test]
+    fn a_shape_is_made_from_numbers_and_opened_as_a_file() {
+        use super::{alone, catalogue, generate, paint, shapes, state, triangles_of};
+        let _one = alone();
+        let ask = |shape: usize, values: &[f64]| {
+            state().input = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let failed = generate(shape);
+            let st = state();
+            (failed, st.stl.clone(), String::from_utf8(st.info.clone()).unwrap())
+        };
+        shapes();
+        assert_eq!(state().info, catalogue::json().into_bytes());
+        for (i, s) in catalogue::SHAPES.iter().enumerate() {
+            let mut values: Vec<f64> = s.params.iter().chain(catalogue::CHANGES).map(|p| p.default).collect();
+            let (failed, file, info) = ask(i, &values);
+            assert_eq!(failed, 0, "{}: {info}", s.id);
+            assert_eq!(info, format!("{{\"facets\":{}}}", triangles_of(&file).unwrap().len() / 9), "{}", s.id);
+            state().input = file;
+            assert_eq!(paint(0.0, 0.0, 1), 0, "{}", s.id);
+            // refused, nothing of the last is left
+            values[0] = -1.0;
+            let (failed, file, info) = ask(i, &values);
+            assert!(failed == 1 && file.is_empty() && info.contains("\"error\""), "{}: {info}", s.id);
+        }
+        assert_eq!(ask(catalogue::SHAPES.len(), &[]).0, 1);
+    }
+
     /// Three cubes in one file, of sides 100, 1 and 10, are painted body by body, by each flow: the info counts the
     /// bodies, the report lists them, each facet's body is given, each body is at a tolerance of its own size, and the
     /// solid is each body's built on its own, the three in one STEP file. The middle body painted anew at a tolerance

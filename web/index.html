@@ -57,6 +57,8 @@
 <!-- experimental features, on a bar of their own: shown with the flask button on the top bar (remembered) -->
 <div class="lab" id="lab" hidden>
   <span class="lab-tag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7 15h10"/></svg><span>Experimental</span></span>
+  <button id="labGenerate" title="Generate: a mesh made from numbers (untessellator-shapes, the tests' own shapes: primitives, faces joined, made harder by noise, splits and flips), opened as a file is"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3l7 4v8l-7 4-7-4V7zM4 7l7 4 7-4M11 11v8"/><path d="M20 17v5M17.5 19.5h5"/></svg><span>Generate…</span></button>
+  <span class="lab-sep"></span>
   <button id="labPlanes" disabled title="Plane detection alone (PD: plane_detection.rs), no painting: each plane found its own colour, at the point tolerance above (empty: the bends')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 15l6-8h12l-6 8z"/><path d="M9 21l3-4"/></svg><span>Planes (PD)</span></button>
   <button id="labLikeness" disabled title="Likeness map, no painting: how alike each two facets side by side are, by their sides and areas (similarity.rs, as the walks read it), in colour round the edge they share"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18L9 6l6 12zM9 6h12l-6 12"/></svg><span>Likeness</span></button>
   <button id="labLikeBorders" disabled title="Likeness borders, the NG pipeline's first stage alone: the facets side by side joined where more than 0.5 alike, each group filled by its average likeness x its facets / its perimeter's roughness, green the part's highest to red 0"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 14l7-3 2-7M11 11l9 5"/></svg><span>Likeness borders</span></button>
@@ -159,6 +161,23 @@
   <p id="storageSays"></p>
   <div id="storageList" class="kept-list"></div>
   <div class="ask-buttons"><button id="storageClose" autofocus>Close</button></div>
+</dialog>
+<!-- a shape made from numbers (shapes.js): the shapes, the parameters of the one chosen (from the module's catalogue) and its preview -->
+<dialog id="shapesBox" class="ask small shapes" aria-labelledby="shapesTitle">
+  <form id="shapesForm">
+    <b id="shapesTitle">Generate a shape</b>
+    <div id="shapesKinds" class="shapes-kinds" role="radiogroup" aria-label="Shape"></div>
+    <div class="shapes-params">
+      <b id="shapesName"></b>
+      <p id="shapesWhat"></p>
+      <div id="shapesOwn" class="shapes-fields"></div>
+      <b>Made harder, scaled, moved</b>
+      <div id="shapesChanges" class="shapes-fields"></div>
+    </div>
+    <div class="shapes-preview"><div id="shapesView"></div><span id="shapesCount"></span></div>
+    <div class="shapes-foot"><div id="shapesWhy" class="ask-why" role="alert"></div>
+      <button type="button" id="shapesReset">Reset to defaults</button><button type="button" id="shapesCancel">Cancel</button><button id="shapesOpen" class="primary">Open</button></div>
+  </form>
 </dialog>
 <dialog id="stepAsk" class="ask small" aria-labelledby="stepAskTitle">
   <b id="stepAskTitle"><span id="stepAskSign" class="warn-sign">⚠</span> <span id="stepAskName"></span> <span id="stepAskIs">is not a valid solid</span></b>

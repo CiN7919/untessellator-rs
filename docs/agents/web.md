@@ -14,6 +14,7 @@ are in `web/README.md`: long, so search it for the part concerned and read that,
 | Border lines, seams, curves through vertices | `barriers.js`, `lines.js`, `seam.js`, `curve.js` | `**Barriers**` |
 | The models kept, `.untess` files | `store.js`; `web/wasm/src/edit/save.rs` | `**Across versions**` |
 | The experimental views | `app.js`; `web/wasm/src/manual.rs` for Manual | `Experimental features` |
+| Generate: the dialog; the shapes | `shapes.js`; `crates/untessellator-shapes/src/catalogue.rs` | `**Generate**` |
 | The debugger | `debugger.js`; `web/wasm/src/debug.rs` (feature `steps`) | `**Debug mode**` |
 | Building, the one-file page, the releases' site | `build.sh`, `bundle.py`, `site.sh`, `versions/` | `## GitHub Pages` |
 

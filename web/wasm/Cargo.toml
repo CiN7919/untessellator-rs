@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 untessellator-core = { path = "../../crates/untessellator-core" }
 untessellator-export = { path = "../../crates/untessellator-export" }
+untessellator-shapes = { path = "../../crates/untessellator-shapes" }
 
 [features]
 # the debug build: the painting recorded decision by decision (untessellator-core's `steps`; debug.rs), built by

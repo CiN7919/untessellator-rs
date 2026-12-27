@@ -26,16 +26,16 @@ as one does, and fix it.
 1. `testdata/` matches `ci/testdata.sha256`: the test meshes and their truth labels are unchanged.
 2. `cargo fmt --check`.
 3. A release build of the whole workspace (edition 2024, Rust 1.95 or later) with warnings as errors.
-   - `untessellator-core` and `untessellator-export` built for WebAssembly (`wasm32-unknown-unknown`, `wasm32-wasip1`; `rustup target add` them), and
+   - `untessellator-core`, `untessellator-export` and `untessellator-shapes` built for WebAssembly (`wasm32-unknown-unknown`, `wasm32-wasip1`; `rustup target add` them), and
      `examples/paint_summary.rs` run under Node's WASI (`ci/wasi-run.mjs`): it must print what it
-     prints natively. Keep those two crates free of anything WebAssembly lacks (threads, files, clocks, environment)
+     prints natively. Keep those crates free of anything WebAssembly lacks (threads, files, clocks, environment)
      outside `stl::load`.
 4. No panics in `untessellator-core` (see "No panics in the core" in `safety.md`), then clippy over everything with every warning an error
    (`-D warnings`; SolidCraft's settings in `[workspace.lints]`). A loop that indexes parallel arrays or a
    matrix's rows and columns may take `#[allow(clippy::needless_range_loop)]` on its function, with the reason on
    the line; any other allow needs the same and a good reason. The library crates `#![forbid(unsafe_code)]`.
 5. The unit tests: every crate's, `tests/fits.rs` (each fitter recovers an exact primitive), `tests/explore/`
-   (exploring on meshes made by `tests/explore/shapes.rs`; known faults as ignored tests),
+   (exploring on meshes made by `crates/untessellator-shapes`; known faults as ignored tests),
    `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, each STEP read back and measured by
    `step::read` and `step::measure`; the B-rep check with a made judge, and a made solid the STEP judge repairs),
    `tests/memory.rs`, `tests/step_gate.rs` (the CLI's STEP gate: an invalid file not written unless

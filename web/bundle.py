@@ -39,6 +39,7 @@ sources['./seam.js'] = (web / 'seam.js').read_text(encoding='utf-8')
 sources['./curve.js'] = (web / 'curve.js').read_text(encoding='utf-8')
 sources['./store.js'] = (web / 'store.js').read_text(encoding='utf-8')
 sources['./hints.js'] = (web / 'hints.js').read_text(encoding='utf-8')
+sources['./shapes.js'] = (web / 'shapes.js').read_text(encoding='utf-8')
 sources['./lines.js'] = (web / 'lines.js').read_text(encoding='utf-8')
 
 page = (web / 'index.html').read_text(encoding='utf-8')

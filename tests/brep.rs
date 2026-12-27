@@ -10,9 +10,10 @@
 
 mod common;
 
-use common::gridded::{gridded_box, lines, unpainted};
+use common::gridded::unpainted;
 use common::testdata;
 use untessellator::{brep, geom::*, mesh::Mesh, nurbs::Nurbs, painting, patch, step, stl, surface::Surface, watch::Watch};
+use untessellator_shapes::{gridded_box, lines};
 
 const EXACT: [&str; 5] = ["ball-seat", "cone-sweep", "countersunk-plate", "SampleBracket", "tangent-fillet"];
 

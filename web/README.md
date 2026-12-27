@@ -432,6 +432,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   where it is disabled, why (a finger held on it does too, and lifting it then does not press it). The browser's own
   tooltip of that button is held back meanwhile. The texts are the table `HINTS`; `hints.test.mjs` (in the gate) fails
   for a button without one.
+- `shapes.js`: Generate's dialog (below). No imports; what it keeps, asks and names is tested by Node
+  (`shapes.test.mjs`, in the gate).
 - `store.js`: the models edited, kept on the user's computer; nothing is sent anywhere. No imports, no page, so Node
   tests it (`store.test.mjs`, in the gate).
   - **In the browser** (IndexedDB): every model edited, each its mesh file, its painting and its seams, saved a
@@ -454,6 +456,17 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
 - Experimental features: a bar of their own under the top bar, shown with the flask button (remembered). Each shows
   its result in a view of its own (the painting hidden, not lost) and the side panel, named on the bar over the preview;
   its button again, or ← Back beside the name, goes back. Their messages go to the status strip.
+  - **Generate**: a mesh made from numbers and opened as a file is, so that everything the page does with a file works on
+    it. No file need be open. The shapes are the tests' own (`crates/untessellator-shapes`): primitives, a gridded box,
+    faces joined tangent or at a crease; any may then have its edges split (on the chord), its diagonals flipped, its
+    corners moved by noise, its facets shuffled (each drawn from the seed), and be scaled, turned and moved. Most are open
+    surfaces, for the painting rather than a solid; the box, the whole torus and the whole sphere are closed. The file is named
+    by the shape and the numbers that are not its defaults; the numbers last used are remembered (`localStorage`). The
+    dialog lists the shapes, the parameters of the one chosen and a preview side by side; the preview is made anew by the
+    module at each change (the newest only, where they come faster), and is the very file Open opens. Numbers that make
+    no shape are said, the last preview dimmed. It is built from the module's catalogue: `shapes()` (the info, JSON), then `generate(shape)`, the shape's place in
+    it, its numbers in the input as little-endian f64 (its parameters', then the changes'): `stl_ptr`/`stl_len`, a binary
+    STL (float32, so it may differ from a test's mesh by a rounding), or an error the dialog shows.
   - **Planes (PD)**: the plane detection alone (`plane_detection.rs`), no painting, as the CI's plane check runs it:
     at the point tolerance given, else the bends'. Each plane found its own colour, the facets on none grey; the
     panel lists the planes, largest first, with their normals and facets, and the time. The module's `planes(tol)`

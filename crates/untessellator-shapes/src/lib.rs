@@ -3,13 +3,17 @@
 //! or scaled, so a test states the shape instead of carrying its coordinates. Made harder for exploring, each from a
 //! seed and the same for the same seed: noise off the surface, edges split at random points (on the chord or onto the
 //! surface, slivers among them), diagonals flipped, facets shuffled; each keeps the mesh valid (no edge with a vertex
-//! in its middle on one side only, no fold, every facet with an area).
+//! in its middle on one side only, no fold, every facet with an area). The tests call the shapes; the web page picks one
+//! of [`catalogue`]'s by its number, with its parameters as numbers.
+#![forbid(unsafe_code)]
+
+pub mod catalogue;
 
 use std::collections::HashMap;
 
-use untessellator::geom::{V3, add, cross, dot, norm, scale, sub};
-use untessellator::mesh::{Mesh, exact_key};
-use untessellator::surface::Kind;
+use untessellator_core::geom::{V3, add, cross, dot, norm, scale, sub};
+use untessellator_core::mesh::{Mesh, exact_key};
+use untessellator_core::surface::Kind;
 
 /// A small random source (SplitMix64): the same numbers for the same seed, on every platform.
 #[derive(Clone, Debug)]
@@ -26,13 +30,13 @@ impl Rng {
         for k in keys {
             for &b in k {
                 r.0 ^= b;
-                r.next();
+                r.draw();
             }
         }
         r
     }
 
-    pub fn next(&mut self) -> u64 {
+    pub fn draw(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -42,7 +46,7 @@ impl Rng {
 
     /// Uniform in [0, 1).
     pub fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        (self.draw() >> 11) as f64 / (1u64 << 53) as f64
     }
 
     /// Uniform in [a, b).
@@ -125,9 +129,26 @@ impl Soup {
         self.map(|[x, y, z]| [x, c * y - s * z, s * y + c * z]).map(|[x, y, z]| [c * x - s * y, s * x + c * y, z])
     }
 
-    /// Its facets as a mesh.
+    /// Its facets as a mesh. Panics where the coordinates are not whole facets: a bug of the caller's.
     pub fn mesh(&self) -> Mesh {
         Mesh::new(self.0.clone()).unwrap()
+    }
+
+    /// Its facets as a binary STL (float32, as every STL), each with its normal.
+    pub fn stl(&self) -> Vec<u8> {
+        let mut out = b"untessellator-shapes".to_vec();
+        out.resize(80, 0);
+        out.extend((self.count() as u32).to_le_bytes());
+        for t in self.tris() {
+            let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            let long = norm(n);
+            let n = if long > 0.0 { scale(n, 1.0 / long) } else { n };
+            for p in [n, t[0], t[1], t[2]] {
+                out.extend(p.iter().flat_map(|&x| (x as f32).to_le_bytes()));
+            }
+            out.extend([0; 2]);
+        }
+        out
     }
 
     /// How many facets.
@@ -256,11 +277,11 @@ impl Soup {
         let mut tris = self.tris();
         let mut r = Rng::new(seed);
         for i in (1..tris.len()).rev() {
-            let j = (r.next() % (i as u64 + 1)) as usize;
+            let j = (r.draw() % (i as u64 + 1)) as usize;
             tris.swap(i, j);
         }
         for t in &mut tris {
-            t.rotate_left((r.next() % 3) as usize);
+            t.rotate_left((r.draw() % 3) as usize);
         }
         Soup::from_tris(&tris)
     }
@@ -532,6 +553,42 @@ pub fn torus(major: f64, minor: f64, t0: f64, t1: f64, rings: usize, from: f64, 
         })
         .collect();
     revolved(&profile, &steps(from, to, segments))
+}
+
+/// A box whose sides lie at the first and last of `lines[k]` along axis k, each side gridded by the lines of its two
+/// axes (two facets a cell), every facet outward.
+pub fn gridded_box(lines: [&[f64]; 3]) -> Vec<f64> {
+    let mut out = Vec::new();
+    for k in 0..3 {
+        let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+        for high in [false, true] {
+            let at = if high { *lines[k].last().unwrap() } else { lines[k][0] };
+            let p = |i: usize, j: usize| {
+                let mut q = [0.0; 3];
+                q[k] = at;
+                q[u] = lines[u][i];
+                q[v] = lines[v][j];
+                q
+            };
+            for i in 0..lines[u].len() - 1 {
+                for j in 0..lines[v].len() - 1 {
+                    for t in [[p(i, j), p(i + 1, j), p(i + 1, j + 1)], [p(i, j), p(i + 1, j + 1), p(i, j + 1)]] {
+                        // e_u x e_v is e_k: outward on the high side, turned on the low one
+                        let t = if high { t } else { [t[0], t[2], t[1]] };
+                        out.extend(t.iter().flatten());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 0, 1, .., n, with `extra` put among them.
+pub fn lines(n: usize, extra: &[f64]) -> Vec<f64> {
+    let mut l: Vec<f64> = (0..=n).map(|i| i as f64).chain(extra.iter().copied()).collect();
+    l.sort_by(f64::total_cmp);
+    l
 }
 
 #[cfg(test)]

@@ -482,11 +482,35 @@ function metBy(w, a) {
   return met;
 }
 
+// experimental: the shapes that can be made (untessellator_shapes::catalogue), on an instance of `module`: { catalogue }
+async function shapesWith(module) {
+  const env = { now: () => performance.now() / 1000, tell: () => {} };
+  const w = (await WebAssembly.instantiate(module, { env })).exports;
+  w.shapes();
+  return { catalogue: JSON.parse(new TextDecoder().decode(new Uint8Array(w.memory.buffer, w.info_ptr(), w.info_len()).slice())) };
+}
+
+// experimental: the shape at `index` of the catalogue made from `values` (its parameters', then the changes'), on an
+// instance of `module`: { stl (the bytes of a binary STL), info } or { error }
+async function generateWith(module, { index, values }) {
+  const env = { now: () => performance.now() / 1000, tell: () => {} };
+  const w = (await WebAssembly.instantiate(module, { env })).exports;
+  const at = w.input(values.length * 8), view = new DataView(w.memory.buffer, at, values.length * 8);
+  values.forEach((v, i) => view.setFloat64(8 * i, v, true));
+  const failed = w.generate(index);
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  if (failed) return { error: info.error ?? 'the shape could not be made' };
+  return { stl: take(w.stl_ptr(), w.stl_len()).buffer, info };
+}
+
 // an experiment (or the facets, `triangles`) by its kind: its answer, and the buffers to hand over
 async function labWith(kind, module, bytes, a) {
   if (kind === 'meet') return [await meetWith(module, a), []];
   if (kind.startsWith('manual')) return manualWith(module, bytes, { ...a, kind });
   if (kind === 'triangles') { const out = await trianglesWith(module, bytes); return [out, out.triangles ? [out.triangles] : []]; }
+  if (kind === 'shapes') return [await shapesWith(module), []];
+  if (kind === 'generate') { const out = await generateWith(module, a); return [out, out.stl ? [out.stl] : []]; }
   if (kind === 'steps') { const out = await stepsWith(bytes, a); return [out, [out.steps, out.lists, out.times].filter(Boolean)]; }
   if (kind === 'likeness') { const out = await likenessWith(module, bytes); return [out, [out.likeness, out.owner, out.outlines].filter(Boolean)]; }
   if (kind === 'borders') { const out = await bordersWith(module, bytes); return [out, [out.lines, out.chains].filter(Boolean)]; }

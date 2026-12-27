@@ -39,11 +39,12 @@ ci/check.sh --group all             # a release, regenerated baselines, or when 
   Modules use `super::`, never `crate::` (mirrored into SolidCraft's `mesh-fit`).
 - `untessellator-export`: file formats (STEP written, read and measured); reads files only through `stl::load`; no
   processes.
+- `untessellator-shapes`: meshes made, not stored, for the tests and the page's Generate; no other crate uses it.
 - root `untessellator`: CLI, tests, CI scripts.
 - `web/`: the browser page (`web/README.md`); its crate `web/wasm` (`untessellator-web`, feature `steps` for the
   debug module) is a workspace of its own, outside the root one. The gate checks it (fmt; clippy native and wasm32,
   both feature sets; tests with `steps`) and the page's scripts (Node parses them).
-- Core and export must build for WebAssembly: nothing that needs threads, files, clocks or env (outside `stl::load`).
+- Core, export and shapes must build for WebAssembly: nothing that needs threads, files, clocks or env (outside `stl::load`).
 - A refactor changes no output: check with `ci/equivalence.sh <commit>` (also `--solid` for solid changes).
 - After any change to `painting.rs`, run `ci/region-check.sh`.
 

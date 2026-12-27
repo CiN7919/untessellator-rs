@@ -30,7 +30,7 @@ fn rogue(soup: &Soup, onto: &dyn Fn(V3) -> V3, r: &mut Rng, deg: f64, most: f64)
         .flat_map(|t| [[t[0], t[1], t[2]], [t[1], t[2], t[0]], [t[2], t[0], t[1]]])
         .filter(|[a, b, _]| uses[&edge_key(*a, *b)] == 1)
         .collect();
-    let [a, b, c] = rim[(r.next() % rim.len() as u64) as usize];
+    let [a, b, c] = rim[(r.draw() % rim.len() as u64) as usize];
     let (along, n) = (normalize(sub(b, a)), normalize(cross(sub(b, a), sub(c, a))));
     let middle = scale(add(a, b), 0.5);
     // hardly higher than the edge sags it would stand up on the surface
@@ -49,7 +49,7 @@ fn read_with(soup: &Soup, rogue: [V3; 3], kind: Kind, r: &mut Rng) -> Option<boo
     let mut m = soup.clone().and(&Soup(rogue.concat())).mesh();
     m.set_tolerance(TOL * m.diagonal).unwrap();
     let n = soup.count();
-    let seed = (r.next() % n as u64) as usize;
+    let seed = (r.draw() % n as u64) as usize;
     let (read, facets) = explored_by(&ExplorerNg::default(), &m, seed);
     let own = facets.iter().filter(|&&t| t < n).count();
     ((read, own) == (kind, n)).then(|| facets.contains(&n))
@@ -169,7 +169,7 @@ fn readings(make: &dyn Fn(&Soup, f64) -> Soup) -> (usize, Vec<String>) {
             let mut r = Rng::new(5);
             let mut got = std::collections::BTreeMap::new();
             for _ in 0..12 {
-                let seed = (r.next() % n as u64) as usize;
+                let seed = (r.draw() % n as u64) as usize;
                 let (read, facets) = explored_by(&ExplorerNg::default(), &m, seed);
                 let what = format!("{read:?} {}", if facets.len() == n { "whole" } else { "part" });
                 *got.entry(what).or_insert(0usize) += 1;

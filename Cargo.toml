@@ -32,6 +32,10 @@ steps = ["untessellator-core/steps"]
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 ctrlc = { version = "3.5.3", features = ["termination"] }
 
+# the tests' meshes made, not stored (the web page makes them too)
+[dev-dependencies]
+untessellator-shapes = { path = "crates/untessellator-shapes" }
+
 # the tests: a part's original STEP compressed with zstd (original.step.zst). Native only: the examples are built for
 # WebAssembly too (ci/check.sh), and zstd is C.
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]

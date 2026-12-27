@@ -17,6 +17,7 @@ import * as seam from './seam.js';
 import * as curve from './curve.js';
 import * as store from './store.js';
 import { hints } from './hints.js';
+import { generateState } from './shapes.js';
 
 const $ = (id) => document.getElementById(id);
 // the one-file page (web/build.sh's dist/untessellator.html) carries the module and the worker inside it
@@ -2130,6 +2131,25 @@ async function labRun(kind, args) {
   });
 }
 
+// Generate: a shape made from numbers (shapes.js), opened as a file is; it needs no file open, and leaves the experiment
+// running: its worker, kept while its dialog is open, is apart from labRun's
+let shapesWorker = null;
+generateState({ $, opening, status, escHtml, view: { THREE, OrbitControls, STLLoader, color: PREVIEW }, stop: () => { shapesWorker?.stop(); }, run: async (kind, args) => {
+  const module = await wasmModule(), bytes = new Uint8Array(0);
+  const here = async () => {
+    if (!self.untessellatorLab) { if (!ONE) throw new Error('no worker could start'); (0, eval)(ONE.worker); }
+    return self.untessellatorLab(kind, module, bytes, args);
+  };
+  if (!shapesWorker) try { shapesWorker = { worker: newWorker() }; } catch { return here(); }
+  const mine = shapesWorker, { worker } = mine;
+  return new Promise((done, fail) => {
+    // stopped (the dialog closed): what was asked is answered, so that nothing waits for it
+    mine.stop = () => { worker.terminate(); if (shapesWorker === mine) shapesWorker = null; done({ error: 'stopped' }); };
+    worker.onmessage = (e) => done(e.data);
+    worker.onerror = (e) => { e.preventDefault?.(); mine.stop = null; worker.terminate(); shapesWorker = null; here().then(done, fail); };
+    worker.postMessage({ kind, bytes, module, ...args });
+  });
+} });
 // Planes (PD): the plane detection alone, each plane found its own colour, the facets on none grey
 $('labPlanes').addEventListener('click', async () => {
   if (!S.bytes) return;

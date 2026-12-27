@@ -1,4 +1,4 @@
-//! Exploring (painting::Explorer, the classic walk painting::Classic) on meshes made, not stored (shapes.rs): each
+//! Exploring (painting::Explorer, the classic walk painting::Classic) on meshes made, not stored (untessellator-shapes): each
 //! primitive, faces joined at creases and tangent, the facets reordered, split, flipped or moved off their surface. A
 //! fault found is kept as an ignored test naming it, until the walk reads it.
 
@@ -10,7 +10,6 @@ mod ng;
 #[cfg(feature = "steps")]
 mod ng_trace;
 mod places;
-mod shapes;
 
 use untessellator::geom::*;
 use untessellator::measurements::FaceTol;
@@ -18,6 +17,7 @@ use untessellator::mesh::Mesh;
 use untessellator::painting::{Classic, Explorer};
 use untessellator::surface::{Kind, Surface};
 use untessellator::watch::Watch;
+use untessellator_shapes as shapes;
 
 /// Exploring from `t` as the game's trial does: the planes held at the mesh's tolerance, its surface and facets.
 fn explore(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watch: &Watch) -> (Surface, Vec<usize>) {

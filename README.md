@@ -15,6 +15,7 @@ A Cargo workspace of the following crates:
 |---|---|
 | `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the regions, fitting, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its feature: `steps` (the painting's decisions recorded for the web page's debugger). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
 | `untessellator-export` (`crates/untessellator-export`) | The file formats: STL and OpenCTM in (`stl`, `ctm`: MG1, the lossless method, through the `openctm` crate); out the JSON report and GLB (`report`) and the solid as STEP AP214 (`step`); a STEP read back and measured (`step::read`, `step::measure`). Builds for WebAssembly. |
+| `untessellator-shapes` (`crates/untessellator-shapes`) | Meshes made, not stored: primitives, faces joined, boxes gridded, and the same made harder by noise, splits and flips. The tests are made of them, and the web page makes them from numbers (`catalogue`). Not published. |
 | `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate`, and a library re-exporting the others (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
 
 A program that only paints and fits depends on `untessellator-core` alone:
@@ -587,7 +588,7 @@ cargo test --release -- --nocapture
 
 - `tests/fits.rs`: each fitter on an exact tessellation of its own primitive, posed off the axes. It checks the
   parameters come back and that the classifier names the type.
-- `tests/explore/`: exploring (`painting::Explorer`) on meshes made, not stored, by `tests/explore/shapes.rs`:
+- `tests/explore/`: exploring (`painting::Explorer`) on meshes made, not stored, by `crates/untessellator-shapes`:
   primitives, profiles of lines and arcs revolved or extruded into faces labelled per facet, and the same with noise,
   split edges, flipped diagonals or shuffled facets. A fault found stays as an ignored test naming it.
 - `tests/validate.rs`: a clean part has no bugs, and a facet in two groups is one.

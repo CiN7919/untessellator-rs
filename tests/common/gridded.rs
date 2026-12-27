@@ -1,43 +1,8 @@
-//! Boxes gridded by lines given along each axis, as solids made in the tests: lines closer than the solid's
+//! Boxes gridded by lines given along each axis, as solids made in the tests (untessellator-shapes' gridded_box): lines closer than the solid's
 //! tolerance give facet vertices that close (brep.rs merges them).
 
 use untessellator::{mesh::Mesh, painting};
-
-/// A box whose sides lie at the first and last of `lines[k]` along axis k, each side gridded by the lines of its two
-/// axes (two facets a cell), every facet outward.
-pub fn gridded_box(lines: [&[f64]; 3]) -> Vec<f64> {
-    let mut out = Vec::new();
-    for k in 0..3 {
-        let (u, v) = ((k + 1) % 3, (k + 2) % 3);
-        for high in [false, true] {
-            let at = if high { *lines[k].last().unwrap() } else { lines[k][0] };
-            let p = |i: usize, j: usize| {
-                let mut q = [0.0; 3];
-                q[k] = at;
-                q[u] = lines[u][i];
-                q[v] = lines[v][j];
-                q
-            };
-            for i in 0..lines[u].len() - 1 {
-                for j in 0..lines[v].len() - 1 {
-                    for t in [[p(i, j), p(i + 1, j), p(i + 1, j + 1)], [p(i, j), p(i + 1, j + 1), p(i, j + 1)]] {
-                        // e_u x e_v is e_k: outward on the high side, turned on the low one
-                        let t = if high { t } else { [t[0], t[2], t[1]] };
-                        out.extend(t.iter().flatten());
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
-/// 0, 1, .., n, with `extra` put among them.
-pub fn lines(n: usize, extra: &[f64]) -> Vec<f64> {
-    let mut l: Vec<f64> = (0..=n).map(|i| i as f64).chain(extra.iter().copied()).collect();
-    l.sort_by(f64::total_cmp);
-    l
-}
+use untessellator_shapes::{gridded_box, lines};
 
 /// The mesh with no facet painted.
 pub fn unpainted(mesh: &Mesh) -> painting::Painted {

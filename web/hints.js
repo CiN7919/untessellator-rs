@@ -28,6 +28,10 @@ export const HINTS = [
   ['#theme', { name: 'Theme', what: 'Switches between the dark and the light theme. The choice is remembered.', when: 'The page is too bright or too dark, or the colours of the part are hard to tell apart.' }],
 
   // ── the experimental bar ──
+  ['#labGenerate', { name: 'Generate', what: 'Makes a mesh from numbers, such as a cylinder, a torus or a cup, and opens it as a file is.', when: 'To see how a known shape is read, with the steps, the noise or the uneven facets you choose.', off: 'The list of shapes is being read.' }],
+  ['#shapesOpen', { name: 'Open', what: 'Opens the shape in the preview, in place of the file open now.', when: 'The numbers are as you want them.', off: 'These numbers make no shape: the line beside it says why.' }],
+  ['#shapesReset', { what: 'Puts the numbers of this shape, and of the changes below it, back to their defaults.', when: 'You want to start again from the shape as it is given.' }],
+  ['#shapesCancel', { what: 'Closes this without opening a shape. The numbers are remembered.', when: 'You want to keep the file open now.' }],
   ['#labPlanes', { what: 'Finds only the planes of the mesh, without painting it, each in its own colour.', when: 'To check whether the flat faces are recognised at the Point tolerance.', off: 'Open a file first, or wait until it is read.' }],
   ['#labLikeness', { what: 'Colours each edge by how alike the two facets beside it are.', when: 'To see why facets were, or were not, taken as one surface.', off: 'Open a file first, or wait until it is read.' }],
   ['#labLikeBorders', { what: 'Joins facets that are alike into groups, the first stage of the NG pipeline, and colours each group from red (low) to green (high).', when: 'To see where the NG pipeline is likely to begin.', off: 'Open a file first, or wait until it is read.' }],

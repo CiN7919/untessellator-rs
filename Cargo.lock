@@ -189,6 +189,7 @@ dependencies = [
  "ctrlc",
  "untessellator-core",
  "untessellator-export",
+ "untessellator-shapes",
  "zstd",
 ]
 
@@ -201,6 +202,13 @@ name = "untessellator-export"
 version = "0.6.2"
 dependencies = [
  "openctm",
+ "untessellator-core",
+]
+
+[[package]]
+name = "untessellator-shapes"
+version = "0.6.2"
+dependencies = [
  "untessellator-core",
 ]
 
