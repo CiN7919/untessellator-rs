@@ -28,11 +28,33 @@ pub struct Param {
     pub whole: bool,
 }
 
+/// What the shapes are listed under, those of one group side by side in [`SHAPES`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    /// One surface a CAD part is made of, or a box.
+    Primitive,
+    /// Such surfaces met tangent or at a crease.
+    Joined,
+    /// With a face that is none of them.
+    Curved,
+}
+
+impl Group {
+    pub fn name(self) -> &'static str {
+        match self {
+            Group::Primitive => "Basic primitives",
+            Group::Joined => "Primitives joined",
+            Group::Curved => "Curved faces",
+        }
+    }
+}
+
 /// A shape: its parameters, and how it is made from their values, in order.
 #[derive(Clone, Copy, Debug)]
 pub struct Shape {
     pub id: &'static str,
     pub name: &'static str,
+    pub group: Group,
     /// What it is, in a line.
     pub what: &'static str,
     pub params: &'static [Param],
@@ -153,6 +175,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "plane",
         name: "Plane",
+        group: Group::Primitive,
         what: "A flat rectangle of quads, each split in two.",
         params: &[mm("width", "Width", 4.0), mm("depth", "Depth", 3.0), count("nx", "Columns", 4.0), count("ny", "Rows", 3.0)],
         facets: |v| 2.0 * v[2] * v[3],
@@ -164,6 +187,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "cylinder",
         name: "Cylinder",
+        group: Group::Primitive,
         what: "A cylinder's wall, open at both ends.",
         params: &[mm("radius", "Radius", 5.0), mm("height", "Height", 4.0), turn(360.0), count("rows", "Rows", 1.0), columns(48.0)],
         facets: |v| 2.0 * v[3] * v[4],
@@ -175,6 +199,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "capped",
         name: "Cylinder with a fan cap",
+        group: Group::Primitive,
         what: "A whole cylinder closed at its top by a flat cap cut as a fan from one corner; open below.",
         params: &[mm("radius", "Radius", 3.0), mm("height", "Height", 2.0), count("rows", "Rows", 2.0), Param { min: 3.0, ..columns(48.0) }],
         facets: |v| (2.0 * v[2] + 1.0) * v[3],
@@ -186,6 +211,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "uneven",
         name: "Cylinder, unevenly cut",
+        group: Group::Primitive,
         what: "Even chords, but facets that slant over two of them, a row one way and a row the other.",
         params: &[
             mm("radius", "Radius", 1.0),
@@ -205,6 +231,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "cone",
         name: "Cone",
+        group: Group::Primitive,
         what: "A cone's wall, open at both ends; a radius of 0 makes an apex.",
         params: &[
             mm0("radius", "Radius below", 5.0),
@@ -224,6 +251,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "sphere",
         name: "Sphere",
+        group: Group::Primitive,
         what: "A sphere's band between two latitudes; from -90 to 90 the whole of it.",
         params: &[
             mm("radius", "Radius", 5.0),
@@ -243,6 +271,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "torus",
         name: "Torus",
+        group: Group::Primitive,
         what: "A torus, or a part of its tube: 0° is its outer equator, 90° its top.",
         params: &[
             mm("major", "Radius to the tube's middle", 10.0),
@@ -264,6 +293,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "box",
         name: "Gridded box",
+        group: Group::Primitive,
         what: "A closed box, each side a grid; with a strip width, a thin strip of cells after each inner line.",
         params: &[
             mm("width", "Width", 4.0),
@@ -298,6 +328,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "fillet",
         name: "Strip into a fillet",
+        group: Group::Joined,
         what: "A flat strip, a fillet tangent to it and a flat wall tangent to that, swept straight.",
         params: &[
             mm("width", "Strip width", 6.0),
@@ -320,6 +351,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "cones",
         name: "Two cones at a crease",
+        group: Group::Joined,
         what: "Two cones about one axis, one on the other's rim.",
         params: &[
             mm0("radius0", "Radius below", 5.0),
@@ -341,6 +373,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "cup",
         name: "Cup",
+        group: Group::Joined,
         what: "A flat floor, a fillet, a straight wall and a cone flaring out.",
         params: &[
             mm("radius", "Wall radius", 10.0),
@@ -368,6 +401,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "dome",
         name: "Cylinder into a dome",
+        group: Group::Joined,
         what: "A cylinder and a sphere tangent to it; at 90° the dome is whole.",
         params: &[
             mm("radius", "Radius", 5.0),
@@ -387,6 +421,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "neck",
         name: "Cylinder into a cone through a fillet",
+        group: Group::Joined,
         what: "A cylinder, a fillet leaning inward and a cone, each tangent to the next.",
         params: &[
             mm("radius", "Radius", 5.0),
@@ -411,6 +446,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "tube",
         name: "Torus into a cone",
+        group: Group::Joined,
         what: "A part of a torus's tube and a cone tangent to it.",
         params: &[
             mm("major", "Radius to the tube's middle", 10.0),
@@ -433,6 +469,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "waved-box",
         name: "Box with a waved top",
+        group: Group::Curved,
         what: "A closed box, its top a freeform surface, its other sides planes.",
         params: &[
             mm("side", "Side", 10.0),
@@ -457,6 +494,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "saddle",
         name: "Saddle",
+        group: Group::Curved,
         what: "A freeform face bent one way along x and the other along y.",
         params: &[mm("size", "Side", 10.0), mm("radius", "Bend radius at the middle", 5.0), count("cells", "Cells a side", 20.0), THICK],
         facets: |v| plated(2.0 * v[2] * v[2], 4.0 * v[2]),
@@ -469,6 +507,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "blend",
         name: "Blend",
+        group: Group::Curved,
         what: "Two flats and the fillet between them as one face, its curvature jumping where they meet.",
         params: &[
             mm("flat", "Flat length", 6.0),
@@ -493,6 +532,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "torus-l",
         name: "L cut out of a torus",
+        group: Group::Curved,
         what: "A doubly curved face with an L-shaped border.",
         params: &[
             mm("major", "Radius to the tube's middle", 20.0),
@@ -518,6 +558,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "ellipsoid-six",
         name: "Six-sided piece of an ellipsoid",
+        group: Group::Curved,
         what: "A doubly curved face with six sides, a fan of triangles from its top.",
         params: &[
             mm("a", "Half axis along x", 14.0),
@@ -538,6 +579,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "ellipsoid-hole",
         name: "Piece of an ellipsoid with a hole",
+        group: Group::Curved,
         what: "A doubly curved square face with a round hole, in rings about it.",
         params: &[
             mm("a", "Half axis along x", 14.0),
@@ -565,6 +607,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "helicoid",
         name: "Helicoid",
+        group: Group::Curved,
         what: "A twisted ruled face: a straight line turned about an axis as it rises.",
         params: &[
             mm("inner", "Inner radius", 3.0),
@@ -587,6 +630,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "loft",
         name: "Loft",
+        group: Group::Curved,
         what: "A ruled face between two differently curved rails.",
         params: &[
             mm("length", "Length", 12.0),
@@ -611,6 +655,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "sweep",
         name: "S-shaped sweep",
+        group: Group::Curved,
         what: "A cap-shaped profile swept along an S.",
         params: &[
             mm("length", "Length", 40.0),
@@ -635,6 +680,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "bump",
         name: "Bump on a flat",
+        group: Group::Curved,
         what: "A flat square with a smooth bump on it.",
         params: &[
             mm("size", "Side", 12.0),
@@ -657,6 +703,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "long-strip",
         name: "Long narrow strip",
+        group: Group::Curved,
         what: "A narrow face along an arc, waving along its length.",
         params: &[
             mm("radius", "Arc radius", 40.0),
@@ -681,6 +728,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "three-sided",
         name: "Three-sided face",
+        group: Group::Curved,
         what: "A triangle on a sphere's cap, evenly subdivided.",
         params: &[
             mm("radius", "Sphere radius", 15.0),
@@ -698,6 +746,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "quad",
         name: "Four-sided face",
+        group: Group::Curved,
         what: "A waved face over any four corners, its first side straight or in an arc.",
         params: &[
             off("x1", "Second corner, x", 13.0),
@@ -728,6 +777,7 @@ pub const SHAPES: &[Shape] = &[
     Shape {
         id: "bent-strip",
         name: "Bent strip",
+        group: Group::Curved,
         what: "A cylinder's strip whose edges lean, so they do not say how it bends; whole or cut through.",
         params: &[
             Param { max: 1000.0, ..mm("radius", "Radius", 20.0) },
@@ -845,7 +895,7 @@ pub fn made(shape: usize, values: &[f64]) -> Result<Soup, String> {
     if s.count() == 0 { Err("nothing is left of it in an STL's float32: it is too small for where it lies".into()) } else { Ok(s) }
 }
 
-/// The catalogue as JSON: {"shapes": [{id, name, what, params: [{id, name, unit, default, min, max, whole}]}],
+/// The catalogue as JSON: {"shapes": [{id, name, group, what, params: [{id, name, unit, default, min, max, whole}]}],
 /// "changes": [the same as params]}.
 pub fn json() -> String {
     let list = |params: &[Param]| {
@@ -857,7 +907,9 @@ pub fn json() -> String {
         });
         each.collect::<Vec<_>>().join(",")
     };
-    let shapes = SHAPES.iter().map(|s| format!("{{\"id\":{:?},\"name\":{:?},\"what\":{:?},\"params\":[{}]}}", s.id, s.name, s.what, list(s.params)));
+    let shapes = SHAPES.iter().map(|s| {
+        format!("{{\"id\":{:?},\"name\":{:?},\"group\":{:?},\"what\":{:?},\"params\":[{}]}}", s.id, s.name, s.group.name(), s.what, list(s.params))
+    });
     format!("{{\"shapes\":[{}],\"changes\":[{}]}}", shapes.collect::<Vec<_>>().join(","), list(CHANGES))
 }
 
@@ -906,6 +958,8 @@ mod tests {
                 // the coordinates are float32 already: nothing lost in the file
                 assert!(s.0.iter().all(|&x| x as f32 as f64 == x), "{}", shape.id);
             }
+            let listed = SHAPES[..i].iter().rposition(|s| s.group == shape.group);
+            assert!(listed.is_none_or(|last| last + 1 == i), "{}: apart from its group", shape.id);
             let ids: std::collections::HashSet<_> = shape.params.iter().chain(CHANGES).map(|p| p.id).collect();
             assert_eq!(ids.len(), shape.params.len() + CHANGES.len(), "{}: two parameters of one id", shape.id);
         }

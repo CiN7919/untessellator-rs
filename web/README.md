@@ -465,7 +465,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     corners moved by noise, its facets shuffled (each drawn from the seed), and be scaled, turned and moved. Most are open
     surfaces, for the painting rather than a solid; the boxes, the plates, the whole torus and the whole sphere are closed. The file is named
     by the shape and the numbers that are not its defaults; the numbers last used are remembered (`localStorage`). The
-    dialog lists the shapes, the parameters of the one chosen and a preview side by side; the preview is made anew by the
+    dialog lists the shapes (basic primitives, primitives joined, curved faces, each under its heading), the parameters of the one chosen and a preview side by side; the preview is made anew by the
     module at each change (the newest only, where they come faster), and is the very file Open opens. Numbers that make
     no shape are said, the last preview dimmed. Copy parameters puts the shape and all its numbers, by their ids in the
     catalogue, in the clipboard as a line of JSON (`{"shape", "params", "changes"}`). It is built from the module's catalogue: `shapes()` (the info, JSON), then `generate(shape)`, the shape's place in

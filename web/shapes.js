@@ -38,6 +38,16 @@ export function told(catalogue, state) {
   return JSON.stringify({ shape: shape.id, params: of(shape.params, state.values[shape.id]), changes: of(catalogue.changes, state.changes) });
 }
 
+// the shapes under their groups' names, both in the catalogue's order
+export function grouped(shapes) {
+  const groups = [];
+  for (const s of shapes) {
+    const at = groups.find((g) => g.name === s.group);
+    if (at) at.shapes.push(s); else groups.push({ name: s.group, shapes: [s] });
+  }
+  return groups;
+}
+
 // `work(job)` for the last job given only: one at a time, those that came meanwhile but the newest passed over. The
 // promise returned is done when nothing is left to do
 export function latest(work) {
@@ -170,7 +180,7 @@ export function generateState({ $, run, stop, opening, status, escHtml, view }) 
       try { kept = JSON.parse(localStorage.getItem(KEPT)); } catch { /* none kept */ }
       catalogue = out.catalogue;
       state = begun(catalogue, kept);
-      $('shapesKinds').innerHTML = catalogue.shapes.map((s) => `<label title="${escHtml(s.what)}"><input type="radio" name="shapesKind" value="${s.id}"><span>${escHtml(s.name)}</span></label>`).join('');
+      $('shapesKinds').innerHTML = grouped(catalogue.shapes).map((g, i) => `<div role="group" aria-labelledby="shapesGroup${i}"><h4 id="shapesGroup${i}">${escHtml(g.name)}</h4>${g.shapes.map((s) => `<label title="${escHtml(s.what)}"><input type="radio" name="shapesKind" value="${s.id}"><span>${escHtml(s.name)}</span></label>`).join('')}</div>`).join('');
     }
     show();
     if (!box.open) box.showModal();

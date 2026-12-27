@@ -1,7 +1,7 @@
 // Generate's values, what it asks of the module and the file's name (shapes.js), on a small catalogue.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { asked, begun, latest, nameOf, told } from './shapes.js';
+import { asked, begun, grouped, latest, nameOf, told } from './shapes.js';
 
 const number = (id, def, min, max, whole = false) => ({ id, name: id, unit: '', default: def, min, max, whole });
 const catalogue = {
@@ -18,6 +18,13 @@ test('it begins with the defaults, or with what was kept where that still fits',
   const kept = { shape: 'sphere', values: { plane: { width: 7, nx: 2.5, gone: 3 }, sphere: { radius: 1000 } }, changes: { noise: null, seed: 9 } };
   assert.deepEqual(begun(catalogue, kept), { shape: 'sphere', values: { plane: { width: 7, nx: 4 }, sphere: { radius: 5 } }, changes: { noise: 0, seed: 9 } });
   for (const bad of [{}, { shape: 'none', values: 3, changes: 'x' }, []]) assert.deepEqual(begun(catalogue, bad), fresh);
+});
+
+test('the shapes are listed under their groups, in the catalogue\'s order', () => {
+  const of = (id, group) => ({ id, group });
+  const shapes = [of('plane', 'Basic'), of('cone', 'Basic'), of('loft', 'Curved')];
+  assert.deepEqual(grouped(shapes), [{ name: 'Basic', shapes: shapes.slice(0, 2) }, { name: 'Curved', shapes: shapes.slice(2) }]);
+  assert.deepEqual(grouped([]), []);
 });
 
 test('the module is asked by place, the changes after the shape\'s own numbers', () => {
