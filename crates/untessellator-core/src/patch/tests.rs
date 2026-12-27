@@ -1039,16 +1039,16 @@ fn walls_on_freeform_faces() {
         ("quad-skew", 0, 1, Some(54), Some(49), Some(49), &[Use::Used, Use::Used, Use::Used, Use::Used]),
         ("quad-skew", 1, 0, Some(121), Some(110), Some(110), &[Use::Used, Use::Used, Use::Used, Use::Used, Use::Used, Use::Used]),
         ("quad-skew", 1, 1, Some(54), Some(49), Some(49), &[Use::Used, Use::Used, Use::Used, Use::Used, Use::Used, Use::Used]),
-        ("quad-skew", 2, 0, Some(121), Some(176), Some(234), &[Use::Used]),
-        ("quad-skew", 2, 1, Some(54), Some(49), Some(64), &[Use::Used]),
+        ("quad-skew", 2, 0, Some(121), Some(168), Some(234), &[Use::Used]),
+        ("quad-skew", 2, 1, Some(54), Some(35), Some(64), &[Use::Used]),
         ("quad-skew", 3, 0, Some(121), Some(132), Some(120), &[Use::Used, Use::Used]),
         ("quad-skew", 3, 1, Some(54), Some(49), Some(49), &[Use::Used, Use::Used]),
-        ("quad-skew", 4, 0, Some(121), Some(154), Some(224), &[Use::Used, Use::Used]),
-        ("quad-skew", 4, 1, Some(54), Some(49), Some(72), &[Use::Used, Use::Used]),
+        ("quad-skew", 4, 0, Some(121), Some(150), Some(224), &[Use::Used, Use::Used]),
+        ("quad-skew", 4, 1, Some(54), Some(42), Some(72), &[Use::Used, Use::Used]),
         ("quad-skew", 5, 0, Some(121), Some(120), Some(121), &[Use::Used, Use::Used, Use::Used]),
         ("quad-skew", 5, 1, Some(54), Some(49), Some(56), &[Use::Used, Use::Used, Use::Used]),
-        ("quad-skew", 6, 0, Some(121), Some(216), Some(221), &[Use::Used, Use::Used]),
-        ("quad-skew", 6, 1, Some(54), Some(56), Some(99), &[Use::Used, Use::Used]),
+        ("quad-skew", 6, 0, Some(121), Some(165), Some(221), &[Use::Used, Use::Used]),
+        ("quad-skew", 6, 1, Some(54), Some(48), Some(99), &[Use::Used, Use::Used]),
         ("quad-curved", 0, 0, Some(168), Some(204), Some(204), &[Use::Used, Use::Used, Use::Used, Use::Used]),
         ("quad-curved", 0, 1, Some(81), Some(49), Some(49), &[Use::Used, Use::Used, Use::Used, Use::Used]),
         ("quad-curved", 1, 0, Some(168), Some(247), Some(247), &[Use::Used, Use::Used, Use::Used, Use::Used, Use::Used, Use::Used]),
@@ -1335,8 +1335,8 @@ fn guides_found_on_freeform_faces() {
         ("blend", 1, [Some(189), Some(175), Some(175), Some(175)], 0),
         ("blend-skew", 0, [None, None, None, None], 0),
         ("blend-skew", 1, [Some(297), Some(275), Some(275), Some(175)], 0),
-        ("torus-l", 0, [None, Some(378), Some(240), Some(240)], 0),
-        ("torus-l", 1, [Some(121), Some(90), Some(64), Some(64)], 0),
+        ("torus-l", 0, [None, Some(255), Some(240), Some(240)], 0),
+        ("torus-l", 1, [Some(121), Some(72), Some(64), Some(64)], 0),
         ("ellipsoid-six", 0, [Some(169), Some(169), Some(110), Some(110)], 0),
         ("ellipsoid-six", 1, [Some(49), Some(49), Some(49), Some(49)], 0),
         ("ellipsoid-hole", 0, [Some(143), Some(143), Some(143), Some(143)], 6),
@@ -1359,13 +1359,13 @@ fn guides_found_on_freeform_faces() {
         ("a half turn", 1, [Some(36), Some(36), Some(36), Some(36)], 0),
         ("a plate with a hole", 0, [Some(156), Some(121), Some(121), Some(121)], 0),
         ("a plate with a hole", 1, [Some(49), Some(49), Some(49), Some(49)], 0),
-        ("an L", 0, [Some(342), Some(380), Some(121), Some(121)], 0),
-        ("an L", 1, [Some(110), Some(320), Some(49), Some(49)], 0),
-        ("a three-sided cap", 0, [Some(150), Some(234), Some(143), Some(150)], 0),
+        ("an L", 0, [Some(342), Some(260), Some(121), Some(121)], 0),
+        ("an L", 1, [Some(110), Some(130), Some(49), Some(49)], 0),
+        ("a three-sided cap", 0, [Some(150), Some(169), Some(143), Some(150)], 0),
         ("a three-sided cap", 1, [Some(35), Some(42), Some(25), Some(35)], 0),
-        ("notched", 0, [Some(506), Some(702), Some(169), Some(182)], 0),
-        ("notched", 1, [Some(121), Some(224), Some(49), Some(49)], 0),
-        ("half-disc", 0, [Some(144), Some(288), Some(144), Some(144)], 0),
+        ("notched", 0, [Some(506), Some(323), Some(169), Some(182)], 0),
+        ("notched", 1, [Some(121), Some(100), Some(49), Some(49)], 0),
+        ("half-disc", 0, [Some(144), Some(272), Some(144), Some(144)], 0),
         ("half-disc", 1, [Some(49), Some(120), Some(35), Some(35)], 0),
         ("disc", 0, [Some(210), Some(272), Some(144), Some(121)], 0),
         ("disc", 1, [Some(49), Some(49), Some(49), Some(49)], 0),
@@ -1703,6 +1703,59 @@ fn a_strip_with_a_plus_and_a_less_cut_through() {
             let off = d[0].hypot(d[2]);
             let far = far(&swept);
             assert!(swept.patch.worst <= tol && far <= 0.005, "{what}: {} at the vertices, {far} between", swept.patch.worst);
+            assert!(swept.uses.len() == guides.len() && swept.uses.iter().all(|u| *u == Use::Used), "{what}: {:?}", swept.uses);
+            // the vertices alone tell the sweep to a fiftieth of a degree, a side of the border fixes it
+            assert!(off < if guides.is_empty() { 4e-4 } else { 1e-6 }, "{what}: {off} off the axis");
+        }
+    }
+}
+
+/// The same strips with a round hole centred on the middle of their top arc (`shapes::strips_bitten`), so that the long
+/// side of the border is two pieces with the hole's half circle between them: the patch that finds its own guides is no
+/// farther off for it and its net runs along the strip, and the extrusion follows both pieces with any set of the border.
+/// The patch with guides drawn follows the ends, the whole arc and one piece of the bitten one on the smallest net there
+/// is, no farther off between the vertices than at them: on a convex border, the hole's half circle squeezed flat, it let
+/// guides go, its net twisted and lay twelve times the tolerance off between them. The other piece it does not
+/// follow: a second U wall is the side across from the first.
+#[test]
+fn a_strip_with_a_hole_over_the_middle_of_its_arc() {
+    let w = Watch::none();
+    let (r, n) = super::shapes::BITE;
+    for shape in super::shapes::strips_bitten() {
+        let mesh = Mesh::new(shape.tris.iter().flatten().flatten().copied().collect()).unwrap();
+        // seen from above, the strip less half the hole, none of its facets turned over
+        let above: Vec<f64> = (0..mesh.count).map(|t| mesh.areas[t] * mesh.normals[t][2]).collect();
+        let bite = 0.25 * n as f64 * r * r * (2.0 * PI / n as f64).sin();
+        let real = 8.0 * 2.0 * 20.0 * 15f64.to_radians().sin() - bite;
+        assert!(above.iter().all(|a| *a > 0.0) && (above.iter().sum::<f64>() - real).abs() < 1e-6, "{}", shape.file);
+        let every = all(&mesh);
+        let s = Sheet { mesh, between: shape.between.clone(), sag: 0.0 };
+        let far = |g: &Guided| s.between.iter().map(|&q| g.patch.surface.distance(q).abs()).fold(0.0, f64::max);
+        let (_, patch) = super::fit_found(&s.mesh, &every, 0.001, 0, &w).unwrap_or_else(|e| panic!("patch, {}: {}", shape.file, e.why()));
+        assert!(patch.patch.worst <= 0.001 && far(&patch) <= 0.001, "patch, {}: {} {}", shape.file, patch.patch.worst, far(&patch));
+        let turned = skew(&patch.patch.surface);
+        assert!(turned[0] < 0.2 && turned[1] < 0.7, "patch, {}: its net turned by {turned:?} degrees", shape.file);
+        for (set, lines) in [("no guide", Vec::new())].iter().chain(&shape.sets) {
+            let what = format!("{}, {set}", shape.file);
+            let guides: Vec<Guide> = lines
+                .iter()
+                .map(|l| Guide { way: if l.u { Way::U } else { Way::V }, points: l.points.clone(), jump: l.jump, on: Vec::new() })
+                .collect();
+            let patch = fit_guided(&s.mesh, &every, 0.005, &guides, &w).unwrap_or_else(|e| panic!("patch, {what}: {}", e.why()));
+            if !guides.is_empty() {
+                let turned = skew(&patch.patch.surface);
+                assert!(
+                    patch.patch.surface.count() == [4, 4] && turned[0] < 0.5 && turned[1] < 0.7,
+                    "patch, {what}: its net turned by {turned:?} degrees"
+                );
+                assert!(patch.patch.worst <= 0.002 && far(&patch) <= 0.001, "patch, {what}: {} {}", patch.patch.worst, far(&patch));
+                let left = patch.uses.iter().filter(|u| **u != Use::Used).count();
+                assert!(left <= usize::from(set.contains("bitten") || lines.len() > 2), "patch, {what}: {:?}", patch.uses);
+            }
+            let swept = super::fit_extruded_along(&s.mesh, &every, 0.005, &guides, &w).unwrap_or_else(|e| panic!("extrusion, {what}: {}", e.why()));
+            let d = normalize(swept.patch.surface.extrusion().expect("an extrusion"));
+            let (off, far) = (d[0].hypot(d[2]), far(&swept));
+            assert!(swept.patch.worst <= 0.005 && far <= 0.001, "{what}: {} at the vertices, {far} between", swept.patch.worst);
             assert!(swept.uses.len() == guides.len() && swept.uses.iter().all(|u| *u == Use::Used), "{what}: {:?}", swept.uses);
             // the vertices alone tell the sweep to a fiftieth of a degree, a side of the border fixes it
             assert!(off < if guides.is_empty() { 4e-4 } else { 1e-6 }, "{what}: {off} off the axis");

@@ -30,7 +30,8 @@ pipeline and no command-line flag makes one.
   one v (U) or one u (V). The map turned to their chords, the border laid so a guide across has its ends at one
   level, its vertices one unknown in the coordinate it holds; through the fit each held on its iso-parameter line,
   a span cut at its level where one lies inside it. A guide that cannot be followed is let go with its reason
-  (`Use`), as is one no net under the cap follows; no guide used is exactly `fit`.
+  (`Use`), as is one no net under the cap follows; no guide used is exactly `fit`. With a wall among them the border is laid about
+  the walls in its own shape too (`SHAPES`), and the fit that follows the most guides, then of the smallest net, is kept.
   `fit_drawn`: the same with no corner found and no turn, the guides alone laying the map.
 - `patch/cut.rs`: a guide drawn over the facets, where no edges run along it (`Guide::on`, its `Crossing`s of the mesh's
   edges; RFC 0008): a copy of the region with the facets split along it, for the map alone. The vertices added are held on

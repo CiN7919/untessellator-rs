@@ -639,10 +639,12 @@ pub fn pierced(shape: Shape, name: &'static str, file: &'static str, holes: &[Ve
             let at = points.len();
             let within =
                 |f: &[usize; 3]| (0..3).all(|k| turn(points[f[k]], points[f[(k + 1) % 3]], c) * turn(points[f[0]], points[f[1]], points[f[2]]) > 0.0);
-            let Some(k) = facets.iter().position(within) else { continue };
-            let [a, b, d] = facets[k];
-            facets[k] = [a, b, at];
-            facets.extend([[b, d, at], [d, a, at]]);
+            // (one off the strip, of an outline over its border, is no facet's corner)
+            if let Some(k) = facets.iter().position(within) {
+                let [a, b, d] = facets[k];
+                facets[k] = [a, b, at];
+                facets.extend([[b, d, at], [d, a, at]]);
+            }
             points.push(c);
         }
         // its sides: every facet's side one crosses split there, and what is left between the crossings are sides
@@ -693,6 +695,50 @@ pub fn strips_cut() -> Vec<Shape> {
         "strip-m4-b0.5-cut.stl",
     ];
     strips().into_iter().zip(files).map(|(s, file)| pierced(s, "a bent strip with a + and a < cut through it", file, &plus_and_less())).collect()
+}
+
+/// The hole of [`strips_bitten`]: its radius, and its sides, none of whose corners lies on the arc.
+pub const BITE: (f64, usize) = (2.0, 24);
+
+/// The strips of [`strips`], each with a round hole ([`BITE`]) centred on the middle of its top arc: half of it bites into
+/// the strip, and the arc is two pieces, one each side of it.
+pub fn strips_bitten() -> Vec<Shape> {
+    let files = [
+        "strip-m1.5-b0-bite-cut.stl",
+        "strip-m0.5-b0-bite-cut.stl",
+        "strip-m3-b0-bite-cut.stl",
+        "strip-m1-b0.5-bite-cut.stl",
+        "strip-m1.5-b0.75-bite-cut.stl",
+        "strip-m2.5-b0.25-bite-cut.stl",
+        "strip-m4-b0.5-bite-cut.stl",
+    ];
+    let (r, n) = BITE;
+    let half = PI / n as f64;
+    let hole: Vec<[f64; 2]> = (0..n).map(|k| half * (2 * k + 1) as f64).map(|a| [r * a.cos(), 8.0 + r * a.sin()]).collect();
+    // the hole's sides across the arc run straight along y, this far each side of its middle
+    let x = r * half.cos();
+    let bitten = |(s, file): (Shape, &'static str)| {
+        let [low, high]: [Line; 2] =
+            s.sets[1].1.iter().map(|l| Line { points: l.points.clone(), ..*l }).collect::<Vec<_>>().try_into().ok().expect("two arcs");
+        let ends = || s.sets[0].1.iter().map(|l| Line { points: l.points.clone(), ..*l });
+        let end = |x: f64| [x, 8.0, (400.0 - x * x).sqrt()];
+        let piece = |points: Vec<P3>| Line { u: true, points, jump: false };
+        let pieces = || {
+            let left = high.points.iter().copied().filter(|p| p[0] < -x).chain([end(-x)]).collect();
+            let right = std::iter::once(end(x)).chain(high.points.iter().copied().filter(|p| p[0] > x)).collect();
+            [piece(left), piece(right)]
+        };
+        let whole = || piece(low.points.clone());
+        let sets = vec![
+            ("its ends along V", ends().collect()),
+            ("its whole arc along U", vec![whole()]),
+            ("its bitten arc's two pieces along U", pieces().into()),
+            ("its arcs along U", std::iter::once(whole()).chain(pieces()).collect()),
+            ("its border but the bite", ends().chain([whole()]).chain(pieces()).collect()),
+        ];
+        Shape { sets, ..pierced(s, "a bent strip with a round hole over the middle of an arc", file, std::slice::from_ref(&hole)) }
+    };
+    strips().into_iter().zip(files).map(bitten).collect()
 }
 
 /// [`staggered`] at a few offsets, for the page: the middle row's alone, half a step to three; the bottom arc's alone;

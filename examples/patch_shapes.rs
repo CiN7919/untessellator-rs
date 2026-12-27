@@ -133,6 +133,7 @@ fn main() {
     }
     all.extend(shapes::strips());
     all.extend(shapes::strips_cut());
+    all.extend(shapes::strips_bitten());
     all.push(shapes::meshed());
     for s in all {
         // (a strip cut through: its bottom on the cylinder about the same axis, THICK under it)
