@@ -404,6 +404,7 @@ dialog.ask.shapes { width: min(1280px, 94vw); height: min(820px, 90vh); max-widt
 #shapesCount { position: absolute; left: 10px; bottom: 8px; color: var(--muted); pointer-events: none; }
 .shapes-foot { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); }
 .shapes-foot #shapesWhy { flex: 1; margin: 0; }
+.shapes-foot #shapesCopy { min-width: 128px; justify-content: center; text-align: center; }
 .shapes-foot #shapesWhy:empty { display: block; }
 /* too narrow for three side by side: the preview above, the shapes and the parameters under it */
 @media (max-width: 820px) {

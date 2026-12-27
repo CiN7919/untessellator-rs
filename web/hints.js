@@ -30,6 +30,7 @@ export const HINTS = [
   // ── the experimental bar ──
   ['#labGenerate', { name: 'Generate', what: 'Makes a mesh from numbers, such as a cylinder, a torus or a cup, and opens it as a file is.', when: 'To see how a known shape is read, with the steps, the noise or the uneven facets you choose.', off: 'The list of shapes is being read.' }],
   ['#shapesOpen', { name: 'Open', what: 'Opens the shape in the preview, in place of the file open now.', when: 'The numbers are as you want them.', off: 'These numbers make no shape: the line beside it says why.' }],
+  ['#shapesCopy', { name: 'Copy parameters', what: 'Copies the shape and all its numbers to the clipboard, as a line of JSON.', when: 'To note how a mesh was made, or to put it in a report or a test.', off: 'These numbers make no shape: the line beside it says why.' }],
   ['#shapesReset', { what: 'Puts the numbers of this shape, and of the changes below it, back to their defaults.', when: 'You want to start again from the shape as it is given.' }],
   ['#shapesCancel', { what: 'Closes this without opening a shape. The numbers are remembered.', when: 'You want to keep the file open now.' }],
   ['#labPlanes', { what: 'Finds only the planes of the mesh, without painting it, each in its own colour.', when: 'To check whether the flat faces are recognised at the Point tolerance.', off: 'Open a file first, or wait until it is read.' }],

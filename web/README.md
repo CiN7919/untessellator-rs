@@ -464,7 +464,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     by the shape and the numbers that are not its defaults; the numbers last used are remembered (`localStorage`). The
     dialog lists the shapes, the parameters of the one chosen and a preview side by side; the preview is made anew by the
     module at each change (the newest only, where they come faster), and is the very file Open opens. Numbers that make
-    no shape are said, the last preview dimmed. It is built from the module's catalogue: `shapes()` (the info, JSON), then `generate(shape)`, the shape's place in
+    no shape are said, the last preview dimmed. Copy parameters puts the shape and all its numbers, by their ids in the
+    catalogue, in the clipboard as a line of JSON (`{"shape", "params", "changes"}`). It is built from the module's catalogue: `shapes()` (the info, JSON), then `generate(shape)`, the shape's place in
     it, its numbers in the input as little-endian f64 (its parameters', then the changes'): `stl_ptr`/`stl_len`, a binary
     STL (float32, so it may differ from a test's mesh by a rounding), or an error the dialog shows.
   - **Planes (PD)**: the plane detection alone (`plane_detection.rs`), no painting, as the CI's plane check runs it:

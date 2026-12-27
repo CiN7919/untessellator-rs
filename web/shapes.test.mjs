@@ -1,7 +1,7 @@
 // Generate's values, what it asks of the module and the file's name (shapes.js), on a small catalogue.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { asked, begun, latest, nameOf } from './shapes.js';
+import { asked, begun, latest, nameOf, told } from './shapes.js';
 
 const number = (id, def, min, max, whole = false) => ({ id, name: id, unit: '', default: def, min, max, whole });
 const catalogue = {
@@ -54,4 +54,11 @@ test('of the changes that come while one is made, only the newest is made next',
   await assert.rejects(failing('bad'));
   await failing('good');
   assert.equal(did.at(-1), 'good');
+});
+
+test('the parameters copied are the shape chosen and all its numbers, the defaults too', () => {
+  const state = begun(catalogue, null);
+  state.values.plane.width = 7.5;
+  state.changes.noise = 0.01;
+  assert.equal(told(catalogue, state), '{"shape":"plane","params":{"width":7.5,"nx":4},"changes":{"noise":0.01,"seed":1}}');
 });

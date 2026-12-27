@@ -31,6 +31,13 @@ export function nameOf(catalogue, state) {
   return `${[shape.id, ...told(shape.params, state.values[shape.id]), ...told(catalogue.changes, state.changes)].join('')}.stl`;
 }
 
+// the shape and every number of it, the defaults too, as JSON on one line: { shape, params: { id: number }, changes: { .. } }
+export function told(catalogue, state) {
+  const shape = catalogue.shapes.find((s) => s.id === state.shape);
+  const of = (params, values) => Object.fromEntries(params.map((p) => [p.id, values[p.id]]));
+  return JSON.stringify({ shape: shape.id, params: of(shape.params, state.values[shape.id]), changes: of(catalogue.changes, state.changes) });
+}
+
 // `work(job)` for the last job given only: one at a time, those that came meanwhile but the newest passed over. The
 // promise returned is done when nothing is left to do
 export function latest(work) {
@@ -127,7 +134,7 @@ export function generateState({ $, run, stop, opening, status, escHtml, view }) 
   const refuse = (why) => {
     $('shapesWhy').textContent = why;
     $('shapesView').classList.toggle('stale', !!why);
-    $('shapesOpen').disabled = !!why;
+    $('shapesOpen').disabled = $('shapesCopy').disabled = !!why;
     if (why) $('shapesCount').textContent = '';
   };
   // the first field the browser finds wrong, said; none: null
@@ -186,6 +193,27 @@ export function generateState({ $, run, stop, opening, status, escHtml, view }) 
     state.changes = fresh.changes;
     show();
     make();
+  });
+  // Copy: said on the button itself for a moment, as the status strip is behind the dialog
+  let copied = null;
+  $('shapesCopy').addEventListener('click', async () => {
+    const text = told(catalogue, state);
+    let ok = true;
+    try { await navigator.clipboard.writeText(text); } catch {
+      // no clipboard API (a page not served securely): the old way, through a text area selected; within the dialog, as
+      // nothing outside it can be
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.style.cssText = 'position:fixed;opacity:0';
+      form.append(area);
+      area.select();
+      ok = document.execCommand('copy');
+      area.remove();
+      $('shapesCopy').focus();
+    }
+    $('shapesCopy').textContent = ok ? 'Copied' : 'Not copied';
+    clearTimeout(copied);
+    copied = setTimeout(() => { $('shapesCopy').textContent = 'Copy parameters'; }, 1500);
   });
   $('shapesCancel').addEventListener('click', () => box.close());
   // closed, however it was: the numbers remembered
