@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 use untessellator::patch::*;
 use untessellator::watch::{Error, Progress, Watch};
 use untessellator::{geom::*, mesh::Mesh, nurbs::Nurbs, painting};
-use untessellator_shapes::faces;
+use untessellator_shapes::{catalogue, faces};
 
 /// A triangulated sheet: the points `g(a, b)` over a grid of `n` cells on [a0, a1] x [b0, b1], each cell two facets
 /// (its lower one (i, j) (i + 1, j) (i, j + 1), its upper one (i + 1, j) (i + 1, j + 1) (i, j + 1)), those whose
@@ -1527,6 +1527,73 @@ fn a_strip_with_a_hole_over_the_middle_of_its_arc() {
             assert!(swept.uses.len() == guides.len() && swept.uses.iter().all(|u| *u == Use::Used), "{what}: {:?}", swept.uses);
             // the vertices alone tell the sweep to a fiftieth of a degree, a side of the border fixes it
             assert!(off < if guides.is_empty() { 4e-4 } else { 1e-6 }, "{what}: {off} off the axis");
+        }
+    }
+}
+
+/// The page's piece of an ellipsoid with its hole moved onto the middle of a side, half of it a bite (Generate's
+/// numbers, as Copy parameters gives them): a closed plate, whose top alone the space takes. That face is fitted
+/// without guides, with the walls found and as fit_found fits it, with an edge line of each way and without. At 1e-4 of
+/// the diagonal each holds every vertex and lies as near the ellipsoid between them, every wall used, those with guides
+/// on smaller nets than the 88 without. At the mesh's own tolerance all are refused, asserted as seen, and rightly: its
+/// 208 vertices are too few to tell the surface so finely. Allowed a net of more than half as many control points, a fit
+/// holds every vertex and lies 35 tolerances off the ellipsoid between them, at the piece's corners; with twice the rings
+/// and spokes one is found within two.
+#[test]
+fn an_ellipsoid_piece_with_a_hole_over_its_side() {
+    let w = Watch::none();
+    let (half, middle, reach, hole) = ([14.0, 9.0, 6.0], [1.0, 0.5], 6.0, 2.0);
+    let own = [
+        ("a", half[0]),
+        ("b", half[1]),
+        ("c", half[2]),
+        ("cx", middle[0]),
+        ("cy", middle[1]),
+        ("reach", reach),
+        ("hole", hole),
+        ("dx", 6.0),
+        ("dy", 0.0),
+        ("rings", 10.0),
+        ("spokes", 6.0),
+        ("draw", 1.0),
+        ("thick", 0.8),
+    ];
+    let place = catalogue::SHAPES.iter().position(|s| s.id == "ellipsoid-hole").unwrap();
+    let shape = &catalogue::SHAPES[place];
+    assert_eq!(shape.params.iter().map(|p| p.id).collect::<Vec<_>>(), own.map(|p| p.0));
+    let values: Vec<f64> = own.iter().map(|p| p.1).chain(catalogue::CHANGES.iter().map(|p| p.default)).collect();
+    let mesh = Mesh::new(catalogue::made(place, &values).unwrap().0).unwrap();
+    let lift = |x: f64, y: f64| [x, y, half[2] * (1.0 - (x / half[0]).powi(2) - (y / half[1]).powi(2)).sqrt()];
+    let top = space(&mesh, 0, None, None, &w).unwrap();
+    // seen from above, the square less half the hole, its arc in chords: every facet of it on the ellipsoid
+    let corners: Vec<V3> = top.iter().flat_map(|&t| [0, 1, 2].map(|k| mesh.corner(t, k))).collect();
+    assert!(corners.iter().all(|&q| norm(sub(q, lift(q[0], q[1]))) < 1e-5));
+    let area: f64 = top.iter().map(|&t| mesh.areas[t] * mesh.normals[t][2]).sum();
+    let real = 4.0 * reach * reach - 0.5 * PI * hole * hole;
+    assert!((0.0..0.05).contains(&(area - real)), "{area} of {real}");
+    let between: Vec<V3> = top.iter().map(|&t| lift(mesh.centroids[t][0], mesh.centroids[t][1])).collect();
+    for (tol, held) in [(mesh.exact(), false), (1e-4 * mesh.diagonal, true)] {
+        let far = |p: &Patch, of: &[V3]| of.iter().map(|&q| distance_checked(&p.surface, q, 3.0 * p.worst)).fold(0.0, f64::max) / tol;
+        let holds = |name: &str, p: Result<&Patch, &Refused>| {
+            println!("| {name} | {tol:.3e} | {} |", said(p, tol));
+            assert_eq!(p.is_ok(), held, "{name} at {tol:.3e}: refused");
+            let Ok(p) = p else { return usize::MAX };
+            let (on, off) = (far(p, &corners), far(p, &between));
+            assert!(p.worst <= tol && on <= 1.0 + 1e-6 && off <= BETWEEN, "{name} at {tol:.3e}: {on} tolerances off, {off} between");
+            p.surface.control().len()
+        };
+        let plain = holds("no guides", fit(&mesh, &top, tol, &w).as_ref());
+        for minor in [0, 1] {
+            let guides = guides_found(&mesh, &top, minor, &w).unwrap();
+            let walls = fit_guided(&mesh, &top, tol, &guides, &w).map(|g| (guides, g));
+            for (name, got) in [("the walls found", walls), ("fit_found", fit_found(&mesh, &top, tol, minor, &w))] {
+                let name = format!("{name}, {minor} lines");
+                let net = holds(&name, got.as_ref().map(|g| &g.1.patch));
+                let Ok((guides, g)) = got else { continue };
+                assert!(net < plain, "{name}: a net of {net}, {plain} without guides");
+                assert!(g.uses.iter().all(|u| *u == Use::Used), "{name}: {:?}", g.uses);
+                guides_followed(&name, &g, &guides, tol);
+            }
         }
     }
 }
