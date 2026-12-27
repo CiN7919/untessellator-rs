@@ -2,7 +2,11 @@
 # release's under its tag (/v0.6.0/), master's under /master/, with a picker between them (web/versions/). Run on each
 # release published, on each push to master that changes what a page is built from, or by hand (Actions > Pages > Run
 # workflow). A release's page is built once, the core compiled for WebAssembly, and kept as an asset of the release
-# (site-<tag>.tar.gz), master's on every run; a deploy replaces the whole site, so it gathers them all. The scripts that gather and the picker are this workflow's own commit's: the release's tag, or the branch's.
+# (site-<tag>.tar.gz), master's on every run; a deploy replaces the whole site, so it gathers them all. The scripts that
+# gather and the picker are master's.
+# A release does not deploy by its own run: when master deployed the same commit before, as it does with the version's
+# commit, that deploy is reported done and never served (actions/deploy-pages#383). It starts this workflow by hand on
+# master instead, which is served. And each deploy is checked: it ends once the site serves what was built.
 # Once, in the repository's Settings > Pages, set Source to "GitHub Actions".
 name: Pages
 on:
@@ -17,8 +21,21 @@ concurrency:
   # a run may be attaching a page to its release: let it end
   cancel-in-progress: false
 jobs:
-  build:
+  release:
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run pages.yml --ref master
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+  build:
+    if: github.event_name != 'release'
+    runs-on: ubuntu-latest
+    outputs:
+      built: ${{ steps.built.outputs.sha }}
     permissions:
       # to attach a page to its release
       contents: write
@@ -36,6 +53,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - run: python3 web/versions/assemble.py "$RUNNER_TEMP/pages/sites" "$RUNNER_TEMP/pages/releases.json" "$RUNNER_TEMP/site"
+      # offline.json holds the hash of every page's files: the site served is this one when it is the same
+      - id: built
+        run: echo "sha=$(sha256sum < "$RUNNER_TEMP/site/offline.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ runner.temp }}/site
@@ -51,3 +71,15 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+      # the site's own cache holds a file for ten minutes at most
+      - name: the site serves what was built
+        run: |
+          for _ in $(seq 48); do
+            if [[ "$(curl -fsSL "${PAGE}offline.json" | sha256sum | cut -d' ' -f1)" == "$BUILT" ]]; then echo "served"; exit 0; fi
+            sleep 15
+          done
+          echo "::error::the deploy was reported done, but $PAGE does not serve it: run this workflow again by hand"
+          exit 1
+        env:
+          PAGE: ${{ steps.deployment.outputs.page_url }}
+          BUILT: ${{ needs.build.outputs.built }}
