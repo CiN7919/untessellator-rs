@@ -1802,55 +1802,14 @@ pub(crate) fn cubes_stl(cubes: &[([f64; 3], f64)]) -> Vec<u8> {
 /// facets on the top and the bottom, `n` quads along each side, every facet facing out, one box's after the other.
 #[cfg(test)]
 pub(crate) fn waved_stl(boxes: &[[f64; 3]], n: usize) -> Vec<u8> {
-    topped_stl(boxes, n, &|x, y| 5.0 + 0.6 * (0.5 * x).sin() * (0.35 * y).cos() + 0.02 * x * y)
+    topped_stl(boxes, n, &untessellator_shapes::wave)
 }
 
 /// [`waved_stl`]'s boxes with the top z = wave(x, y).
 #[cfg(test)]
 pub(crate) fn topped_stl(boxes: &[[f64; 3]], n: usize, wave: &dyn Fn(f64, f64) -> f64) -> Vec<u8> {
-    use untessellator_core::geom::{cross, dot, sub};
-    let at = |i: usize| 10.0 * i as f64 / n as f64;
-    let mut tris: Vec<[[f64; 3]; 3]> = Vec::new();
-    for &o in boxes {
-        let mv = |p: [f64; 3]| [p[0] + o[0], p[1] + o[1], p[2] + o[2]];
-        let mut tri = |p: [[f64; 3]; 3], out: [f64; 3]| {
-            let p = if dot(cross(sub(p[1], p[0]), sub(p[2], p[0])), out) < 0.0 { [p[0], p[2], p[1]] } else { p };
-            tris.push(p.map(mv));
-        };
-        for i in 0..n {
-            for j in 0..n {
-                let (x0, x1, y0, y1) = (at(i), at(i + 1), at(j), at(j + 1));
-                let t = |x: f64, y: f64| [x, y, wave(x, y)];
-                tri([t(x0, y0), t(x1, y0), t(x0, y1)], [0.0, 0.0, 1.0]);
-                tri([t(x1, y0), t(x1, y1), t(x0, y1)], [0.0, 0.0, 1.0]);
-                let b = |x: f64, y: f64| [x, y, 0.0];
-                tri([b(x0, y0), b(x1, y0), b(x0, y1)], [0.0, 0.0, -1.0]);
-                tri([b(x1, y0), b(x1, y1), b(x0, y1)], [0.0, 0.0, -1.0]);
-            }
-        }
-        for j in 0..n {
-            let (a, b) = (at(j), at(j + 1));
-            for (out, p, q) in [
-                ([-1.0, 0.0, 0.0], [0.0, a], [0.0, b]),
-                ([1.0, 0.0, 0.0], [10.0, a], [10.0, b]),
-                ([0.0, -1.0, 0.0], [a, 0.0], [b, 0.0]),
-                ([0.0, 1.0, 0.0], [a, 10.0], [b, 10.0]),
-            ] {
-                let (lp, lq) = ([p[0], p[1], 0.0], [q[0], q[1], 0.0]);
-                let (up, uq) = ([p[0], p[1], wave(p[0], p[1])], [q[0], q[1], wave(q[0], q[1])]);
-                tri([lp, lq, uq], out);
-                tri([lp, uq, up], out);
-            }
-        }
-    }
-    let mut out = vec![0u8; 80];
-    out.extend(u32::try_from(tris.len()).unwrap_or(0).to_le_bytes());
-    for t in tris {
-        out.extend([0u8; 12]);
-        out.extend(t.iter().flatten().flat_map(|&x| (x as f32).to_le_bytes()));
-        out.extend([0u8; 2]);
-    }
-    out
+    let (one, _) = untessellator_shapes::topped_box(10.0, n, wave);
+    untessellator_shapes::Soup(boxes.iter().flat_map(|&o| one.clone().moved(o).0).collect()).stl()
 }
 
 #[cfg(test)]
@@ -2310,33 +2269,7 @@ mod check_tests {
     use untessellator_core::mesh::Mesh;
     use untessellator_core::surface::Surface;
     use untessellator_core::watch::Watch;
-
-    /// A box over the grid lines `lines` (per axis), each cell two facets, outward.
-    fn gridded_box(lines: [&[f64]; 3]) -> Vec<f64> {
-        let mut out = Vec::new();
-        for k in 0..3 {
-            let (u, v) = ((k + 1) % 3, (k + 2) % 3);
-            for high in [false, true] {
-                let at = if high { *lines[k].last().unwrap() } else { lines[k][0] };
-                let p = |i: usize, j: usize| {
-                    let mut q = [0.0; 3];
-                    q[k] = at;
-                    q[u] = lines[u][i];
-                    q[v] = lines[v][j];
-                    q
-                };
-                for i in 0..lines[u].len() - 1 {
-                    for j in 0..lines[v].len() - 1 {
-                        for t in [[p(i, j), p(i + 1, j), p(i + 1, j + 1)], [p(i, j), p(i + 1, j + 1), p(i, j + 1)]] {
-                            let t = if high { t } else { [t[0], t[2], t[1]] };
-                            out.extend(t.iter().flatten());
-                        }
-                    }
-                }
-            }
-        }
-        out
-    }
+    use untessellator_shapes::gridded_box;
 
     /// A 4 x 4 x 4 box with a strip `share` x its tolerance wide across its top after x = 2, its six sides painted on
     /// their planes but the strip on a plane of its own, tilted by `tilt` radians about the strip's edge.

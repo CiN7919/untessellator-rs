@@ -41,44 +41,19 @@ impl Boxed {
 /// The box with the top `top`, n x n cells of two facets on the top and the bottom, n quads (two facets each, from
 /// the bottom up to the top's border) along each side; every facet facing out.
 pub fn waved(top: &dyn Fn(f64, f64) -> f64, n: usize) -> Boxed {
-    let at = |i: usize| SIDE * i as f64 / n as f64;
-    let mut flat = Vec::new();
-    let mut side = Vec::new();
-    let mut tri = |p: [V3; 3], out: V3, s: Side| {
-        let p = if dot(cross(sub(p[1], p[0]), sub(p[2], p[0])), out) < 0.0 { [p[0], p[2], p[1]] } else { p };
-        for q in p {
-            flat.extend(q);
-        }
-        side.push(s);
-    };
-    for i in 0..n {
-        for j in 0..n {
-            let (x0, x1, y0, y1) = (at(i), at(i + 1), at(j), at(j + 1));
-            let t = |x: f64, y: f64| [x, y, top(x, y)];
-            tri([t(x0, y0), t(x1, y0), t(x0, y1)], [0.0, 0.0, 1.0], Side::Top);
-            tri([t(x1, y0), t(x1, y1), t(x0, y1)], [0.0, 0.0, 1.0], Side::Top);
-            let b = |x: f64, y: f64| [x, y, 0.0];
-            tri([b(x0, y0), b(x1, y0), b(x0, y1)], [0.0, 0.0, -1.0], Side::Bottom);
-            tri([b(x1, y0), b(x1, y1), b(x0, y1)], [0.0, 0.0, -1.0], Side::Bottom);
-        }
-    }
-    for j in 0..n {
-        let (a, b) = (at(j), at(j + 1));
-        // each side's strip: along it from a to b, from the bottom up to the top's border
-        let sides: [(Side, V3, [f64; 2], [f64; 2]); 4] = [
-            (Side::X0, [-1.0, 0.0, 0.0], [0.0, a], [0.0, b]),
-            (Side::X1, [1.0, 0.0, 0.0], [SIDE, a], [SIDE, b]),
-            (Side::Y0, [0.0, -1.0, 0.0], [a, 0.0], [b, 0.0]),
-            (Side::Y1, [0.0, 1.0, 0.0], [a, SIDE], [b, SIDE]),
-        ];
-        for (s, out, p, q) in sides {
-            let (lp, lq) = ([p[0], p[1], 0.0], [q[0], q[1], 0.0]);
-            let (up, uq) = ([p[0], p[1], top(p[0], p[1])], [q[0], q[1], top(q[0], q[1])]);
-            tri([lp, lq, uq], out, s);
-            tri([lp, uq, up], out, s);
-        }
-    }
-    let mesh = Mesh::new(flat).expect("a mesh");
+    let (soup, faces) = untessellator_shapes::topped_box(SIDE, n, top);
+    let side = faces
+        .iter()
+        .map(|out| match out {
+            [_, _, z] if *z > 0.0 => Side::Top,
+            [_, _, z] if *z < 0.0 => Side::Bottom,
+            [x, _, _] if *x < 0.0 => Side::X0,
+            [x, _, _] if *x > 0.0 => Side::X1,
+            [_, y, _] if *y < 0.0 => Side::Y0,
+            _ => Side::Y1,
+        })
+        .collect();
+    let mesh = Mesh::new(soup.0).expect("a mesh");
     let centroid = (0..mesh.count).map(|t| mesh.centroids[t]).collect();
     Boxed { mesh, side, centroid }
 }
@@ -152,10 +127,8 @@ pub fn with_guided_top(b: &Boxed, guides: &[patch::Guide]) -> (Painted, patch::G
     (painting::painted_with(&b.mesh, &regions, &given, &w).expect("painted"), g)
 }
 
-/// The waved top of the first solid: no line or circle on it, curved both ways.
-pub fn wave(x: f64, y: f64) -> f64 {
-    5.0 + 0.6 * (0.5 * x).sin() * (0.35 * y).cos() + 0.02 * x * y
-}
+/// The waved top of the first solid.
+pub use untessellator_shapes::wave;
 
 /// A top flat for x <= SIDE / 2, rising from it for x past it, tangent to the flat half along x = SIDE / 2.
 pub fn rising(x: f64, y: f64) -> f64 {

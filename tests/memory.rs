@@ -433,21 +433,9 @@ fn the_merged_regions_are_counted() {
     }
 }
 
-/// A saddle over a square of `n` x `n` cells, two facets each: a freeform face as a patch's input.
+/// A saddle of `n` x `n` cells, two facets each: a freeform face as a patch's input.
 fn saddle(n: usize) -> Mesh {
-    let at = |i: usize, j: usize| {
-        let (a, b) = (-5.0 + 10.0 * i as f64 / n as f64, -5.0 + 10.0 * j as f64 / n as f64);
-        [a, b, (a * a - b * b) / 10.0]
-    };
-    let mut flat = Vec::new();
-    for i in 0..n {
-        for j in 0..n {
-            for tri in [[at(i, j), at(i + 1, j), at(i, j + 1)], [at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]] {
-                flat.extend(tri.iter().flatten());
-            }
-        }
-    }
-    Mesh::new(flat).unwrap()
+    Mesh::new(untessellator_shapes::saddle(n).0).unwrap()
 }
 
 /// A patch's space (patch::space), its fit (patch::fit), its fit with two guides (patch::fit_guided) and its fit laid by

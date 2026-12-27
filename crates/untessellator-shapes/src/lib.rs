@@ -3,7 +3,8 @@
 //! or scaled, so a test states the shape instead of carrying its coordinates. Made harder for exploring, each from a
 //! seed and the same for the same seed: noise off the surface, edges split at random points (on the chord or onto the
 //! surface, slivers among them), diagonals flipped, facets shuffled; each keeps the mesh valid (no edge with a vertex
-//! in its middle on one side only, no fold, every facet with an area). The tests call the shapes; the web page picks one
+//! in its middle on one side only, no fold, every facet with an area). [`faces`] are freeform
+//! ones. The tests call the shapes; the web page picks one
 //! of [`catalogue`]'s by its number, with its parameters as numbers.
 #![forbid(unsafe_code)]
 
@@ -583,6 +584,78 @@ pub fn gridded_box(lines: [&[f64]; 3]) -> Vec<f64> {
         }
     }
     out
+}
+
+/// The surface z = top(x, y) over the square from (`from`, `from`), `side` each way, in `n` x `n` cells of two facets,
+/// up.
+pub fn field(from: f64, side: f64, n: usize, top: &dyn Fn(f64, f64) -> f64) -> Soup {
+    let at = |i: usize, j: usize| {
+        let (x, y) = (from + side * i as f64 / n as f64, from + side * j as f64 / n as f64);
+        [x, y, top(x, y)]
+    };
+    let mut s = Soup::default();
+    for i in 0..n {
+        for j in 0..n {
+            s.tri(at(i, j), at(i + 1, j), at(i, j + 1));
+            s.tri(at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+        }
+    }
+    s
+}
+
+/// A saddle z = (x^2 - y^2) / 10 over [-5, 5]^2, as a [`field`].
+pub fn saddle(n: usize) -> Soup {
+    field(-5.0, 10.0, n, &|x, y| (x * x - y * y) / 10.0)
+}
+
+/// A box over [0, `side`]^2 from z = 0 up to the surface z = top(x, y), its other sides planes: `n` x `n` cells of two
+/// facets on the top and the bottom, `n` quads along each side, every facet facing out; and for each facet the way the
+/// side it is on faces.
+pub fn topped_box(side: f64, n: usize, top: &dyn Fn(f64, f64) -> f64) -> (Soup, Vec<V3>) {
+    let at = |i: usize| side * i as f64 / n as f64;
+    let mut s = Soup::default();
+    let mut faces = Vec::new();
+    let mut tri = |p: [V3; 3], out: V3| {
+        let turned = dot(cross(sub(p[1], p[0]), sub(p[2], p[0])), out) < 0.0;
+        if turned {
+            s.tri(p[0], p[2], p[1])
+        } else {
+            s.tri(p[0], p[1], p[2])
+        }
+        faces.push(out);
+    };
+    for i in 0..n {
+        for j in 0..n {
+            let (x0, x1, y0, y1) = (at(i), at(i + 1), at(j), at(j + 1));
+            let t = |x: f64, y: f64| [x, y, top(x, y)];
+            tri([t(x0, y0), t(x1, y0), t(x0, y1)], [0.0, 0.0, 1.0]);
+            tri([t(x1, y0), t(x1, y1), t(x0, y1)], [0.0, 0.0, 1.0]);
+            let b = |x: f64, y: f64| [x, y, 0.0];
+            tri([b(x0, y0), b(x1, y0), b(x0, y1)], [0.0, 0.0, -1.0]);
+            tri([b(x1, y0), b(x1, y1), b(x0, y1)], [0.0, 0.0, -1.0]);
+        }
+    }
+    for j in 0..n {
+        let (a, b) = (at(j), at(j + 1));
+        // each side's strip: along it from a to b, from the bottom up to the top's border
+        for (out, p, q) in [
+            ([-1.0, 0.0, 0.0], [0.0, a], [0.0, b]),
+            ([1.0, 0.0, 0.0], [side, a], [side, b]),
+            ([0.0, -1.0, 0.0], [a, 0.0], [b, 0.0]),
+            ([0.0, 1.0, 0.0], [a, side], [b, side]),
+        ] {
+            let (lp, lq) = ([p[0], p[1], 0.0], [q[0], q[1], 0.0]);
+            let (up, uq) = ([p[0], p[1], top(p[0], p[1])], [q[0], q[1], top(q[0], q[1])]);
+            tri([lp, lq, uq], out);
+            tri([lp, uq, up], out);
+        }
+    }
+    (s, faces)
+}
+
+/// A top for [`topped_box`] of side 10, no line or circle on it, curved both ways.
+pub fn wave(x: f64, y: f64) -> f64 {
+    5.0 + 0.6 * (0.5 * x).sin() * (0.35 * y).cos() + 0.02 * x * y
 }
 
 /// 0, 1, .., n, with `extra` put among them.
