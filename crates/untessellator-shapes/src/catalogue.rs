@@ -6,7 +6,10 @@
 //! turn or an apex brings back a rounding off laid on the one it meets, and the facets this leaves without an area
 //! dropped. So a full turn closes, and the changes, drawn by a corner's exact position, keep it closed.
 
-use super::{Profile, Soup, cone, cylinder, cylinder_fan_capped, exact_key, gridded_box, plane, sphere, steps, torus, uneven_cylinder};
+use super::faces::{self, Blend, Bump, EllipsoidHole, EllipsoidSix, Helicoid, Loft, LongStrip, P3, Quad, Strip, Sweep, ThreeSided, TorusL};
+use super::{
+    Profile, Soup, cone, cylinder, cylinder_fan_capped, exact_key, field, gridded_box, plane, sphere, steps, topped_box, torus, uneven_cylinder,
+};
 
 /// The most facets a shape is made of: an STL of 25 MB.
 pub const MOST_FACETS: f64 = 500_000.0;
@@ -64,6 +67,49 @@ const fn turn(default: f64) -> Param {
 
 const fn columns(default: f64) -> Param {
     count("columns", "Columns round it", default)
+}
+
+/// An angle the tests give in radians, so that the default is theirs to the last bit.
+const fn rad(id: &'static str, name: &'static str, default: f64, min: f64, max: f64) -> Param {
+    Param { unit: "rad", ..deg(id, name, default, min, max) }
+}
+
+/// A length either way, mm.
+const fn off(id: &'static str, name: &'static str, default: f64) -> Param {
+    Param { min: -10_000.0, ..mm(id, name, default) }
+}
+
+/// A number of no unit.
+const fn plain(id: &'static str, name: &'static str, default: f64, min: f64, max: f64) -> Param {
+    Param { id, name, unit: "", default, min, max, whole: false }
+}
+
+/// A freeform face's thickness: a plate, closed, the face its top.
+const THICK: Param = mm0("thick", "Thickness (0: the face alone)", 0.8);
+/// How far a face's inner nodes are moved, and which draw of them and of the cells' diagonals it is.
+const JITTER: Param = plain("jitter", "Nodes moved (share of a cell)", 0.3, 0.0, 0.45);
+const DRAW: Param = Param { max: 1_000_000.0, ..count("draw", "Draw of its nodes and diagonals", 1.0) };
+
+/// The most facets a plate of a face of `face` facets with `border` edges has.
+fn plated(face: f64, border: f64) -> f64 {
+    2.0 * face + 2.0 * border
+}
+
+/// The face as the page opens it: alone, or the top of a plate `thick` through.
+fn solid(tris: Vec<[P3; 3]>, thick: f64) -> Result<Soup, String> {
+    let tris = if thick > 0.0 { faces::plate(&tris, thick).ok_or("it bends too tightly for a plate this thick: make it thinner")? } else { tris };
+    Ok(Soup(tris.into_iter().flatten().flatten().collect()))
+}
+
+/// The area of the facets seen from above, those facing down taken off.
+fn seen(tris: &[[P3; 3]]) -> f64 {
+    tris.iter().map(|[a, b, c]| 0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))).sum()
+}
+
+/// `corners` well within the outline of an ellipsoid of these half axes.
+fn on_top(half: [f64; 3], corners: &[[f64; 2]]) -> Result<(), String> {
+    let within = |c: &[f64; 2]| (c[0] / half[0]).powi(2) + (c[1] / half[1]).powi(2) < 0.95;
+    need(corners.iter().all(within), "the piece reaches past the ellipsoid's side: make it smaller, or the half axes longer")
 }
 
 /// The changes any shape may take, in the order they are made; as they are by default, none.
@@ -384,6 +430,350 @@ pub const SHAPES: &[Shape] = &[
             revolved(&p.tangent_line(cone, n(cones)), turn, cols)
         },
     },
+    Shape {
+        id: "waved-box",
+        name: "Box with a waved top",
+        what: "A closed box, its top a freeform surface, its other sides planes.",
+        params: &[
+            mm("side", "Side", 10.0),
+            mm("height", "Height", 5.0),
+            mm0("wave", "Wave", 0.6),
+            plain("twist", "Twist (1/mm)", 0.02, -1.0, 1.0),
+            count("cells", "Cells a side", 16.0),
+        ],
+        facets: |v| 4.0 * v[4] * v[4] + 8.0 * v[4],
+        make: |v| {
+            let [side, height, wave, twist, cells] = *v else { return Err(odd()) };
+            let top = |x: f64, y: f64| height + wave * (0.5 * x).sin() * (0.35 * y).cos() + twist * x * y;
+            let (s, _) = topped_box(side, n(cells), &top);
+            // (every third number a height: 0 at the bottom's corners, never under it)
+            need(
+                field(0.0, side, n(cells), &top).0.iter().skip(2).step_by(3).all(|z| *z > 0.0),
+                "the top dips to the bottom: make the box higher, or wave less",
+            )?;
+            Ok(s)
+        },
+    },
+    Shape {
+        id: "saddle",
+        name: "Saddle",
+        what: "A freeform face bent one way along x and the other along y.",
+        params: &[mm("size", "Side", 10.0), mm("radius", "Bend radius at the middle", 5.0), count("cells", "Cells a side", 20.0), THICK],
+        facets: |v| plated(2.0 * v[2] * v[2], 4.0 * v[2]),
+        make: |v| {
+            let [size, radius, cells, thick] = *v else { return Err(odd()) };
+            let s = field(-0.5 * size, size, n(cells), &|x, y| (x * x - y * y) / (2.0 * radius));
+            solid(s.tris(), thick)
+        },
+    },
+    Shape {
+        id: "blend",
+        name: "Blend",
+        what: "Two flats and the fillet between them as one face, its curvature jumping where they meet.",
+        params: &[
+            mm("flat", "Flat length", 6.0),
+            mm("fillet", "Fillet radius", 4.0),
+            mm("width", "Width", 12.0),
+            plain("skew", "Skew", 0.0, -10.0, 10.0),
+            count("flats", "Columns on a flat", 9.0),
+            count("fillets", "Columns on the fillet", 12.0),
+            count("rows", "Rows", 20.0),
+            JITTER,
+            DRAW,
+            THICK,
+        ],
+        facets: |v| plated(2.0 * (2.0 * v[4] + v[5]) * v[6], 2.0 * (2.0 * v[4] + v[5] + v[6])),
+        make: |v| {
+            let [flat, fillet, width, skew, flats, fillets, rows, jitter, draw, thick] = *v else { return Err(odd()) };
+            let d = Blend::default();
+            let draw = d.draw.nth(draw as u64, jitter);
+            solid(Blend { flat, fillet, width, skew, flats: n(flats), fillets: n(fillets), rows: n(rows), draw }.face().tris, thick)
+        },
+    },
+    Shape {
+        id: "torus-l",
+        name: "L cut out of a torus",
+        what: "A doubly curved face with an L-shaped border.",
+        params: &[
+            mm("major", "Radius to the tube's middle", 20.0),
+            mm("minor", "Tube radius", 8.0),
+            rad("start", "Tube from", -0.5, -3.2, 3.2),
+            rad("around", "Turn about the tube", 1.8, 0.01, 6.2),
+            rad("along", "Turn about the axis", 1.2, 0.01, 6.2),
+            count("cells", "Cells each way", 30.0),
+            count("cut", "Cells of the L's bars", 18.0),
+            JITTER,
+            DRAW,
+            THICK,
+        ],
+        facets: |v| plated(2.0 * v[5] * v[5], 4.0 * v[5]),
+        make: |v| {
+            let [major, minor, from, around, along, cells, cut, jitter, draw, thick] = *v else { return Err(odd()) };
+            need(minor < major, "the torus's tube must be thinner than its radius")?;
+            need(cut <= cells, "the L's bars have more cells than there are")?;
+            let draw = TorusL::default().draw.nth(draw as u64, jitter);
+            solid(TorusL { major, minor, from, along, around, cells: n(cells), cut: n(cut), draw }.face().tris, thick)
+        },
+    },
+    Shape {
+        id: "ellipsoid-six",
+        name: "Six-sided piece of an ellipsoid",
+        what: "A doubly curved face with six sides, a fan of triangles from its top.",
+        params: &[
+            mm("a", "Half axis along x", 14.0),
+            mm("b", "Half axis along y", 9.0),
+            mm("c", "Half axis along z", 6.0),
+            plain("size", "Size of the piece", 1.0, 0.001, 1000.0),
+            count("cells", "Cells along a side", 12.0),
+            THICK,
+        ],
+        facets: |v| plated(6.0 * v[4] * v[4], 6.0 * v[4]),
+        make: |v| {
+            let [a, b, c, size, cells, thick] = *v else { return Err(odd()) };
+            let piece = EllipsoidSix { half: [a, b, c], size, cells: n(cells) };
+            on_top(piece.half, &piece.corners())?;
+            solid(piece.face().tris, thick)
+        },
+    },
+    Shape {
+        id: "ellipsoid-hole",
+        name: "Piece of an ellipsoid with a hole",
+        what: "A doubly curved square face with a round hole, in rings about it.",
+        params: &[
+            mm("a", "Half axis along x", 14.0),
+            mm("b", "Half axis along y", 9.0),
+            mm("c", "Half axis along z", 6.0),
+            off("cx", "Hole's middle, x", 1.0),
+            off("cy", "Hole's middle, y", 0.5),
+            mm("reach", "Half side of the square", 6.0),
+            mm("hole", "Hole radius", 2.0),
+            count("rings", "Rings", 10.0),
+            count("spokes", "Spokes an eighth", 6.0),
+            DRAW,
+            THICK,
+        ],
+        facets: |v| plated(16.0 * v[7] * v[8], 16.0 * v[8]),
+        make: |v| {
+            let [a, b, c, cx, cy, reach, hole, rings, spokes, draw, thick] = *v else { return Err(odd()) };
+            need(hole < reach, "the hole is as wide as the piece: make it smaller")?;
+            let half = [a, b, c];
+            on_top(half, &[[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|k: [f64; 2]| [cx + k[0] * reach, cy + k[1] * reach]))?;
+            let draw = EllipsoidHole::default().draw.nth(draw as u64, 0.0);
+            solid(EllipsoidHole { half, at: [cx, cy], reach, hole, rings: n(rings), spokes: n(spokes), draw }.face().tris, thick)
+        },
+    },
+    Shape {
+        id: "helicoid",
+        name: "Helicoid",
+        what: "A twisted ruled face: a straight line turned about an axis as it rises.",
+        params: &[
+            mm("inner", "Inner radius", 3.0),
+            mm("width", "Width", 6.0),
+            rad("angle", "Turn", 1.5, 0.01, 60.0),
+            mm("rise", "Rise a radian", 3.0),
+            count("columns", "Columns", 24.0),
+            count("rows", "Rows", 30.0),
+            JITTER,
+            DRAW,
+            THICK,
+        ],
+        facets: |v| plated(2.0 * v[4] * v[5], 2.0 * (v[4] + v[5])),
+        make: |v| {
+            let [inner, width, angle, rise, columns, rows, jitter, draw, thick] = *v else { return Err(odd()) };
+            let draw = Helicoid::default().draw.nth(draw as u64, jitter);
+            solid(Helicoid { inner, width, angle, rise, columns: n(columns), rows: n(rows), draw }.face().tris, thick)
+        },
+    },
+    Shape {
+        id: "loft",
+        name: "Loft",
+        what: "A ruled face between two differently curved rails.",
+        params: &[
+            mm("length", "Length", 12.0),
+            mm("width", "Width", 8.0),
+            mm0("wave", "First rail's wave", 2.0),
+            mm0("bow", "Second rail's bow, sideways", 1.2),
+            plain("curl", "Second rail's curl (1/mm)", 0.12, -10.0, 10.0),
+            count("columns", "Columns", 30.0),
+            count("rows", "Rows", 16.0),
+            JITTER,
+            DRAW,
+            THICK,
+        ],
+        facets: |v| plated(2.0 * v[5] * v[6], 2.0 * (v[5] + v[6])),
+        make: |v| {
+            let [length, width, wave, bow, curl, columns, rows, jitter, draw, thick] = *v else { return Err(odd()) };
+            need(bow < width, "the second rail bows across the first: bow it less")?;
+            let draw = Loft::default().draw.nth(draw as u64, jitter);
+            solid(Loft { length, width, wave, bow, curl, columns: n(columns), rows: n(rows), draw }.face().tris, thick)
+        },
+    },
+    Shape {
+        id: "sweep",
+        name: "S-shaped sweep",
+        what: "A cap-shaped profile swept along an S.",
+        params: &[
+            mm("length", "Length", 40.0),
+            mm("width", "Width", 6.0),
+            mm("sway", "Sway", 4.0),
+            mm0("crown", "Crown", 1.2),
+            count("columns", "Columns", 48.0),
+            count("rows", "Rows", 12.0),
+            JITTER,
+            DRAW,
+            THICK,
+        ],
+        facets: |v| plated(2.0 * v[4] * v[5], 2.0 * (v[4] + v[5])),
+        make: |v| {
+            let [length, width, sway, crown, columns, rows, jitter, draw, thick] = *v else { return Err(odd()) };
+            let draw = Sweep::default().draw.nth(draw as u64, jitter);
+            let sweep = Sweep { length, width, sway, crown, columns: n(columns), rows: n(rows), draw };
+            need(0.5 * width < 0.95 * sweep.least_radius(), "it folds at its bends: make it narrower or longer, or sway less")?;
+            solid(sweep.face().tris, thick)
+        },
+    },
+    Shape {
+        id: "bump",
+        name: "Bump on a flat",
+        what: "A flat square with a smooth bump on it.",
+        params: &[
+            mm("size", "Side", 12.0),
+            Param { min: -10_000.0, ..mm("height", "Bump height", 1.2) },
+            mm("spread", "Bump radius", 2.0),
+            off("cx", "Bump's middle, x", 1.2),
+            off("cy", "Bump's middle, y", -0.4),
+            count("cells", "Cells a side", 30.0),
+            JITTER,
+            DRAW,
+            THICK,
+        ],
+        facets: |v| plated(2.0 * v[5] * v[5], 4.0 * v[5]),
+        make: |v| {
+            let [size, height, spread, cx, cy, cells, jitter, draw, thick] = *v else { return Err(odd()) };
+            let draw = Bump::default().draw.nth(draw as u64, jitter);
+            solid(Bump { size, height, spread, at: [cx, cy], cells: n(cells), draw }.face().tris, thick)
+        },
+    },
+    Shape {
+        id: "long-strip",
+        name: "Long narrow strip",
+        what: "A narrow face along an arc, waving along its length.",
+        params: &[
+            mm("radius", "Arc radius", 40.0),
+            rad("angle", "Turn", 1.4, 0.01, 6.2),
+            mm("width", "Width", 5.0),
+            mm0("wave", "Wave", 0.8),
+            plain("crown", "Curve across (1/mm)", 0.1, -10.0, 10.0),
+            count("columns", "Columns", 90.0),
+            count("rows", "Rows", 8.0),
+            JITTER,
+            DRAW,
+            THICK,
+        ],
+        facets: |v| plated(2.0 * v[5] * v[6], 2.0 * (v[5] + v[6])),
+        make: |v| {
+            let [radius, angle, width, wave, crown, columns, rows, jitter, draw, thick] = *v else { return Err(odd()) };
+            need(width < 2.0 * radius, "it is wider than its arc: make it narrower")?;
+            let draw = LongStrip::default().draw.nth(draw as u64, jitter);
+            solid(LongStrip { radius, angle, width, wave, crown, columns: n(columns), rows: n(rows), draw }.face().tris, thick)
+        },
+    },
+    Shape {
+        id: "three-sided",
+        name: "Three-sided face",
+        what: "A triangle on a sphere's cap, evenly subdivided.",
+        params: &[
+            mm("radius", "Sphere radius", 15.0),
+            plain("size", "Size of the triangle", 1.0, 0.001, 1000.0),
+            count("cells", "Cells along a side", 24.0),
+            THICK,
+        ],
+        facets: |v| plated(v[2] * v[2], 3.0 * v[2]),
+        make: |v| {
+            let [radius, size, cells, thick] = *v else { return Err(odd()) };
+            need(8.0 * size < radius, "the triangle reaches past the sphere's side: make it smaller, or the sphere larger")?;
+            solid(ThreeSided { radius, size, cells: n(cells) }.face().tris, thick)
+        },
+    },
+    Shape {
+        id: "quad",
+        name: "Four-sided face",
+        what: "A waved face over any four corners, its first side straight or in an arc.",
+        params: &[
+            off("x1", "Second corner, x", 13.0),
+            off("y1", "Second corner, y", 1.0),
+            off("x2", "Third corner, x", 12.0),
+            off("y2", "Third corner, y", 9.0),
+            off("x3", "Fourth corner, x", 1.0),
+            off("y3", "Fourth corner, y", 8.0),
+            off("bulge", "First side's bulge", 0.0),
+            mm0("wave", "Wave", 1.5),
+            count("columns", "Columns", 26.0),
+            count("rows", "Rows", 18.0),
+            JITTER,
+            DRAW,
+            THICK,
+        ],
+        facets: |v| plated(2.0 * v[8] * v[9], 2.0 * (v[8] + v[9])),
+        make: |v| {
+            let [x1, y1, x2, y2, x3, y3, bulge, wave, columns, rows, jitter, draw, thick] = *v else { return Err(odd()) };
+            let corners = [[0.0, 0.0], [x1, y1], [x2, y2], [x3, y3]];
+            let draw = Quad::default().draw.nth(draw as u64, jitter);
+            let tris = Quad { corners, bulge, wave, columns: n(columns), rows: n(rows), draw }.tris();
+            let up = tris.iter().all(|t| seen(std::slice::from_ref(t)) > 0.0);
+            need(up, "it folds over itself: put the corners in order, counter-clockwise from (0, 0), none within the others, and bulge less")?;
+            solid(tris, thick)
+        },
+    },
+    Shape {
+        id: "bent-strip",
+        name: "Bent strip",
+        what: "A cylinder's strip whose edges lean, so they do not say how it bends; whole or cut through.",
+        params: &[
+            Param { max: 1000.0, ..mm("radius", "Radius", 20.0) },
+            deg("angle", "Bend", 30.0, 1.0, 170.0),
+            Param { max: 1000.0, ..mm("width", "Width", 8.0) },
+            Param { min: 2.0, max: 200.0, ..count("steps", "Steps", 12.0) },
+            plain("middle", "Middle row along by (steps)", 1.5, 0.01, 100.0),
+            plain("bottom", "Bottom arc along by (steps)", 0.0, 0.0, 0.99),
+            Param { min: 0.0, max: 2.0, ..count("cut", "Cut: 0 none, 1 a + and a <, 2 a round bite", 0.0) },
+            mm("hole", "Bite radius", 2.0),
+            THICK,
+        ],
+        facets: |v| plated(6.0 * v[3] + if v[6] > 0.0 { 100.0 * v[3] } else { 0.0 }, 2.0 * v[3] + 200.0),
+        make: |v| {
+            let [radius, angle, width, steps, middle, bottom, cut, hole, thick] = *v else { return Err(odd()) };
+            need(middle <= 0.5 * steps, "the middle row is past the strip's middle: move it less, or make more steps")?;
+            let tris = Strip { radius, angle, width, steps: n(steps), middle, bottom }.face();
+            if cut == 0.0 {
+                return solid(tris.tris, thick);
+            }
+            let half = radius * (0.5 * angle).to_radians().sin();
+            let holes = if cut == 1.0 {
+                need(half > 4.2 && width > 6.4, "the + and the < need a strip over 8.4 long and 6.4 wide")?;
+                faces::plus_and_less().to_vec()
+            } else {
+                need(hole < 0.95 * half && hole < 0.95 * width, "the bite is as large as the strip: make it smaller")?;
+                vec![faces::bite(hole, faces::BITE.1, width)]
+            };
+            // seen from above, a hole whole or, the bite, half within the strip
+            let area =
+                |h: &[[f64; 2]]| 0.5 * (0..h.len()).map(|k| (h[k], h[(k + 1) % h.len()])).map(|(p, q)| p[0] * q[1] - p[1] * q[0]).sum::<f64>().abs();
+            let gone = holes.iter().map(|h| area(h)).sum::<f64>() * if cut == 1.0 { 1.0 } else { 0.5 };
+            let whole = seen(&tris.tris).abs();
+            let tris = faces::pierced(tris, radius, "", "", &holes).tris;
+            need(
+                (whole - gone - seen(&tris).abs()).abs() < 1e-6 * whole,
+                "a corner of the cut lies on an edge: change the steps or their offsets a little",
+            )?;
+            if thick == 0.0 {
+                return solid(tris, 0.0);
+            }
+            need(radius - thick > half, "it is too thick for its bend: make it thinner")?;
+            let below = |p: P3| [p[0], p[1], ((radius - thick).powi(2) - p[0] * p[0]).max(0.0).sqrt()];
+            solid(faces::cut_out(&tris, below), 0.0)
+        },
+    },
 ];
 
 /// `values` those `params` take: as many, each a number within its range, a whole one where it must be.
@@ -474,6 +864,7 @@ pub fn json() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use untessellator_core::{mesh::Mesh, patch, watch::Watch};
 
     fn place(id: &str) -> usize {
         SHAPES.iter().position(|s| s.id == id).unwrap()
@@ -535,6 +926,7 @@ mod tests {
                 ("dome", 12, with(&[("turn", 360.0), ("angle", 90.0)])),
                 ("uneven", 24, with(&[("columns", 12.0)])),
                 ("capped", 48, with(&[])),
+                ("waved-box", 0, with(&[])),
             ]
         };
         for (id, rim, set) in whole(&[]) {
@@ -545,6 +937,48 @@ mod tests {
             assert!(if rim == 0 { left == 0 } else { left >= rim && left <= 2 * rim }, "{id} {set:?}: {left} open edges");
         }
     }
+
+    /// Each face at its defaults is the tests' own ([`faces`]), as an STL holds it; and as a plate it is closed.
+    #[test]
+    fn the_faces_are_the_ones_the_tests_are_made_on() {
+        let strips = [&[][..], &[("cut", 1.0)], &[("cut", 2.0)]];
+        let bent = [faces::strips(), faces::strips_cut(), faces::strips_bitten()].map(|s| s.into_iter().next().unwrap());
+        let mut given: Vec<(&str, &[(&str, f64)], Vec<[P3; 3]>)> = strips.into_iter().zip(bent).map(|(set, s)| ("bent-strip", set, s.tris)).collect();
+        for s in faces::all().into_iter().chain(faces::walled().into_iter().take(1)) {
+            let (id, set): (&str, &[(&str, f64)]) = match s.file {
+                "blend.stl" => ("blend", &[]),
+                "blend-skew.stl" => ("blend", &[("skew", 0.5)]),
+                "torus-l.stl" => ("torus-l", &[]),
+                "ellipsoid-six.stl" => ("ellipsoid-six", &[]),
+                "ellipsoid-hole.stl" => ("ellipsoid-hole", &[]),
+                "helicoid.stl" => ("helicoid", &[]),
+                "loft.stl" => ("loft", &[]),
+                "s-sweep.stl" => ("sweep", &[]),
+                "bump.stl" => ("bump", &[]),
+                "strip.stl" => ("long-strip", &[]),
+                "three-sided.stl" => ("three-sided", &[]),
+                "quad.stl" => ("quad", &[]),
+                other => panic!("{other} is not in the catalogue"),
+            };
+            given.push((id, set, s.tris));
+        }
+        for (id, set, tris) in given {
+            let alone = of(id, &[set, &[("thick", 0.0)]].concat()).unwrap();
+            assert_eq!(alone.0, settled(Soup(tris.into_iter().flatten().flatten().collect())).0, "{id} {set:?}");
+            let plate = of(id, set).unwrap();
+            assert_eq!(open(&plate, id), 0, "{id} {set:?}");
+            assert!(plate.count() > 2 * alone.count(), "{id} {set:?}");
+            // a patch begun on the face takes the face, all of it and nothing else: every other facet, the bottom's between
+            let mesh = Mesh::new(plate.0).unwrap();
+            let mut taken = patch::space(&mesh, 0, None, None, &Watch::none()).unwrap();
+            taken.sort_unstable();
+            assert_eq!(taken, (0..alone.count()).map(|t| 2 * t).collect::<Vec<_>>(), "{id} {set:?}");
+            if DRAWN.contains(&id) {
+                assert_ne!(of(id, &[set, &[("draw", 2.0), ("thick", 0.0)]].concat()).unwrap().0, alone.0, "{id}: another draw");
+            }
+        }
+    }
+    const DRAWN: [&str; 9] = ["blend", "torus-l", "ellipsoid-hole", "helicoid", "loft", "sweep", "bump", "long-strip", "quad"];
 
     #[test]
     fn what_cannot_be_made_is_refused() {
@@ -564,6 +998,23 @@ mod tests {
             ("box", &[("strip", 1.0)], "narrower"),
             ("cup", &[("hole", 8.0)], "floor"),
             ("neck", &[("cone", 20.0)], "axis"),
+            ("waved-box", &[("height", 0.1)], "dips"),
+            ("saddle", &[("thick", 6.0)], "thinner"),
+            ("blend", &[("thick", 5.0), ("fillet", 4.0), ("skew", 11.0)], "Skew"),
+            ("torus-l", &[("cut", 31.0)], "more cells"),
+            ("torus-l", &[("thick", 9.0)], "thinner"),
+            ("ellipsoid-six", &[("size", 1.6)], "ellipsoid"),
+            ("ellipsoid-hole", &[("cx", 9.0)], "ellipsoid"),
+            ("ellipsoid-hole", &[("hole", 6.0)], "hole"),
+            ("sweep", &[("width", 30.0)], "folds"),
+            ("long-strip", &[("width", 80.0)], "arc"),
+            ("three-sided", &[("size", 2.0)], "sphere"),
+            ("quad", &[("x2", 1.0), ("y2", 1.0)], "folds"),
+            ("quad", &[("bulge", -20.0)], "folds"),
+            ("bent-strip", &[("middle", 7.0)], "middle"),
+            ("bent-strip", &[("cut", 1.0), ("width", 5.0)], "wide"),
+            ("bent-strip", &[("cut", 2.0), ("hole", 8.0)], "bite"),
+            ("bent-strip", &[("cut", 3.0)], "Cut"),
             ("tube", &[("angle", 180.0), ("cone", 3.0), ("minor", 9.0), ("major", 10.0), ("noise", 20_000.0)], "Noise"),
         ] {
             let said = of(id, set).expect_err(id);

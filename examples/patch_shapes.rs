@@ -5,7 +5,6 @@
 //! which guides to draw on each and `<face>.guides.json` their points (for a scripted walk through the page).
 //! Run: `cargo run --release --example patch_shapes`.
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use untessellator_shapes::faces;
@@ -25,80 +24,6 @@ fn cross(a: P3, b: P3) -> P3 {
 
 fn dot(a: P3, b: P3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-/// The face as a plate cut out straight down (along z), `below` giving the bottom's point under each of the top's: its
-/// facets and the bottom's, turned over, and two facets a border edge for the sides, every one of them upright.
-fn cut_out(tris: &[[P3; 3]], below: impl Fn(P3) -> P3) -> Vec<[P3; 3]> {
-    let bits = |p: P3| p.map(f64::to_bits);
-    let edges: HashMap<_, _> =
-        tris.iter().flat_map(|t| [0, 1, 2].map(|k| (t[k], t[(k + 1) % 3]))).map(|(a, b)| ((bits(a), bits(b)), (a, b))).collect();
-    let mut out: Vec<[P3; 3]> = tris.iter().flat_map(|t| [*t, [below(t[0]), below(t[2]), below(t[1])]]).collect();
-    let mut border: Vec<_> = edges.iter().filter(|((a, b), _)| !edges.contains_key(&(*b, *a))).collect();
-    border.sort_unstable_by_key(|e| *e.0);
-    for (_, &(a, b)) in border {
-        out.extend([[b, a, below(a)], [b, below(a), below(b)]]);
-    }
-    out
-}
-
-/// The face's facets made a closed plate: its vertices welded, each moved inward along its normal (the facets' normals
-/// summed, weighted by area) for the bottom, the bottom's facets turned over, two facets a border edge for the sides;
-/// all turned over if the plate's volume comes out negative (the face's facets turned inward).
-fn plate(tris: &[[P3; 3]]) -> Vec<[P3; 3]> {
-    let key = |p: P3| p.map(|x| (x * 1e9).round() as i64);
-    let mut ids: HashMap<[i64; 3], usize> = HashMap::new();
-    let mut points: Vec<P3> = Vec::new();
-    let faces: Vec<[usize; 3]> = tris
-        .iter()
-        .map(|t| {
-            t.map(|p| {
-                *ids.entry(key(p)).or_insert_with(|| {
-                    points.push(p);
-                    points.len() - 1
-                })
-            })
-        })
-        .collect();
-    let mut normal = vec![[0.0; 3]; points.len()];
-    for f in &faces {
-        let n = cross(sub(points[f[1]], points[f[0]]), sub(points[f[2]], points[f[0]]));
-        for &v in f {
-            normal[v] = [normal[v][0] + n[0], normal[v][1] + n[1], normal[v][2] + n[2]];
-        }
-    }
-    let below: Vec<P3> = points
-        .iter()
-        .zip(&normal)
-        .map(|(p, n)| {
-            let l = dot(*n, *n).sqrt();
-            [p[0] - THICK * n[0] / l, p[1] - THICK * n[1] / l, p[2] - THICK * n[2] / l]
-        })
-        .collect();
-    let mut edges: HashMap<(usize, usize), usize> = HashMap::new();
-    for f in &faces {
-        for k in 0..3 {
-            *edges.entry((f[k], f[(k + 1) % 3])).or_insert(0) += 1;
-        }
-    }
-    let mut out = Vec::with_capacity(2 * faces.len() + 2 * edges.len());
-    for f in &faces {
-        out.push(f.map(|v| points[v]));
-        out.push([below[f[0]], below[f[2]], below[f[1]]]);
-    }
-    let mut border: Vec<(usize, usize)> = edges.keys().filter(|&&(a, b)| !edges.contains_key(&(b, a))).copied().collect();
-    border.sort_unstable();
-    for (a, b) in border {
-        out.push([points[b], points[a], below[a]]);
-        out.push([points[b], below[a], below[b]]);
-    }
-    let volume: f64 = out.iter().map(|t| dot(t[0], cross(t[1], t[2]))).sum();
-    if volume < 0.0 {
-        for t in &mut out {
-            t.swap(1, 2);
-        }
-    }
-    out
 }
 
 fn stl(tris: &[[P3; 3]]) -> Vec<u8> {
@@ -135,9 +60,9 @@ fn main() {
     for s in all {
         // (a strip cut through: its bottom on the cylinder about the same axis, THICK under it)
         let solid = if s.file.ends_with("-cut.stl") {
-            cut_out(&s.tris, |p| [p[0], p[1], ((20.0 - THICK).powi(2) - p[0] * p[0]).sqrt()])
+            faces::cut_out(&s.tris, |p| [p[0], p[1], ((20.0 - THICK).powi(2) - p[0] * p[0]).sqrt()])
         } else {
-            plate(&s.tris)
+            faces::plate(&s.tris, THICK).expect("a plate thin enough for the face")
         };
         std::fs::write(dir.join(s.file), stl(&solid)).expect("file written");
         let _ = writeln!(said, "{}: {} ({} facets on the face, {} in all)", s.file, s.name, s.tris.len(), solid.len());

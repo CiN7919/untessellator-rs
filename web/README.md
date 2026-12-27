@@ -458,9 +458,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   its button again, or ← Back beside the name, goes back. Their messages go to the status strip.
   - **Generate**: a mesh made from numbers and opened as a file is, so that everything the page does with a file works on
     it. No file need be open. The shapes are the tests' own (`crates/untessellator-shapes`): primitives, a gridded box,
-    faces joined tangent or at a crease; any may then have its edges split (on the chord), its diagonals flipped, its
+    faces joined tangent or at a crease, and the freeform faces patches are tested on (`faces.rs`): blends, pieces of a
+    torus and an ellipsoid, ruled and swept faces, a bump, strips. A freeform face has a thickness: over 0 it is the top of
+    a closed plate, its border a crease all round, so Edit's Add patch takes exactly the face; at 0 it is the face
+    alone. Any may then have its edges split (on the chord), its diagonals flipped, its
     corners moved by noise, its facets shuffled (each drawn from the seed), and be scaled, turned and moved. Most are open
-    surfaces, for the painting rather than a solid; the box, the whole torus and the whole sphere are closed. The file is named
+    surfaces, for the painting rather than a solid; the boxes, the plates, the whole torus and the whole sphere are closed. The file is named
     by the shape and the numbers that are not its defaults; the numbers last used are remembered (`localStorage`). The
     dialog lists the shapes, the parameters of the one chosen and a preview side by side; the preview is made anew by the
     module at each change (the newest only, where they come faster), and is the very file Open opens. Numbers that make
