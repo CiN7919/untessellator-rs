@@ -184,7 +184,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "untessellator"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "ctrlc",
  "untessellator-core",
@@ -195,11 +195,11 @@ dependencies = [
 
 [[package]]
 name = "untessellator-core"
-version = "0.6.2"
+version = "0.6.3"
 
 [[package]]
 name = "untessellator-export"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "openctm",
  "untessellator-core",
@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "untessellator-shapes"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "untessellator-core",
 ]

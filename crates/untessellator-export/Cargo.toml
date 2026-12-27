@@ -1,6 +1,6 @@
 [package]
 name = "untessellator-export"
-version = "0.6.2"
+version = "0.6.3"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -11,7 +11,7 @@ categories = ["graphics", "encoding", "parser-implementations"]
 
 [dependencies]
 openctm = "0.1.0"
-untessellator-core = { path = "../untessellator-core", version = "0.6.2" }
+untessellator-core = { path = "../untessellator-core", version = "0.6.3" }
 
 [lints]
 workspace = true

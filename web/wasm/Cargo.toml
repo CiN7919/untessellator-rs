@@ -1,6 +1,6 @@
 [package]
 name = "untessellator-web"
-version = "0.6.2"
+version = "0.6.3"
 edition = "2024"
 rust-version = "1.95"
 description = "Untessellator's painting for the browser: the core and export crates built for WebAssembly, called from web/index.html."
