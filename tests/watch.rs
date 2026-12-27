@@ -482,6 +482,12 @@ fn a_patch_stops_when_told() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => Err(Error::from(e.why())),
     });
+    let made = patch::fit(&m, &all, m.exact(), &Watch::none()).unwrap_or_else(|e| panic!("{}", e.why())).surface;
+    stops_at_any_ask("a patch fitted again", 5, &|w| match patch::between(&m, &all, &made, w) {
+        Ok(d) => Ok(d.map(f64::to_bits)),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => Err(Error::from(e.why())),
+    });
     // the same with an L of its facets left out: a hole its middle does not see all of, closed between its own vertices
     let holed: Vec<usize> = (0..m.count)
         .filter(|&t| {

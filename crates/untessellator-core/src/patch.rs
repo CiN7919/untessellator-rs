@@ -1433,12 +1433,14 @@ mod fill;
 mod found;
 mod guides;
 mod pinch;
+mod unsure;
 mod walls;
 pub use cut::Crossing;
 pub use extruded::{fit_extruded, fit_extruded_along, fit_extruded_along_near, fit_extruded_near};
 pub use found::{fit_found, fit_found_near, guides_found};
 pub use guides::{Guide, Guided, Use, Way, fit_drawn, fit_drawn_near, fit_guided, fit_guided_near};
 pub use pinch::unpinched;
+pub use unsure::{UNSURE, between};
 
 #[cfg(test)]
 mod tests;

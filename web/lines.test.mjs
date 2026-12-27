@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as seam from './seam.js';
 import * as curve from './curve.js';
-import { regionFacets, edgePair, curveWords, curvesModel, curveRefuses, readBorder, solveCurves, fitShade, menuPlan, lineTools, onBorder } from './lines.js';
+import { regionFacets, edgePair, curveWords, curvesModel, curveRefuses, readBorder, solveCurves, fitShade, unsureNote, menuPlan, lineTools, onBorder } from './lines.js';
 
 // a gently curved sheet of n x n cells, two facets a cell, in the painting's order (nine numbers a facet), and a
 // strip of walls round it (other facets, another region)
@@ -477,4 +477,11 @@ test('a curve drawn point by point beside a tracked line: its edges shut, its po
   T.choose(id);
   pick(null, 'track');
   assert.ok(!B.fit && T.isCurve(T.modelOf(id)) && B.chosen === id);
+});
+
+test('a patch its vertices do not tell between them is said to be, any other not', () => {
+  const fmt = (x) => x.toFixed(3);
+  for (const info of [undefined, null, {}, { unsure: false, between: 1 }]) assert.equal(unsureNote(info, fmt), '');
+  assert.match(unsureNote({ unsure: true, between: 0.0042 }, fmt), /^Unsure between its vertices: .*0\.004 mm/);
+  assert.doesNotMatch(unsureNote({ unsure: true, between: null }, fmt), /null|NaN|undefined/);
 });

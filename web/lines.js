@@ -741,6 +741,13 @@ export function lineTools(B, o) {
   return { runs, isCurve, fitClick, addPoint, removePoint, setFit, copy, solve, solved, commit, step, lineText, arm, apply, cancel, armClick, addBase, removeBase, flag, change, removeLine, choose, done, drop3, segs, wide, draw, drawHover, hitAt, screen, nearLine, intent, menuTarget, plan, act, openMenu, closeMenu, listen, hover, lineOf, modelOf };
 }
 
+// (kept here for Node to test) what is said of a patch whose vertices do not tell its surface between them (its info's
+// `unsure`, `between` in mm); '' where they do
+export function unsureNote(info, fmt) {
+  if (!info?.unsure) return '';
+  const by = info.between == null ? '' : ` Fitted again with less smoothing it moves by ${fmt(info.between)} mm between them.`;
+  return `Unsure between its vertices: its net is about as fine as they are.${by} Raise the tolerance, or use a finer mesh.`;
+}
 // how a patch's fit stands against the painting's tolerance: its vertices' worst distance `worst` over `tol` (mm).
 // 'fits' (green): within it, and no more than twice finer; 'below' (blue): more than twice finer than asked;
 // 'above': past it, yellow at the tolerance through orange to red at four times it and beyond. { band, colour, ratio },

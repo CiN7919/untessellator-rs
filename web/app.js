@@ -1596,7 +1596,7 @@ function patchBlock(id) {
     <div>B-spline, degree ${i.degree.join(' × ')}, a net of ${i.net.join(' × ')} control points</div>
     <div class="small">Knots</div>${knots(i.knots[0], 'u')}${knots(i.knots[1], 'v')}
     <div>Domain: u ${fmt(i.domain[0][0])} to ${fmt(i.domain[0][1])}, v ${fmt(i.domain[1][0])} to ${fmt(i.domain[1][1])}</div>
-    <div>${i.facets} facets, ${i.vertices} vertices: worst ${fmt(i.worst)} mm, RMS ${fmt(i.rms)} mm from it; tolerance ${i.tol == null ? `${fmt(S.info?.tol)} mm (the mesh's)` : `${fmt(i.tol)} mm`}</div></div>`;
+    <div>${i.facets} facets, ${i.vertices} vertices: worst ${fmt(i.worst)} mm, RMS ${fmt(i.rms)} mm from it; tolerance ${i.tol == null ? `${fmt(S.info?.tol)} mm (the mesh's)` : `${fmt(i.tol)} mm`}</div>${i.unsure ? `<div class="note">${escHtml(lines.unsureNote(i, fmt))}</div>` : ''}</div>`;
 }
 // the pairs of the groups chosen that have surfaces (`patch`: one of the two is a patch or an extrusion):
 // { a, b, key, lines (each a list of points), side (they share a border), picked, patch }

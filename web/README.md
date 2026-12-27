@@ -150,7 +150,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     `edit_from_painting` and `edit_open` say the mesh's tolerance (`tol`).
   - `patch(group)` (`patches.rs`): a patch of the painting kept (`group` its id; refused: no such group, or no patch on
     it), its info (`degree`, `net`, `knots` in full and `breaks` their distinct values, `domain`, `grid`, `lines`,
-    `facets`, `vertices`, `worst` and `rms` in mm, `tol`) and, little-endian: `patch_control_*` its control points
+    `facets`, `vertices`, `worst` and `rms` in mm, `tol`; `between`, how far it moves between its vertices fitted again
+    with almost no smoothing, mm, and `unsure`, that by more than `patch::UNSURE` tolerances while its vertices are held:
+    the page says so beside its numbers and in Edit's badge) and, little-endian: `patch_control_*` its control points
     (12 bytes, three f32; point (i, j), the i-th along u, at i x net[1] + j); `patch_grid_*` its points and unit
     normals over its domain (24 bytes, six f32; grid[0] values of u by grid[1] of v, evenly spaced, point (i, j) at i
     x grid[1] + j; eight steps a span each way, at most 128: 129 x 129 points); `patch_lines_*` its knot lines as

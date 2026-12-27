@@ -12,7 +12,9 @@
 //! The info (JSON): `group`, `degree` [u, v], `net` [u, v] (the control points each way), `knots` [[u...], [v...]]
 //! in full and `breaks` their distinct values, `domain` [[u0, u1], [v0, v1]], `grid` [u, v], `lines` (segments),
 //! `facets` (the group's), `vertices` (its facets' corners welded: those at the same point one), `worst` and `rms`
-//! (the vertices' distances from the patch, mm), `tol` (the group's tolerance, mm; null: the mesh's).
+//! (the vertices' distances from the patch, mm), `tol` (the group's tolerance, mm; null: the mesh's), `between` (how far
+//! it moves between its vertices fitted again with almost no fairing, mm: `patch::between`; null: an extrusion, or not
+//! known) and `unsure` (it holds its vertices within the tolerance, and they do not tell it between them).
 //!
 //! The Edit state's `edit_patch_drawn(region)` (edit.rs) gives a patch region's the same way ([`drawn_on`]), its info
 //! headed by `region` in place of `group`.
@@ -22,6 +24,7 @@ use super::{esc, put_f32, put_u32, state};
 use untessellator_core::mesh::Mesh;
 use untessellator_core::nurbs::Nurbs;
 use untessellator_core::painting::Group;
+use untessellator_core::patch::{UNSURE, between};
 use untessellator_core::watch::Watch;
 
 /// Grid points a span each way, enough for a cubic span to look smooth drawn as flat pieces.
@@ -131,9 +134,13 @@ pub fn drawn_on(mesh: &Mesh, tris: &[usize], n: &Nurbs, tol: Option<f64>, head: 
         }
     }
     let (vertices, worst, rms) = vertices_off(mesh, tris, n);
+    let within = tol.unwrap_or(mesh.exact());
+    // (nothing stops this watch: an error is none)
+    let moves = between(mesh, tris, n, &watch).ok().flatten();
+    let unsure = worst <= within && moves.is_some_and(|m| m > UNSURE * within);
     let list = |v: &[f64]| v.iter().map(|&x| num(x)).collect::<Vec<_>>().join(",");
     let info = format!(
-        "{{{head},\"degree\":[{},{}],\"net\":[{},{}],\"knots\":[[{}],[{}]],\"breaks\":[[{}],[{}]],\"domain\":[[{},{}],[{},{}]],\"grid\":[{},{}],\"lines\":{segments},\"facets\":{},\"vertices\":{vertices},\"worst\":{},\"rms\":{},\"tol\":{}}}",
+        "{{{head},\"degree\":[{},{}],\"net\":[{},{}],\"knots\":[[{}],[{}]],\"breaks\":[[{}],[{}]],\"domain\":[[{},{}],[{},{}]],\"grid\":[{},{}],\"lines\":{segments},\"facets\":{},\"vertices\":{vertices},\"worst\":{},\"rms\":{},\"tol\":{},\"between\":{},\"unsure\":{unsure}}}",
         degree[0],
         degree[1],
         net[0],
@@ -151,7 +158,39 @@ pub fn drawn_on(mesh: &Mesh, tris: &[usize], n: &Nurbs, tol: Option<f64>, head: 
         tris.len(),
         num(worst),
         num(rms),
-        tol.map_or("null".to_string(), num)
+        tol.map_or("null".to_string(), num),
+        moves.filter(|m| m.is_finite()).map_or("null".to_string(), num)
     );
     Drawn { info, control, grid, lines }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use untessellator_core::patch::fit_found;
+    use untessellator_shapes::catalogue::{CHANGES, SHAPES, made};
+
+    /// The info says whether the vertices tell the patch between them: not at the mesh's own tolerance on a mesh too
+    /// coarse for it, and yes at a looser one; a draft past its tolerance is not said to be unsure too.
+    #[test]
+    fn the_info_says_a_patch_is_unsure_between_its_vertices() {
+        let place = SHAPES.iter().position(|s| s.id == "ellipsoid-hole").unwrap();
+        let own = |id: &str, default: f64| match id {
+            "dy" => 6.0,
+            "thick" => 0.0,
+            _ => default,
+        };
+        let values: Vec<f64> = SHAPES[place].params.iter().chain(CHANGES).map(|p| own(p.id, p.default)).collect();
+        let mesh = Mesh::new(made(place, &values).unwrap().0).unwrap();
+        let every: Vec<usize> = (0..mesh.count).collect();
+        let info = |fitted: f64, asked: Option<f64>| {
+            let patch = fit_found(&mesh, &every, fitted, 0, &Watch::none()).unwrap().1.patch;
+            drawn_on(&mesh, &every, &patch.surface, asked, "\"group\":1").info
+        };
+        let loose = 1e-4 * mesh.diagonal;
+        assert!(info(mesh.exact(), None).ends_with("\"unsure\":true}"));
+        assert!(info(loose, Some(loose)).ends_with("\"unsure\":false}"));
+        assert!(info(loose, Some(0.1 * mesh.exact())).ends_with("\"unsure\":false}"));
+        assert!(!info(loose, Some(loose)).contains("\"between\":null"));
+    }
 }

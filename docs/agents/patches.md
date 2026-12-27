@@ -43,6 +43,9 @@ pipeline and no command-line flag makes one.
   shape, the last two with no wall held as a line (`Layout::Own`: the walls straight, then in their own shape too,
   which lays a flat face as its own plane, square to its sides); of equal nets the surface flattest in its parameters,
   `Loose::bend`).
+- `patch/unsure.rs`: `between`, how far a patch made moves between its vertices when its net is fitted to them again with
+  a hundredth of the fairing: where the net is about as fine as the vertices they do not tell the surface between them,
+  though each is held. Past `UNSURE` tolerances the page says so. It changes no fit, refuses none and is not saved.
 - `patch/extruded.rs`: `fit_extruded` (and `fit_extruded_near`, the nearest one as a draft where none is within the
   tolerance: the page's; `fit_extruded_along`, with lines drawn along the sweep (V) or square across it (U: an end of the face), which fix the
   direction, a break among the V ones a double knot of the profile), a linear extrusion (RFC 0007): the direction the facets' normals are most nearly

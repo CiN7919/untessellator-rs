@@ -454,6 +454,12 @@ fn a_patch_is_counted() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => panic!("refused: {}", e.why()),
     };
+    let made = patch::fit(&m, &all, m.exact(), &Watch::none()).unwrap_or_else(|e| panic!("{}", e.why())).surface;
+    let again = |w: &Watch| match patch::between(&m, &all, &made, w) {
+        Ok(d) => Ok(usize::from(d.is_some())),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => panic!("refused: {}", e.why()),
+    };
     // the same with an L of its facets left out: a hole its middle does not see all of, closed between its own vertices
     let holed: Vec<usize> = (0..m.count)
         .filter(|&t| {
@@ -517,9 +523,10 @@ fn a_patch_is_counted() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => panic!("refused: {}", e.why()),
     };
-    let runs: [(&str, Run); 10] = [
+    let runs: [(&str, Run); 11] = [
         ("space", Box::new(|w: &Watch| patch::space(&m, 0, None, None, w).map(|s| s.len()))),
         ("fit", Box::new(fitted)),
+        ("fitted again", Box::new(again)),
         ("fit round a hole", Box::new(round_hole)),
         ("guided fit", Box::new(guided)),
         ("fit along curves over its facets", Box::new(over_fit)),

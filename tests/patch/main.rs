@@ -1598,6 +1598,47 @@ fn an_ellipsoid_piece_with_a_hole_over_its_side() {
     }
 }
 
+/// Whether its vertices tell a patch between them ([`between`], past [`UNSURE`] tolerances: they do not). The piece of
+/// an ellipsoid with its hole over the side along x, on a mesh too coarse for the mesh's own tolerance: each vertex held,
+/// the surface over ten tolerances off between them, and said to be unsure; at 1e-4 of the diagonal, and on a mesh twice
+/// as fine, within two, and sure. So are the five surfaces at their sag. An extrusion is not judged.
+#[test]
+fn a_patch_its_vertices_do_not_tell_between_them_is_unsure() {
+    let w = Watch::none();
+    let place = catalogue::SHAPES.iter().position(|s| s.id == "ellipsoid-hole").unwrap();
+    let lift = |c: V3| [c[0], c[1], 6.0 * (1.0 - (c[0] / 14.0).powi(2) - (c[1] / 9.0).powi(2)).sqrt()];
+    for (rings, spokes, loose, sure) in [(10.0, 6.0, false, false), (10.0, 6.0, true, true), (20.0, 12.0, false, true)] {
+        let params = catalogue::SHAPES[place].params.iter().chain(catalogue::CHANGES);
+        let values: Vec<f64> = params
+            .map(|p| match p.id {
+                "dy" => 6.0,
+                "rings" => rings,
+                "spokes" => spokes,
+                "thick" => 0.0,
+                _ => p.default,
+            })
+            .collect();
+        let mesh = Mesh::new(catalogue::made(place, &values).unwrap().0).unwrap();
+        let every = all(&mesh);
+        let tol = if loose { 1e-4 * mesh.diagonal } else { mesh.exact() };
+        let p = fit_found(&mesh, &every, tol, 0, &w).unwrap_or_else(|e| panic!("{}", e.why())).1.patch;
+        let off = mesh.centroids.iter().map(|&c| distance_checked(&p.surface, lift(c), 3.0 * p.worst)).fold(0.0, f64::max) / tol;
+        let moves = between(&mesh, &every, &p.surface, &w).unwrap().unwrap() / tol;
+        println!("{rings} rings at {tol:.3e}: {off:.2} tolerances off between the vertices, moves by {moves:.2}");
+        assert!(p.worst <= tol && if sure { off <= BETWEEN } else { off > 10.0 }, "{rings} rings at {tol:.3e}: {off}");
+        assert_eq!(moves <= UNSURE, sure, "{rings} rings at {tol:.3e}: {moves}");
+    }
+    for (name, s) in five() {
+        let every = all(&s.mesh);
+        let p = fit(&s.mesh, &every, s.sag, &w).unwrap_or_else(|e| panic!("{name}: {}", e.why()));
+        let moves = between(&s.mesh, &every, &p.surface, &w).unwrap().unwrap() / s.sag;
+        assert!(moves <= UNSURE, "{name}: {moves}");
+    }
+    let (mesh, every, _) = tricky();
+    let swept = fit_extruded_along(&mesh, &every, 0.02, &[], &w).unwrap_or_else(|e| panic!("{}", e.why()));
+    assert_eq!(between(&mesh, &every, &swept.patch.surface, &w), Ok(None));
+}
+
 /// `shapes::meshed` as an extrusion: its mesh, its facets, its vertices as numbered there.
 fn tricky() -> (Mesh, Vec<usize>, Vec<V3>) {
     let shape = faces::meshed();
