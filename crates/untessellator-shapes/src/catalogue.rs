@@ -580,28 +580,38 @@ pub const SHAPES: &[Shape] = &[
         id: "ellipsoid-hole",
         name: "Piece of an ellipsoid with a hole",
         group: Group::Curved,
-        what: "A doubly curved square face with a round hole, in rings about it.",
+        what: "A doubly curved square face with a round hole, in rings about it; the hole moved far enough bites into its border.",
         params: &[
             mm("a", "Half axis along x", 14.0),
             mm("b", "Half axis along y", 9.0),
             mm("c", "Half axis along z", 6.0),
-            off("cx", "Hole's middle, x", 1.0),
-            off("cy", "Hole's middle, y", 0.5),
+            off("cx", "Piece's middle, x", 1.0),
+            off("cy", "Piece's middle, y", 0.5),
             mm("reach", "Half side of the square", 6.0),
             mm("hole", "Hole radius", 2.0),
+            off("dx", "Hole off the piece's middle, x", 0.0),
+            off("dy", "Hole off the piece's middle, y", 0.0),
             count("rings", "Rings", 10.0),
             count("spokes", "Spokes an eighth", 6.0),
             DRAW,
             THICK,
         ],
-        facets: |v| plated(16.0 * v[7] * v[8], 16.0 * v[8]),
+        // (a hole moved off the middle: up to 16 spokes more, at the corners, the crossings and along x and y)
+        facets: |v| {
+            let spokes = 8.0 * v[10] + if v[7] == 0.0 && v[8] == 0.0 { 0.0 } else { 16.0 };
+            plated(2.0 * v[9] * spokes, 2.0 * spokes + 2.0 * v[9])
+        },
         make: |v| {
-            let [a, b, c, cx, cy, reach, hole, rings, spokes, draw, thick] = *v else { return Err(odd()) };
-            need(hole < reach, "the hole is as wide as the piece: make it smaller")?;
+            let [a, b, c, cx, cy, reach, hole, dx, dy, rings, spokes, draw, thick] = *v else { return Err(odd()) };
             let half = [a, b, c];
             on_top(half, &[[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|k: [f64; 2]| [cx + k[0] * reach, cy + k[1] * reach]))?;
             let draw = EllipsoidHole::default().draw.nth(draw as u64, 0.0);
-            solid(EllipsoidHole { half, at: [cx, cy], reach, hole, rings: n(rings), spokes: n(spokes), draw }.face().tris, thick)
+            let piece = EllipsoidHole { half, at: [cx, cy], reach, hole, rings: n(rings), spokes: n(spokes), draw };
+            if [dx, dy] != [0.0; 2] {
+                return solid(piece.moved([dx, dy])?, thick);
+            }
+            need(hole < reach, "the hole is as wide as the piece: make it smaller")?;
+            solid(piece.face().tris, thick)
         },
     },
     Shape {
@@ -1060,6 +1070,12 @@ mod tests {
             ("ellipsoid-six", &[("size", 1.6)], "ellipsoid"),
             ("ellipsoid-hole", &[("cx", 9.0)], "ellipsoid"),
             ("ellipsoid-hole", &[("hole", 6.0)], "hole"),
+            ("ellipsoid-hole", &[("dx", 8.0)], "clear"),
+            ("ellipsoid-hole", &[("dx", 4.0)], "touches"),
+            ("ellipsoid-hole", &[("hole", 6.5), ("dx", 0.1)], "apart"),
+            // (the square's corner left on its own)
+            ("ellipsoid-hole", &[("dx", 4.5), ("dy", 4.5)], "apart"),
+            ("ellipsoid-hole", &[("hole", 9.0), ("dx", 0.1)], "whole"),
             ("sweep", &[("width", 30.0)], "folds"),
             ("long-strip", &[("width", 80.0)], "arc"),
             ("three-sided", &[("size", 2.0)], "sphere"),
@@ -1076,6 +1092,63 @@ mod tests {
         }
         assert!(made(SHAPES.len(), &[]).is_err());
         assert!(made(0, &[1.0]).is_err());
+    }
+
+    /// The hole moved off the middle, whole or a bite of a side, a corner or a whole side: the face covers the square but
+    /// the hole, has the one border or the two, and makes a closed plate.
+    #[test]
+    fn an_ellipsoids_hole_is_moved_and_cut_through_its_border() {
+        // the area of the circle's part within the square, by strips along y
+        let gone = |r: f64, dx: f64, dy: f64| {
+            let n = 200_000;
+            let strip = |k: usize| {
+                let x = -r + 2.0 * r * (k as f64 + 0.5) / n as f64;
+                let half = (r * r - x * x).sqrt();
+                if (dx + x).abs() > 6.0 { 0.0 } else { ((dy + half).min(6.0) - (dy - half).max(-6.0)).max(0.0) }
+            };
+            (0..n).map(strip).sum::<f64>() * 2.0 * r / n as f64
+        };
+        for (hole, dx, dy, borders) in [
+            (2.0, 0.01, 0.0, 2),
+            (2.0, 1.5, -2.0, 2),
+            (2.0, 3.99, 3.9, 2),
+            (2.0, 5.0, 0.0, 1),
+            (2.0, 5.0, 5.0, 1),
+            (2.0, 6.0, 0.0, 1),
+            (2.0, 0.0, -6.0, 1),
+            (2.0, 6.0, 6.0, 1),
+            (2.0, 5.999, 1.0, 1),
+            (2.0, -7.0, 1.0, 1),
+            (2.0, 7.0, -7.0, 1),
+            (7.0, 11.0, 0.5, 1),
+            (8.0, 6.0, 6.0, 1),
+            (8.0, 4.0, 0.0, 1),
+        ] {
+            let set = [("hole", hole), ("dx", dx), ("dy", dy), ("spokes", 40.0)];
+            let face = of("ellipsoid-hole", &[&set[..], &[("thick", 0.0)]].concat()).unwrap();
+            let tris = face.tris();
+            assert!(tris.iter().all(|t| seen(std::slice::from_ref(t)) > 0.0), "{set:?}: a facet turned over");
+            let (area, left) = (seen(&tris), 144.0 - gone(hole, dx, dy));
+            assert!((area - left).abs() < 2e-3 * 144.0, "{set:?}: {area} of {left}");
+            // V - E + F: 1 for a disc, 0 for a ring
+            let uses = face.edge_uses();
+            open(&face, "ellipsoid-hole");
+            let corners: std::collections::HashSet<_> = tris.iter().flatten().map(|&p| exact_key(p)).collect();
+            assert_eq!(corners.len() + tris.len() + borders, uses.len() + 2, "{set:?}");
+            let plate = of("ellipsoid-hole", &set).unwrap();
+            assert_eq!(open(&plate, "ellipsoid-hole"), 0, "{set:?}");
+        }
+        // over all of the square and past it, at a few sizes: made whole or refused, never too many facets
+        for hole in [0.5, 2.0, 5.9, 7.0] {
+            for k in 0..29 * 29 {
+                let [dx, dy] = [k % 29, k / 29].map(|i| 0.5 * i as f64 - 7.0);
+                let v = values(place("ellipsoid-hole"), &[("hole", hole), ("dx", dx), ("dy", dy)]);
+                if let Ok(s) = made(place("ellipsoid-hole"), &v) {
+                    assert_eq!(open(&s, "ellipsoid-hole"), 0, "{hole} {dx} {dy}");
+                    assert!(s.count() as f64 <= (SHAPES[place("ellipsoid-hole")].facets)(&v), "{hole} {dx} {dy}");
+                }
+            }
+        }
     }
 
     /// Every parameter at its least and its most, one at a time: made or refused, never a panic.

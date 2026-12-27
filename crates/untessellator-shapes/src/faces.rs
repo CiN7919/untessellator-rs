@@ -377,6 +377,140 @@ impl EllipsoidHole {
     }
 }
 
+impl EllipsoidHole {
+    /// The piece with its hole moved by `by` off the square's middle, over its border too: then the hole is a bite, of a
+    /// side or a corner. No guides. An error, for a person, where that leaves no hole or no one piece.
+    ///
+    /// The mesh is laid along rays from the hole's middle, each from the hole to the side it leaves the square by. What
+    /// bounds a ray changes only at the square's corners and where the circle crosses a side, so there is a ray at each of
+    /// those and the others lie evenly between; a shorter ray has fewer nodes. Where the middle is past a side, or so near
+    /// one that rays would graze it and leave slivers, they start on that side instead: still within the hole, so each
+    /// leaves it once.
+    pub fn moved(&self, by: [f64; 2]) -> Result<Vec<[P3; 3]>, &'static str> {
+        let (h, r0) = (self.reach, self.hole);
+        let clear = by.map(|c| (c.abs() - h).max(0.0));
+        if clear[0].hypot(clear[1]) >= r0 {
+            return Err("the hole is clear of the piece: move it nearer, or make it larger");
+        }
+        // where the rays start, within the square and the hole; and that from the hole's middle
+        let from = by.map(|c| if c.abs() > h - 0.5 * r0 { h.copysign(c) } else { c });
+        let from = if (from[0] - by[0]).hypot(from[1] - by[1]) < 0.9 * r0 { from } else { by.map(|c| c.clamp(-h, h)) };
+        let aside = [from[0] - by[0], from[1] - by[1]];
+        let step = PI / 4.0 / self.spokes as f64;
+        let apart = |a: f64, b: f64| {
+            let d = (a - b).abs() % (2.0 * PI);
+            d.min(2.0 * PI - d)
+        };
+        // the rays there must be: to the corners the hole leaves, and to where its circle crosses a side
+        let mut wanted: Vec<[f64; 2]> = [[h, h], [-h, h], [-h, -h], [h, -h]].into();
+        wanted.retain(|q| (q[0] - by[0]).hypot(q[1] - by[1]) > r0);
+        for (d, side) in [(0, h), (0, -h), (1, h), (1, -h)] {
+            let off = side - by[d];
+            if off.abs() < r0 {
+                let half = (r0 * r0 - off * off).sqrt();
+                let ends = [by[1 - d] + half, by[1 - d] - half].into_iter().filter(|e| e.abs() <= h);
+                wanted.extend(ends.map(|e| if d == 0 { [side, e] } else { [e, side] }));
+            }
+        }
+        let mut angles: Vec<f64> = Vec::new();
+        for q in wanted {
+            let a = (q[1] - from[1]).atan2(q[0] - from[0]).rem_euclid(2.0 * PI);
+            if angles.iter().all(|&b| apart(a, b) > 1e-6) {
+                angles.push(a);
+            }
+        }
+        // and, where no other is near, those along x and y
+        for a in [0.0, 0.5 * PI, PI, 1.5 * PI] {
+            if angles.iter().all(|&b| apart(a, b) > 0.5 * step) {
+                angles.push(a);
+            }
+        }
+        angles.sort_unstable_by(f64::total_cmp);
+
+        // how far the ray at `a` leaves the hole, and the side across axis d that it runs to as `s` says
+        let leaves = |a: f64| {
+            let along = aside[0] * a.cos() + aside[1] * a.sin();
+            (along * along + r0 * r0 - aside[0] * aside[0] - aside[1] * aside[1]).max(0.0).sqrt() - along
+        };
+        let to = |d: usize, s: f64, a: f64| (h - s * from[d]) / (s * [a.cos(), a.sin()][d]).abs();
+        // between two neighbouring rays: the rays there, each its angle and its ends; none where nothing is left
+        let between = |start: f64, end: f64| -> Vec<(f64, f64, f64)> {
+            let middle = 0.5 * (start + end);
+            let s = [middle.cos(), middle.sin()].map(f64::signum);
+            let out = if to(0, s[0], middle) < to(1, s[1], middle) { 0 } else { 1 };
+            let ends = |a: f64| (a, leaves(a), to(out, s[out], a).max(leaves(a)));
+            let (_, lo, hi) = ends(middle);
+            if hi - lo <= 1e-9 * h {
+                return Vec::new();
+            }
+            let n = ((end - start) / step - 1e-9).ceil().max(1.0) as usize;
+            (0..=n).map(|k| ends(start + (end - start) * k as f64 / n as f64)).collect()
+        };
+        let sectors: Vec<_> = (0..angles.len()).map(|k| between(angles[k], angles.get(k + 1).copied().unwrap_or(angles[0] + 2.0 * PI))).collect();
+        let n = sectors.len();
+        let starts: Vec<usize> = (0..n).filter(|&k| !sectors[k].is_empty() && sectors[(k + n - 1) % n].is_empty()).collect();
+        if sectors.iter().all(Vec::is_empty) {
+            return Err("the hole takes the whole piece: make it smaller, or move it off");
+        }
+        if starts.len() > 1 {
+            return Err("the hole cuts the piece apart: make it smaller, or move it");
+        }
+        // the rays in order, one between two sectors taken once
+        let round = starts.is_empty();
+        let first = starts.first().copied().unwrap_or(0);
+        let mut rays: Vec<(f64, f64, f64)> = Vec::new();
+        for k in 0..n {
+            rays.extend(sectors[(first + k) % n].iter().skip(usize::from(!rays.is_empty())));
+        }
+        if round {
+            rays.pop();
+        }
+        let inner = if round { &rays[..] } else { &rays[1..rays.len() - 1] };
+        if inner.iter().any(|(_, lo, hi)| hi - lo < 1e-5 * h) {
+            return Err("the hole only just touches the piece's side: move it a little");
+        }
+
+        let widest = rays.iter().fold(0.0f64, |m, (_, lo, hi)| m.max(hi - lo));
+        let cell = if round { h - r0 } else { widest } / self.rings as f64;
+        let nodes: Vec<Vec<[f64; 2]>> = rays
+            .iter()
+            .map(|&(a, lo, hi)| {
+                // (where the circle meets a side the ray is a point)
+                let m = if hi - lo <= 1e-9 * h { 0 } else { (((hi - lo) / cell - 1e-9).ceil() as usize).clamp(1, self.rings) };
+                let r = |k: usize| if m == 0 { lo } else { lo + (hi - lo) * k as f64 / m as f64 };
+                (0..=m).map(|k| [from[0] + r(k) * a.cos(), from[1] + r(k) * a.sin()]).collect()
+            })
+            .collect();
+        let mut rng = Rng(self.draw.seed);
+        let mut flat: Vec<[[f64; 2]; 3]> = Vec::new();
+        for k in 0..if round { nodes.len() } else { nodes.len() - 1 } {
+            let (a, b) = (&nodes[k], &nodes[(k + 1) % nodes.len()]);
+            let (m, n) = (a.len() - 1, b.len() - 1);
+            let (mut i, mut j) = (0, 0);
+            while i < m || j < n {
+                // outward along the ray whose next node is the nearer, by its share of the ray; either where they are level
+                let along = match ((i + 1) * n).cmp(&((j + 1) * m)) {
+                    _ if i == m => false,
+                    _ if j == n => true,
+                    std::cmp::Ordering::Equal => rng.next() < 0.5,
+                    order => order.is_lt(),
+                };
+                if along {
+                    flat.push([a[i], a[i + 1], b[j]]);
+                    i += 1;
+                } else {
+                    flat.push([a[i], b[j + 1], b[j]]);
+                    j += 1;
+                }
+            }
+        }
+        if flat.iter().any(|t| turn(t[0], t[1], t[2]).is_nan() || turn(t[0], t[1], t[2]) <= 0.0) {
+            return Err("the hole leaves too thin a sliver of the piece: move it a little");
+        }
+        Ok(flat.into_iter().map(|t| t.map(|q| ellipsoid(self.half, self.at[0] + q[0], self.at[1] + q[1]))).collect())
+    }
+}
+
 /// A helicoid's piece: from radius `inner`, `width` out (columns), over `angle` radians (rows), rising `rise` a radian;
 /// the rulings are rows, the rails (helices) columns.
 #[derive(Clone, Copy, Debug)]

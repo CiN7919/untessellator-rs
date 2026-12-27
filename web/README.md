@@ -461,7 +461,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     faces joined tangent or at a crease, and the freeform faces patches are tested on (`faces.rs`): blends, pieces of a
     torus and an ellipsoid, ruled and swept faces, a bump, strips. A freeform face has a thickness: over 0 it is the top of
     a closed plate, its border a crease all round, so Edit's Add patch takes exactly the face; at 0 it is the face
-    alone. Any may then have its edges split (on the chord), its diagonals flipped, its
+    alone. The hole in the piece of an ellipsoid may be moved off its middle, over its border too, where it is a bite of
+    a side or a corner; one that would cut the piece apart is refused. Any may then have its edges split (on the chord), its diagonals flipped, its
     corners moved by noise, its facets shuffled (each drawn from the seed), and be scaled, turned and moved. Most are open
     surfaces, for the painting rather than a solid; the boxes, the plates, the whole torus and the whole sphere are closed. The file is named
     by the shape and the numbers that are not its defaults; the numbers last used are remembered (`localStorage`). The
