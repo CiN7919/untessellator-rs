@@ -195,8 +195,15 @@ pub fn fit_guided(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], wat
     if guides.is_empty() {
         return Ok(Guided { patch: fit(mesh, facets, tol, watch)?, uses: Vec::new(), levels: Vec::new() });
     }
+    laid_best(mesh, facets, tol, false, guides, watch)?.closed(true, watch)
+}
+
+/// [`fit_guided`]'s fit before it is finished: the best of the ways its border is laid. With `near`, where no net holds
+/// the vertices, each way's finest net ([`nearest`]): of those that follow the most guides the one whose farthest vertex
+/// lies nearest, another than the convex curve's only where nearer by more than [`FLATTER`].
+fn laid_best(mesh: &Mesh, facets: &[usize], tol: f64, near: bool, guides: &[Guide], watch: &Watch) -> Result<Loose, Refused> {
     let laid = |guides: &[Guide], layout: Layout, beat: Option<usize>| {
-        guided_loose(mesh, facets, tol, false, guides, layout, SOLVER_STEPS, MAX_UNKNOWNS, beat, watch)
+        guided_loose(mesh, facets, tol, near, guides, layout, SOLVER_STEPS, MAX_UNKNOWNS, beat, watch)
     };
     let mut held = watch.charge("a patch's fits compared");
     let mut best = laid(guides, Layout::Found, None);
@@ -212,7 +219,8 @@ pub fn fit_guided(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], wat
         let most = best.as_ref().map_or(0, Loose::follows);
         // the net to beat, where the best follows any guide (else any that follows one is better)
         let beat = best.as_ref().ok().filter(|_| most > 0).map_or(usize::MAX, Loose::net);
-        let fitted = laid(&some, Layout::Shaped(quarters), Some(beat));
+        // (a draft's net is the finest reached: none to beat)
+        let fitted = laid(&some, Layout::Shaped(quarters), (!near).then_some(beat));
         watch.check()?;
         let Ok(mut fit) = fitted else { continue };
         // its guides numbered as given
@@ -229,6 +237,7 @@ pub fn fit_guided(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], wat
             _ if !fit.followed() => false,
             Err(_) => true,
             Ok(_) if fit.follows() != most => fit.follows() > most,
+            Ok(b) if near => fit.f.worst < (1.0 - FLATTER) * b.f.worst,
             Ok(b) if fit.net() != b.net() => fit.net() < b.net(),
             Ok(b) => fit.bend(watch) < (1.0 - FLATTER) * b.bend(watch),
         };
@@ -237,7 +246,7 @@ pub fn fit_guided(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], wat
             best = Ok(fit);
         }
     }
-    best?.closed(true, watch)
+    best
 }
 
 /// The shapes [`fit_guided`] lays a border with walls in beside its convex curve, in quarters from a rectangle to its
@@ -250,14 +259,15 @@ const FLATTER: f64 = 1e-3;
 
 /// As [`fit_guided`], but where that is refused as loose (no net under the cap holds every vertex within `tol`) the
 /// answer is the nearest fit: every guide the map can lay followed, on the finest net reached, made as tight as that
-/// net holds the vertices. Its `worst` is then past `tol`, which is how a caller tells: a draft to mend (more guides,
+/// net holds the vertices, the border laid as [`fit_guided`] lays it, whichever way follows the most guides and then lies
+/// nearest. Its `worst` is then past `tol`, which is how a caller tells: a draft to mend (more guides,
 /// seams, a larger tolerance), not a face within its tolerance.
 ///
 /// # Errors
 /// As [`fit_guided`], but for `Refused::Loose`.
 pub fn fit_guided_near(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], watch: &Watch) -> Result<Guided, Refused> {
     match fit_guided(mesh, facets, tol, guides, watch) {
-        Err(Refused::Loose { .. }) => nearest(mesh, facets, tol, guides, Layout::Found, watch),
+        Err(Refused::Loose { .. }) => laid_best(mesh, facets, tol, true, guides, watch)?.closed(true, watch),
         fitted => fitted,
     }
 }

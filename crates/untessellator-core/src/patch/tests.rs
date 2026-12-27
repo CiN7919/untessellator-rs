@@ -1750,6 +1750,11 @@ fn a_strip_with_a_hole_over_the_middle_of_its_arc() {
                 assert!(patch.patch.worst <= 0.001 && far(&patch) <= 0.001, "patch, {what}: {} {}", patch.patch.worst, far(&patch));
                 assert!(patch.uses.iter().all(|u| *u == Use::Used), "patch, {what}: {:?}", patch.uses);
                 if set.contains("bitten") {
+                    // at a tolerance no net of the coarsest strips reaches, the draft lies as near
+                    let draft =
+                        super::fit_guided_near(&s.mesh, &every, s.mesh.exact(), &guides, &w).unwrap_or_else(|e| panic!("draft, {what}: {}", e.why()));
+                    assert!(draft.uses.iter().all(|u| *u == Use::Used), "draft, {what}: {:?}", draft.uses);
+                    assert!(draft.patch.worst <= 0.001 && far(&draft) <= 0.001, "draft, {what}: {} {}", draft.patch.worst, far(&draft));
                     let [Some(a), Some(b)] = patch.levels[..] else { panic!("patch, {what}: {:?}", patch.levels) };
                     assert!((a - b).abs() < 0.001, "patch, {what}: its pieces at {a} and {b}");
                 }
