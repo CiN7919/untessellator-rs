@@ -47,6 +47,8 @@ ci/check.sh --group all             # a release, regenerated baselines, or when 
 - Core, export and shapes must build for WebAssembly: nothing that needs threads, files, clocks or env (outside `stl::load`).
 - A refactor changes no output: check with `ci/equivalence.sh <commit>` (also `--solid` for solid changes).
 - After any change to `painting.rs`, run `ci/region-check.sh`.
+- After a change to the painting, the solids or their checks, run `ci/status.sh --group all`; where `status/gallery.tsv`
+  moves as intended, `--update` it and commit it with the change.
 
 ## Core: no panics, always stoppable
 

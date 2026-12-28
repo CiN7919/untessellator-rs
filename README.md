@@ -472,7 +472,18 @@ ci/check.sh --planes full           # the plane check over every part (simple: a
 GALLERY_ONLY=00005663,p-00000378 ci/check.sh   # some gallery and private parts, after a build, nothing else
 ```
 
-Before the groups, once, it checks:
+[`status/gallery.tsv`](status/gallery.tsv) says, for each gallery part whose original faces are all analytic, whether
+`untessellator --solid` makes a valid STEP file of it in the default pipeline, how many of the original's faces that
+solid has whole, and what its checks warn of (`tests/gallery/status.rs`: the columns). `ci/status.sh`, a step of its
+own beside the gate, fails when the file is not what the code gives:
+
+```sh
+ci/status.sh                        # the small parts: what a CI runner checks
+ci/status.sh --group all            # every part
+ci/status.sh --group all --update   # rewrite the file
+```
+
+Before the groups, once, the gate checks:
 1. The test data against its checksums.
 2. Formatting.
 3. A build with warnings as errors.

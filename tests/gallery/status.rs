@@ -1,0 +1,283 @@
+//! The gallery's status (status/gallery.tsv, tracked by git): for each part, whether what the command line makes of it
+//! with `--solid`, in its default pipeline, is a valid STEP file, and what its checks say. One line a part, in words
+//! and whole numbers, so that it changes only when what a user gets does. Run by ci/status.sh, which fails when the
+//! file is not what the code gives; `ci/status.sh --update` rewrites it.
+//!
+//! The columns:
+//! - `step`: `clean` (written, nothing to warn of), `warning` (written; a modeller may refuse a face), `invalid` (no
+//!   valid solid: the command line does not write it), `error` (no solid was built), `skipped` (ci/hints.tsv).
+//! - `faces`: the original STEP's faces found whole in the solid, of all it has (as main.rs labels them: `faces`):
+//!   one face of the painting holds 90% of its area, counting only the facets the solid has on a surface. A solid of
+//!   bare facets is valid, and finds none. `-`: no solid, or an original with no design faces.
+//! - `diag`: the kinds of defect that fail the solid or warn of it, by the checks' names, and the reasons that are no
+//!   check's (`others`); for an error, its kind. What the checks only note is left out.
+
+use super::*;
+use std::collections::BTreeSet;
+use untessellator::step::{Omitted, StepJudge, Verdict};
+use untessellator::watch::{Error, Watch, default_quota};
+use untessellator::{brep, pipeline};
+
+const HEADER: &str = "part\tstep\tfaces\tdiag";
+
+#[derive(Clone, Debug, PartialEq)]
+struct Status {
+    step: &'static str,
+    faces: Option<(usize, usize)>,
+    diag: BTreeSet<String>,
+}
+
+impl Status {
+    fn failed(step: &'static str, why: &str) -> Status {
+        Status { step, faces: None, diag: BTreeSet::from([why.to_string()]) }
+    }
+
+    /// Its line's cells after the part's name.
+    fn cells(&self) -> String {
+        let faces = self.faces.map_or("-".to_string(), |(n, of)| format!("{n}/{of}"));
+        let diag: Vec<&str> = self.diag.iter().map(String::as_str).collect();
+        format!("{}\t{faces}\t{}", self.step, if diag.is_empty() { "-".to_string() } else { diag.join(",") })
+    }
+}
+
+/// The kind of an error, without its numbers.
+fn kind_of(e: &Error) -> &'static str {
+    match e {
+        Error::Cancelled => "cancelled",
+        Error::Refused(_) => "refused",
+        Error::OverQuota { .. } => "over-quota",
+    }
+}
+
+/// What makes the file no valid solid besides its checks' defects (step::judge's other reasons).
+fn others(v: &Verdict, omitted: &Omitted) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut add = |s: &str| {
+        out.insert(s.to_string());
+    };
+    if v.model.is_err() {
+        add("not-read-back");
+    }
+    if !omitted.is_empty() {
+        add("left-out");
+    }
+    if let Some(m) = &v.measure {
+        if m.bodies.is_empty() {
+            add("no-body");
+        } else if m.bodies.iter().any(|b| !b.closed) {
+            add("open-body");
+        }
+    }
+    out
+}
+
+/// The original's faces the solid has whole (the module's docs), and how many there are; None with no design faces.
+fn whole(mesh: &Mesh, painted: &Painted, b: &brep::Brep, truth: &Truth) -> Option<(usize, usize)> {
+    let mut area = vec![0.0; truth.kind.len()];
+    for (t, &f) in truth.label.iter().enumerate() {
+        if f != usize::MAX {
+            area[f] += mesh.areas[t];
+        }
+    }
+    let mut best = vec![0.0f64; area.len()];
+    for g in &painted.groups {
+        let mut on: BTreeMap<usize, f64> = BTreeMap::new();
+        for &t in &g.tris {
+            let surfaced = b.facet_face.get(t).and_then(|&f| b.faces.get(f)).is_some_and(|f| f.on_surface());
+            if surfaced && truth.label[t] != usize::MAX {
+                *on.entry(truth.label[t]).or_default() += mesh.areas[t];
+            }
+        }
+        for (f, a) in on {
+            best[f] = best[f].max(a);
+        }
+    }
+    let found = best.iter().zip(&area).filter(|(b, a)| **a > 0.0 && **b >= 0.9 * **a).count();
+    (!area.is_empty()).then_some((found, area.len()))
+}
+
+/// The part in `dir` as the command line makes it with `--solid` (src/main.rs), its `tol=` hint as `--tol`. Err: the
+/// part's own files cannot be read or matched, which is no status of ours.
+fn status_of(dir: &Path, tol: Option<f64>) -> Result<Status, String> {
+    let positions = stl::load(&step::mesh_path(dir).ok_or("no input.stl or input.ctm")?)?;
+    let original = step::parse(&step::read_original(dir)?)?;
+    let watch = Watch::none().with_quota(default_quota(positions.len() / 9));
+    let options = pipeline::Options { tol, settings: Default::default(), solid: true, flow: pipeline::Flow::Ng, barriers: None, bodies: false };
+    let done = match Mesh::new_watched(positions, &watch).and_then(|m| pipeline::untessellate(m, &options, &watch)) {
+        Ok(done) => done,
+        Err(e) => return Ok(Status::failed("error", kind_of(&e))),
+    };
+    let judge = StepJudge::new("input");
+    let judged = |b: &brep::Brep| judge.judge(b);
+    let (b, last) = match pipeline::solid_checked(&done.mesh, &done.painted, &done.bodies, (&judged, brep::CHECK_BUDGET), &watch) {
+        Ok((b, _, c)) => (b, if c.judged_whole { judge.take(c.checked.kept) } else { None }),
+        Err(e) => return Ok(Status::failed("error", kind_of(&e))),
+    };
+    let (verdict, omitted) = match last {
+        Some((w, v)) => (v, w.omitted),
+        None => {
+            let (text, _, omitted) = untessellator::step::write_reported(&b, "input");
+            (untessellator::step::judge(&text, &omitted), omitted)
+        }
+    };
+    let mut diag = others(&verdict, &omitted);
+    let kinds = verdict.checks.as_ref().map(|c| c.counts()).unwrap_or_default();
+    diag.extend(kinds.keys().filter(|k| k.fails() || k.warns()).map(|k| k.name().to_string()));
+    let step = match (verdict.valid(), diag.is_empty()) {
+        (true, true) => "clean",
+        (true, false) => "warning",
+        (false, _) => "invalid",
+    };
+    if step == "invalid" && !kinds.keys().any(|k| k.fails()) && others(&verdict, &omitted).is_empty() {
+        // the one reason left: vertices or edges off their curves or faces
+        diag.insert("off-tolerance".to_string());
+    }
+    let truth = label(&done.mesh, &original)?;
+    Ok(Status { step, faces: whole(&done.mesh, &done.painted, &b, &truth), diag })
+}
+
+fn file() -> PathBuf {
+    root().join("status/gallery.tsv")
+}
+
+/// The file's lines by part, each its cells after the name; empty when there is no file.
+fn read(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter(|l| !l.starts_with('#') && *l != HEADER)
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(n, c)| (n.to_string(), c.to_string()))
+        .collect()
+}
+
+/// The file's text: what it is, its totals, and a line a part.
+fn text(rows: &BTreeMap<String, String>) -> String {
+    let steps = |s: &str| rows.values().filter(|c| c.split('\t').next() == Some(s)).count();
+    let (mut found, mut of) = (0usize, 0usize);
+    for (n, m) in rows.values().filter_map(|c| c.split('\t').nth(1)?.split_once('/')) {
+        found += n.parse::<usize>().unwrap_or(0);
+        of += m.parse::<usize>().unwrap_or(0);
+    }
+    let mut out = format!(
+        "# What `untessellator --solid` makes of the gallery's parts (those whose original faces are all analytic).\n\
+         # Written by ci/status.sh --update; the columns are explained in tests/gallery/status.rs.\n\
+         # {} parts: {} clean, {} warning, {} invalid, {} error, {} skipped; {found} of {of} original faces whole\n\
+         {HEADER}\n",
+        rows.len(),
+        steps("clean"),
+        steps("warning"),
+        steps("invalid"),
+        steps("error"),
+        steps("skipped"),
+    );
+    for (n, c) in rows {
+        let _ = writeln!(out, "{n}\t{c}");
+    }
+    out
+}
+
+/// Runs the parts this run takes (GALLERY_ONLY, the size groups, the analytic filter) and compares their lines with
+/// the file's; with UPDATE_STATUS, writes them there instead (never from a GALLERY_ONLY run), the others' kept.
+#[test]
+#[ignore = "slow: run ci/status.sh"]
+fn status_file() {
+    let hints = hints::read(&root().join("ci/hints.tsv"));
+    let only = std::env::var("GALLERY_ONLY").ok();
+    let updating = std::env::var_os("UPDATE_STATUS").is_some();
+    assert!(!(updating && only.is_some()), "not writing the status from a GALLERY_ONLY run");
+    // every part the file holds, with its triangles, largest first: a large part does not start last
+    let mut all: Vec<(u64, String)> = std::fs::read_dir(cache())
+        .unwrap_or_else(|e| panic!("{}: {e} (run ci/status.sh)", cache().display()))
+        .filter_map(|d| d.ok())
+        .filter_map(|d| step::mesh_path(&d.path()).map(|m| (d, m)))
+        .filter(|(d, _)| analytic(&d.path()))
+        .map(|(d, m)| (groups::triangles(&m).unwrap_or(0), d.file_name().to_string_lossy().into_owned()))
+        .collect();
+    all.sort_by(|a, b| b.cmp(a));
+    let parts: Vec<&(u64, String)> =
+        all.iter().filter(|(t, n)| groups::takes(*t) && only.as_ref().is_none_or(|o| o.split(',').any(|o| n.contains(o)))).collect();
+    assert!(!parts.is_empty(), "no parts to run in {}", cache().display());
+
+    let jobs = std::env::var("GALLERY_JOBS").ok().and_then(|v| v.parse().ok());
+    let workers = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get())).clamp(1, parts.len());
+    let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    // triangles being worked on: a part waits while it would take them past the limit (unless none are)
+    let (busy, freed) = (Mutex::new(0u64), std::sync::Condvar::new());
+    let results = Mutex::new(BTreeMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some((t, name)) = parts.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let hint = hints.get(name).copied().unwrap_or_default();
+                    let r = if hint.skip {
+                        Ok(Status { step: "skipped", faces: None, diag: BTreeSet::new() })
+                    } else {
+                        {
+                            let mut n = busy.lock().unwrap();
+                            while *n > 0 && *n + t > TRIANGLES_AT_ONCE {
+                                n = freed.wait(n).unwrap();
+                            }
+                            *n += t;
+                        }
+                        let watchdog = work::Watchdog::start(name, work::unbudgeted(None));
+                        let r = status_of(&cache().join(name), hint.tol);
+                        drop(watchdog);
+                        *busy.lock().unwrap() -= t;
+                        freed.notify_all();
+                        r
+                    };
+                    let k = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    let said = r.as_ref().map_or_else(|e| format!("not run: {e}"), |s| s.cells().replace('\t', "  "));
+                    eprintln!("[{k:>3}/{}] {name:<16} {said}", parts.len());
+                    results.lock().unwrap().insert(name.clone(), r);
+                }
+            });
+        }
+    });
+    let results = results.into_inner().unwrap();
+    let unread: Vec<String> = results.iter().filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}"))).collect();
+    assert!(unread.is_empty(), "parts not run:\n  {}", unread.join("\n  "));
+    let ours: BTreeMap<String, String> = results.into_iter().filter_map(|(n, r)| Some((n, r.ok()?.cells()))).collect();
+
+    let old = std::fs::read_to_string(file()).unwrap_or_default();
+    let was = read(&old);
+    // the file as it should be: this run's lines, and the other parts' as they are, of parts still in the gallery
+    let mut now: BTreeMap<String, String> = was.clone();
+    now.retain(|n, _| all.iter().any(|(_, a)| a == n));
+    now.extend(ours);
+    let mut moved = Vec::new();
+    for n in was.keys().chain(now.keys()).collect::<BTreeSet<_>>() {
+        let (a, b) = (was.get(n), now.get(n));
+        if a != b {
+            let say = |c: Option<&String>| c.map_or("(no line)".to_string(), |c| c.replace('\t', "  "));
+            moved.push(format!("{n}: {} -> {}", say(a), say(b)));
+        }
+    }
+    let new = text(&now);
+    println!("\n{}", new.lines().nth(2).unwrap_or_default().trim_start_matches("# "));
+    if !moved.is_empty() {
+        println!("{} moved:\n  {}", moved.len(), moved.join("\n  "));
+    }
+    if updating {
+        std::fs::create_dir_all(root().join("status")).unwrap();
+        std::fs::write(file(), new).unwrap();
+        println!("wrote {}", file().display());
+        return;
+    }
+    assert!(moved.is_empty(), "status/gallery.tsv is not what the code gives ({} parts, above): ci/status.sh --update", moved.len());
+    assert!(only.is_some() || old == new, "status/gallery.tsv: its header or order was changed: ci/status.sh --update");
+}
+
+#[test]
+fn the_file_reads_back() {
+    let status = Status { step: "warning", faces: Some((41, 42)), diag: BTreeSet::from(["loop-thin".to_string()]) };
+    let rows = BTreeMap::from([
+        ("a".to_string(), status.cells()),
+        ("b".to_string(), Status::failed("error", "refused").cells()),
+        ("c".to_string(), Status { step: "clean", faces: Some((6, 6)), diag: BTreeSet::new() }.cells()),
+    ]);
+    let t = text(&rows);
+    assert!(t.contains("# 3 parts: 1 clean, 1 warning, 0 invalid, 1 error, 0 skipped; 47 of 48 original faces whole\n"), "{t}");
+    assert!(t.contains("\na\twarning\t41/42\tloop-thin\n") && t.contains("\nb\terror\t-\trefused\n"), "{t}");
+    assert!(t.ends_with("\nc\tclean\t6/6\t-\n"), "{t}");
+    assert_eq!(read(&t), rows);
+}

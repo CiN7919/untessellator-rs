@@ -28,6 +28,7 @@ mod seams;
 #[path = "../common/shared.rs"]
 mod shared;
 mod solids;
+mod status;
 mod step;
 mod volumes;
 #[path = "../common/work.rs"]

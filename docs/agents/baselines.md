@@ -29,6 +29,17 @@ deterministic, so a changed count always means changed behaviour. `perimeter` an
 - Never loosen the tolerances in `tests/regression.rs` (`SHARE_SLACK`, `DEV_FACTOR`, `DEV_FLOOR`) or
   `tests/truth.rs` to pass.
 
+## The status file
+
+`status/gallery.tsv` is what a user gets of each gallery part from `untessellator --solid`, in the default (NG)
+pipeline; the baselines above are of the classic one. It has no measures, only words and whole numbers, so a line
+that moves is a change a user sees.
+
+- Never edit it by hand: `ci/status.sh --group all --update`, committed with the change that moved it.
+- A part that goes to a worse `step` (clean, warning, invalid, error: best first) or loses `faces` is a regression.
+  Fix it; as a trade-off it needs the user's approval, like a baseline's.
+- A new kind in `diag` with the same `step` is to be explained in the pull request.
+
 ## Per-part hints
 
 `ci/hints.tsv` gives a part of any test set hints: `skip` leaves it out, `tol=<mm>` paints it with that tolerance
