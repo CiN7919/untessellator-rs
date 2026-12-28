@@ -327,7 +327,7 @@ export function editState(d) {
       : `Paint the ${E.unpainted} unpainted facets as Paint paints a part, the regions there kept as they are: none fitted again, no facet of theirs taken. The NG loop, its walks the Bucket's (stopped at the seams drawn), whatever the Pipeline select says. One step to undo; as long as a painting of those facets takes, with no cancel`;
   }
   // Remove demoted faces: its label (the count once the solid is known), whether it is offered and why not (its title)
-  const ROW = 'B-rep\'s row "faces demoted to facets"';
+  const ROW = 'Check\'s row "faces demoted to facets"';
   function demotedButton() {
     const b = panel.querySelector('[data-demoted]');
     if (!b) return;
@@ -342,7 +342,7 @@ export function editState(d) {
     b.lastElementChild.textContent = n > 0 ? `Remove demoted faces (${n})` : 'Remove demoted faces';
     b.title = why !== null ? `Remove demoted faces: ${why}`
       : `Unpaint the ${n > 0 ? `${n} ` : ''}faces the solid demoted to facets (${ROW}): faces on a surface whose neighbours' surfaces do not meet near the mesh, or that the B-rep check gave up for a defect the STEP file's checks found at them. Each region that loses facets is fitted again, one left with none goes; a face whose region was changed since entering Edit is left. One step to undo; then repaint them with Bucket or Brush`
-        + (k.built ? '' : k.building ? '. The solid is being built: a click waits for it' : '. The solid is not built yet: a click builds it first (as STEP and B-rep do)');
+        + (k.built ? '' : k.building ? '. The solid is being built: a click waits for it' : '. The solid is not built yet: a click builds it first (as Export and Check do)');
   }
   function toolTo(t) {
     E.tool = t; wiping = false;
@@ -400,7 +400,10 @@ export function editState(d) {
   // one operation (not while a stroke or another waits): its answer taken in
   async function op(msg) {
     if (!E.on || E.opening || E.leaving || E.stroke || E.busy) return;
+    // the seams it read are those the painting was made with from then on, when it did something (a step to undo)
+    const seams = msg.seams ? d.seamsNow() : null, before = E.undo;
     take(await run(msg));
+    if (seams !== null && E.undo > before) { E.seamKey = seams; edited(); }
   }
 
   // Remove demoted faces: the solid of the painting entered on built first when it is not (the Edit state busy
@@ -1190,7 +1193,7 @@ export function editState(d) {
     if (brep.on) brep.leave();
     E.from = S.report ? 'painting' : 'input';
     const gen = E.gen;
-    Object.assign(E, { on: true, opening: true, building: false, painting: false, said: '', error: false, changed: false, count: 0, unpainted: 0, undo: 0, redo: 0, stroke: null, times: [], tol: null });
+    Object.assign(E, { on: true, opening: true, building: false, painting: false, said: '', error: false, changed: false, count: 0, unpainted: 0, undo: 0, redo: 0, stroke: null, times: [], tol: null, seamKey: null });
     $('edit').setAttribute('aria-pressed', 'true');
     build();
     root.visible = false;
@@ -1241,7 +1244,7 @@ export function editState(d) {
           button();
           return false;
         }
-        const asked = E.from === 'painting' && S.shown ? { tol: S.shown.tol, face: S.shown.face, flow: S.shown.flow } : { tol: fieldNum('tol'), face: fieldNum('face'), flow: flowAsked() };
+        const asked = E.from === 'painting' && S.shown ? { tol: S.shown.tol, face: S.shown.face, flow: S.shown.flow, seamKey: E.seamKey ?? S.shown.seamKey } : { tol: fieldNum('tol'), face: fieldNum('face'), flow: flowAsked(), seamKey: d.seamsNow() };
         // the painting kept is the edited one now, in the same instance: its solid built before is stale
         if (E.from === 'painting') solidAgain(E.k); else solidKeep(E.k.worker);
         const k = E.k;
@@ -1314,5 +1317,5 @@ export function editState(d) {
     }, true);
   }
   $('edit').addEventListener('click', () => (E.on ? leave() : enter()));
-  return { press, button, recolour: () => recolour(), mayPaint, drop, leave, enter, escape, get kept() { return E.from === 'input' && !E.changed ? null : E.k; }, get changed() { return E.changed; }, get on() { return E.on; } };
+  return { press, button, recolour: () => recolour(), mayPaint, drop, leave, enter, escape, get kept() { return E.from === 'input' && !E.changed ? null : E.k; }, get changed() { return E.changed; }, get seamKey() { return E.on ? E.seamKey : null; }, get on() { return E.on; } };
 }

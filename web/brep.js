@@ -15,7 +15,7 @@ import * as THREE from 'three';
 const C = {
   off: '#d55e00', unmet: '#cc79a7', corner: '#f0e442', pair: '#56b4e9', tangent: '#9a9a9a',
   line: '#ffffff', circle: '#e69f00', bspline: '#009e73', vertex: '#ffffff', demoted: '#d55e00', none: '#8d8d8d',
-  fails: '#d55e00', noted: '#f0e442', open: '#d55e00', crowded: '#cc79a7', sameWay: '#f0e442', stacked: '#56b4e9',
+  fails: '#d55e00', warns: '#f0e442', noted: '#9a9a9a', open: '#d55e00', crowded: '#cc79a7', sameWay: '#f0e442', stacked: '#56b4e9',
 };
 const KINDS = ['line', 'circle', 'B-spline'];
 // a face on a B-spline surface: a patch, or a linear extrusion
@@ -355,7 +355,9 @@ export function brepState(d) {
   const halfway = (p) => (p.length % 2 ? p[(p.length - 1) / 2] : p[p.length / 2 - 1].map((x, k) => (x + p[p.length / 2][k]) / 2));
   function rows() {
     const out = [], F = B.faults && !B.faults.error ? B.faults : null, Z = B.solid;
-    const row = (section, id, label, col, items, draw, more = {}) => out.push({ section, id, label, col, items, draw, ...more });
+    // `level`: error (the file is no valid solid with it, or there is no solid for it), warn (a surface that does not fit,
+    // faces left as facets, what a modeller may refuse) or info (what the solid is made of, nothing wrong)
+    const row = (section, id, label, col, items, draw, more = {}) => out.push({ section, id, label, col, items, draw, level: section === 'mesh' ? 'error' : section === 'borders' && id !== 'tangent' ? 'warn' : 'info', ...more });
     if (F) {
       const i = F.info, of = (cls) => F.vertices.filter((v) => v.cls === cls);
       const vItem = (v, what) => ({ at: v.at, pts: v.cls === 1 ? [v.at, v.meet] : [v.at], groups: v.groups, text: what(v) });
@@ -400,11 +402,11 @@ export function brepState(d) {
             ? `${m.group == null ? 'A patch' : name(m.group)} became ${m.n} facets: a neighbour's facets are curved, or its neighbours' surfaces do not meet it near the mesh${m.at ? ' here' : ''}`
             : `${m.group == null ? 'A face on a surface' : `${name(m.group)}, a face on a surface,`} left as ${m.n} facets: the surfaces of the faces round it do not meet near the mesh${m.at ? ' here' : ''}` })),
         (items) => (dem.length ? [...fill(dem.flatMap((m) => m.tris), C.demoted, 0.5), ...dots(items.map((x) => x.at), C.demoted)] : []),
-        { title: 'Faces on a surface in the painting that the solid leaves as facets: because the surfaces round them do not meet near the mesh (a fault), or given up by the B-rep check for a defect the STEP file\'s checks found at them. The dot is where they missed or where the defect is; the largest first', shape: 'fill' });
+        { title: 'Faces on a surface in the painting that the solid leaves as facets: because the surfaces round them do not meet near the mesh (a fault), or given up by the B-rep check for a defect the STEP file\'s checks found at them. The dot is where they missed or where the defect is; the largest first', shape: 'fill', level: 'warn' });
       const checks = Z.info.found ?? [], of = Z.info.foundFaces ?? {};
       const segs = new Map(checks.length ? Z.edges.map((e) => [e.id, e.seg]) : []);
       for (const c of checks) {
-        const col = c.fails ? C.fails : C.noted;
+        const col = c.fails ? C.fails : c.warns ? C.warns : C.noted;
         const items = c.at.map((x) => {
           const groups = [...new Set(x.faces.map((f) => of[f]?.group).filter((g) => g != null))];
           const facets = x.faces.filter((f) => of[f]?.group == null).length;
@@ -415,12 +417,12 @@ export function brepState(d) {
           const edges = new Set(its.flatMap((x) => x.faces.flatMap((f) => of[f]?.edges ?? [])));
           const seg = [...edges].flatMap((e) => segs.get(e) ?? []);
           return [...(seg.length ? throughLines(seg, col, 3) : []), ...dots(its.map((x) => x.at), col)];
-        }, { title: `${c.fails ? 'Makes the file no valid solid' : c.warns ? 'A warning: the file is a valid solid with it, but a modeller may refuse the face' : 'Noted: the file is a valid solid with it'}. The faces concerned outlined, a dot where it is; the largest first${c.all > items.length ? `, the first ${items.length} of ${c.all}` : ''}. The numbers are the STEP file's records`, count: c.all, shape: 'line' });
+        }, { title: `${c.fails ? 'Makes the file no valid solid' : c.warns ? 'A warning: the file is a valid solid with it, but a modeller may refuse the face' : 'Noted: the file is a valid solid with it'}. The faces concerned outlined, a dot where it is; the largest first${c.all > items.length ? `, the first ${items.length} of ${c.all}` : ''}. The numbers are the STEP file's records`, count: c.all, shape: 'line', level: c.fails ? 'error' : c.warns ? 'warn' : 'info' });
       }
       const loose = pieces(Z.loose);
       row('solid', 'none', 'facets with no surface', C.none,
         loose.map((p) => ({ at: mid(p.flat()), pts: p.flat(), text: `${p.length} facets with no trusted surface, each a planar face of the solid` })),
-        () => (Z.loose.length ? fill(Z.loose, C.none, 0.55) : []), { title: 'Facets on no trusted surface (freeform, unpainted or likely wrong), each a planar face of the solid: stepped through by piece (facets sharing a corner), the largest first', count: Z.loose.length, shape: 'fill' });
+        () => (Z.loose.length ? fill(Z.loose, C.none, 0.55) : []), { title: 'Facets on no trusted surface (freeform, unpainted or likely wrong), each a planar face of the solid: stepped through by piece (facets sharing a corner), the largest first', count: Z.loose.length, shape: 'fill', level: 'warn' });
     }
     const G = B.volume && B.gaps && !B.gaps.error && Z && !Z.error ? B.gaps : null;
     if (G) {
@@ -466,7 +468,6 @@ export function brepState(d) {
   // ── the dashboard ────────────────────────────────────────────────────────
   // a swatch, outlined (a white one shows on the light theme)
   const sw = (c, shape = '') => `<span class="sw ${shape}" style="background:${c};box-shadow:inset 0 0 0 1px rgba(0,0,0,.45)"></span>`;
-  const SECTIONS = { borders: 'Borders against the surfaces', solid: 'The solid', checks: 'What the STEP file\'s checks find', volume: 'Where the volume differs', mesh: 'Why the mesh is no solid' };
   // the volumes to compare: the mesh's (as the builder closed it), the solid's (read back from its faces) and the
   // solid's less the mesh's, also in per cent of the mesh's
   function volumes(i) {
@@ -488,49 +489,72 @@ export function brepState(d) {
       <div>The largest gap ${fmt(G.largest)} mm.</div>
       <div class="dash-row"><label class="edit-size" title="How many times its size each gap is drawn: at ×1 the points lie on the solid's faces">Gaps drawn <input type="range" data-exag min="0" max="100" value="${Math.round(100 * Math.log(k) / Math.log(most))}"></label><span class="n" data-exag-said>${exagSaid(k)}</span></div>`;
   }
+  // the verdict, on top: a valid solid or not, with the read-back summary, or why there is none
+  function verdict(k, Z) {
+    if (!k) return '';
+    if (!Z) return '<div class="brep-verdict">Building the solid…</div>';
+    const box = (level, sign, title, text) => `<div class="brep-verdict ${level}"><b>${sign} ${title}</b>${text ? `<div>${escHtml(text)}</div>` : ''}</div>`;
+    if (Z.error) return box('error', '✕', 'No solid', Z.error);
+    const i = Z.info, back = (i.readBack ?? `not read back (${i.readBackError})`).replace(/\s*\n\s*/g, '; ');
+    if (i.blockers?.length) return box('error', '✕', 'Not a valid solid', `${i.blockers.join('; ')}. Read back: ${back}`);
+    if (i.readBack == null || !i.closed) return box('warn', '⚠', 'Not confirmed as a valid solid', back);
+    return box('ok', '✓', 'Valid solid', back);
+  }
+  // what the marker framed or clicked is, under its row
+  function saidHtml() {
+    const g = B.said.groups?.filter((id) => id !== NONE_ID) ?? [];
+    return `<div class="brep-said">${escHtml(B.said.text)}${g.length ? `<div class="dash-row"><button data-surfaces title="Choose these groups in Surfaces and turn Surfaces on: their whole surfaces drawn, and the curves they meet in">Show their surfaces</button></div>` : ''}</div>`;
+  }
+  // (its count by itself only where the way through them does not say it: none, or more than are listed)
+  function rowHtml(r) {
+    const n = r.items.length, i = Math.min(B.at[r.id] ?? 0, Math.max(0, n - 1));
+    const step = n ? `<span class="brep-step"><button data-prev="${r.id}" title="The one before (frame it)">‹</button><button data-go="${r.id}" title="Frame it">${i + 1} of ${n}</button><button data-next="${r.id}" title="The next (frame it)">›</button></span>` : '';
+    return `<div class="dash-row brep-row${n ? '' : ' zero'}" title="${escHtml(r.title ?? '')}">${r.plain ? '' : `<input type="checkbox" data-show="${r.id}"${shownRow(r.id) ? ' checked' : ''}>`}${sw(r.col, r.shape)}<span>${escHtml(r.label)}</span>${n && (r.count ?? n) === n ? '' : `<span class="n">${r.count ?? n}</span>`}${step}</div>${B.said && B.framed?.row === r.id ? saidHtml() : ''}`;
+  }
+  // the defects: the errors, then the warnings, those found alone; the kinds looked for and not found on one line
+  const LEVELS = [['error', '✕', 'Errors', (Z) => (Z?.error ? 'why the mesh is no solid' : 'the file is no valid solid with them')],
+    ['warn', '⚠', 'Warnings', () => 'surfaces that do not fit, or faces to look at']];
+  function defectsHtml(F, Z) {
+    const waiting = !F || !Z, of = (level) => B.rows.filter((r) => r.level === level), some = (r) => (r.count ?? r.items.length) > 0;
+    let html = '', found = 0;
+    for (const [level, sign, title, what] of LEVELS) {
+      const rs = of(level).filter(some);
+      if (!rs.length) continue;
+      found += rs.length;
+      html += `<div class="brep-group ${level}"><div class="brep-level"><b>${sign} ${title}</b> ${what(Z)}</div>${rs.map(rowHtml).join('')}</div>`;
+    }
+    if (F?.error) html += `<div class="error">The borders were not judged: ${escHtml(F.error)}</div>`;
+    const none = [...of('error'), ...of('warn')].filter((r) => !some(r)).map((r) => r.label);
+    if (waiting) html += `<div>${F ? 'Building the solid…' : 'Judging the borders…'}</div>`;
+    else if (none.length) html += `<div class="brep-none">✓ ${found || F.error || Z.error || Z.info.blockers?.length ? 'Not found' : 'None found'}: ${escHtml(none.join(', '))}.</div>`;
+    return `<div class="dash-head brep-part"><b>Defects</b></div>${html}`;
+  }
+  // the information: how the borders were judged, what the solid is made of, its volumes and where they differ
+  function infoHtml(F, Z) {
+    const of = (section) => B.rows.filter((r) => r.level === 'info' && r.section === section).map(rowHtml).join('');
+    let html = '<div class="dash-head brep-part"><b>Information</b></div>';
+    if (F && !F.error) {
+      const far = F.info.misplaced ? ` The farthest off the intersection by ${fmt(F.info.misplacedBy)} mm.` : '';
+      const held = F.info.heldReach - F.info.heldFacing;
+      html += `<div class="dash-head"><b>Borders</b></div><div>${F.info.on} of ${F.info.vertices} border vertices lie on both surfaces; ${F.info.cornersUnclosed} of ${F.info.corners} corners do not close.${far}${held ? ` ${held} more ${held === 1 ? 'pair' : 'pairs'} of neighbours held at their corners only (not drawn).` : ''}</div>${of('borders')}`;
+    }
+    if (Z && !Z.error) {
+      const i = Z.info, n = B.rows.find((x) => x.id === 'none')?.items.length ?? 0;
+      html += `<div class="dash-head"><b>The solid</b></div><div>${i.bodies} ${i.bodies === 1 ? 'body' : 'bodies'}, ${i.surfaceFaces} faces on surfaces${i.patchFaces ? ` (${i.patchFaces} on ${i.patchFaces === 1 ? 'a B-spline surface' : 'B-spline surfaces'})` : ''} and ${i.facetFaces} facets, ${i.edges} edges.${i.demoted ? ` ${i.demoted} ${i.demoted === 1 ? 'face' : 'faces'} demoted to ${i.demotedFacets} facets${demotedPatches(Z)}${byCheck(Z)}.` : ''}${checkSaid(i) && !i.check.kept ? ` ${capital(checkSaid(i))}.` : ''}${n ? ` The facets with no surface in ${n} ${n === 1 ? 'piece' : 'pieces'}.` : ''}</div>`;
+      html += of('solid');
+      const noted = of('checks');
+      if (noted) html += `<div class="dash-head"><b>Noted in the STEP file</b></div>${noted}`;
+      html += `<div class="brep-volume"><div class="dash-head"><b>Volume</b></div>${volumes(i)}<div class="dash-row"><label title="Where the volume differs: the part drawn by its facets, each moved toward the face of the solid it lies in and coloured by the gap between the two: orange where the solid's face lies outside the facet (it adds volume there), blue where inside (it takes). The other colourings are not drawn meanwhile"><input type="checkbox" data-volume${B.volume ? ' checked' : ''}> Show where it differs: the gaps between the facets and the solid's faces</label></div>`;
+      if (B.volume) html += !B.gaps ? '<div>Measuring…</div>' : B.gaps.error ? `<div class="error">${escHtml(B.gaps.error)}</div>` : gapSummary(B.gaps, i);
+      html += `${of('volume')}</div>`;
+    }
+    return html;
+  }
   function render() {
     const k = B.k, F = B.faults, Z = B.solid;
-    const head = !k ? '' : k.building && !Z ? 'Building the solid…'
-      : Z?.error ? `No solid: ${escHtml(Z.error)}`
-      : Z ? `${Z.info.demoted > 0 || Z.info.readBack == null || !Z.info.closed || Z.info.blockers?.length || foundSaid(Z.info, true).length ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml((Z.info.readBack ?? `not read back (${Z.info.readBackError})`).replace(/\s*\n\s*/g, '; '))}`
-      : 'Building the solid…';
-    let html = `<div class="dash-title"><b>B-rep</b><span class="count"></span><button class="close" data-close title="Leave B-rep">×</button></div><div class="brep-verdict">${head}</div>`;
-    const sections = ['borders', 'checks', 'solid', 'volume', 'mesh'];
-    for (const s of sections) {
-      const rs = B.rows.filter((r) => r.section === s);
-      if (s === 'volume') {
-        if (!Z || Z.error) continue;
-        html += `<div class="dash-head"><b>${SECTIONS[s]}</b></div><div class="dash-row"><label title="The part drawn by its facets, each moved toward the face of the solid it lies in and coloured by the gap between the two: orange where the solid's face lies outside the facet (it adds volume there), blue where inside (it takes). The other colourings are not drawn meanwhile"><input type="checkbox" data-volume${B.volume ? ' checked' : ''}> Draw the gaps between the facets and the solid's faces</label></div>`;
-        if (B.volume) html += !B.gaps ? '<div>Measuring…</div>' : B.gaps.error ? `<div class="error">${escHtml(B.gaps.error)}</div>` : gapSummary(B.gaps, Z.info);
-      } else {
-      const waiting = s === 'borders' ? !F : s === 'solid' ? !Z : false;
-      if (!rs.length && !waiting && !(s === 'borders' && F?.error)) continue;
-      if (s === 'solid' && Z?.error) continue;
-      html += `<div class="dash-head"><b>${SECTIONS[s]}</b></div>`;
-      if (s === 'borders' && F?.error) { html += `<div class="error">${escHtml(F.error)}</div>`; continue; }
-      if (waiting) { html += '<div>…</div>'; continue; }
-      if (s === 'borders') {
-        const far = F.info.misplaced ? ` The farthest off the intersection by ${fmt(F.info.misplacedBy)} mm.` : '';
-        const held = F.info.heldReach - F.info.heldFacing;
-        html += `<div>${F.info.on} of ${F.info.vertices} border vertices lie on both surfaces; ${F.info.cornersUnclosed} of ${F.info.corners} corners do not close.${far}${held ? ` ${held} more ${held === 1 ? 'pair' : 'pairs'} of neighbours held at their corners only (not drawn).` : ''}</div>`;
-      }
-      if (s === 'solid') {
-        const n = (r) => B.rows.find((x) => x.id === r)?.items.length ?? 0;
-        html += `<div>${Z.info.bodies} ${Z.info.bodies === 1 ? 'body' : 'bodies'}, ${Z.info.surfaceFaces} faces on surfaces${Z.info.patchFaces ? ` (${Z.info.patchFaces} on ${Z.info.patchFaces === 1 ? 'a B-spline surface' : 'B-spline surfaces'})` : ''} and ${Z.info.facetFaces} facets, ${Z.info.edges} edges.${Z.info.demoted ? ` ${Z.info.demoted} ${Z.info.demoted === 1 ? 'face' : 'faces'} demoted to ${Z.info.demotedFacets} facets${demotedPatches(Z)}${byCheck(Z)}.` : ''}${checkSaid(Z.info) && !Z.info.check.kept ? ` ${capital(checkSaid(Z.info))}.` : ''}${n('none') ? ` The facets with no surface in ${n('none')} ${n('none') === 1 ? 'piece' : 'pieces'}.` : ''}</div>`;
-        html += volumes(Z.info);
-      }
-      }
-      for (const r of rs) {
-        const n = r.items.length, i = Math.min(B.at[r.id] ?? 0, Math.max(0, n - 1));
-        const shown = r.count ?? n;
-        const step = n ? `<span class="brep-step"><button data-prev="${r.id}" title="The one before (frame it)">‹</button><button data-go="${r.id}" title="Frame it">${i + 1} of ${n}</button><button data-next="${r.id}" title="The next (frame it)">›</button></span>` : '';
-        html += `<div class="dash-row brep-row${n ? '' : ' zero'}" title="${escHtml(r.title ?? '')}">${r.plain ? '' : `<input type="checkbox" data-show="${r.id}"${shownRow(r.id) ? ' checked' : ''}>`}${sw(r.col, r.shape)}<span>${escHtml(r.label)}</span><span class="n">${shown}</span>${step}</div>`;
-      }
-    }
-    if (B.said) {
-      const g = B.said.groups?.filter((id) => id !== NONE_ID) ?? [];
-      html += `<div class="brep-said">${escHtml(B.said.text)}${g.length ? `<div class="dash-row"><button data-surfaces title="Choose these groups in Surfaces and turn Surfaces on: their whole surfaces drawn, and the curves they meet in">Show their surfaces</button></div>` : ''}</div>`;
-    }
+    let html = `<div class="dash-title"><b>Check</b><span class="count"></span><button class="close" data-close title="Leave Check">×</button></div>${verdict(k, Z)}${k ? defectsHtml(F, Z) : ''}${(F && !F.error) || (Z && !Z.error) ? infoHtml(F, Z) : ''}`;
+    // what was clicked where no row is framed for it (a face of no gap)
+    if (B.said && !B.rows.some((r) => r.id === B.framed?.row)) html += saidHtml();
     const t = [B.times.faults != null ? `borders judged in ${B.times.faults.toFixed(2)} s` : '', B.times.solid != null ? `solid built in ${B.times.solid.toFixed(2)} s` : '', B.volume && B.times.gaps != null ? `gaps measured in ${B.times.gaps.toFixed(2)} s` : ''].filter(Boolean).join(', ');
     if (t) html += `<div class="brep-times">${t}</div>`;
     panel.innerHTML = html;
@@ -660,7 +684,7 @@ export function brepState(d) {
   function button(why) {
     const b = $('brep');
     b.disabled = why !== null;
-    b.title = why === null ? 'B-rep: what the solid is made of and where its making goes wrong, over the part: borders off their surfaces\' intersections, the solid\'s edges and faces left as facets, and where a mesh is no solid' : `B-rep: ${why}`;
+    b.title = why === null ? 'Check: what the solid is made of and where its making goes wrong, over the part: borders off their surfaces\' intersections, the solid\'s edges and faces left as facets, and where a mesh is no solid' : `Check: ${why}`;
     sync();
   }
   // a click on the part: the marker nearest under it (within a few pixels) said in the dashboard; false when none

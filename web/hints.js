@@ -19,10 +19,12 @@ export const HINTS = [
   ['#choose, #startOpen', { name: 'Open', what: 'Opens an STL or OpenCTM mesh, or a model saved here (.untess).', when: 'To start on a part. Dropping the file on the page does the same.' }],
   ['#keep', { what: 'Saves the model as one .untess file: its mesh, its painting and its seams.', when: 'To go on with it in another browser or on another computer, or to keep a copy of your work. For a file to use in CAD, use STEP instead.', off: true }],
   ['#storage', { name: 'Storage', what: 'Lists the models you edited, which this browser keeps by itself.', when: 'To go on with an earlier model, or to delete those you no longer need.' }],
+  ['#paintStep', { name: 'Paint', what: 'Opens or closes the panel with the tolerances, the pipeline and the button that paints.', when: 'To change how the mesh is painted, or to paint it again. A file opened is painted at once without it.' }],
+  ['#paintClose', { name: 'Close Paint', what: 'Closes this panel. The settings are kept, and a painting that runs goes on.', when: 'To give the part more room.' }],
   ['#paint.running', { what: 'Stops the painting that is running.', when: 'It takes too long, or you want to change the tolerances first.' }],
-  ['#paint.stale', { what: 'Paints the mesh again with the tolerances and the pipeline now in the fields.', when: 'You changed one of them: the painting shown was made with the earlier ones.' }],
-  ['#paint', { what: 'Finds the surfaces of the mesh (planes, cylinders, cones and others) and colours the facets by them.', when: 'After opening a file, after drawing seams in Barriers, or after changing a tolerance. STEP, Surfaces and B-rep need a painting.', off: 'Open a file first.' }],
-  ['#step', { what: 'Builds a solid from the painting and downloads it as a STEP file.', when: 'The painting looks right and you want the part in a CAD program. To look for faults first, use B-rep.', off: true }],
+  ['#paint.stale', { what: 'Paints the mesh again with the tolerances, the pipeline and the seams as they are now.', when: 'You changed one of them, or the seams: the painting shown was made with the earlier ones.' }],
+  ['#paint', { what: 'Finds the surfaces of the mesh (planes, cylinders, cones and others) and colours the facets by them.', when: 'After opening a file, after drawing seams in Barriers, or after changing a tolerance. Check, Export and Surfaces need a painting.', off: 'Open a file first.' }],
+  ['#step', { what: 'Builds a solid from the painting and downloads it as a STEP file.', when: 'The painting looks right and you want the part in a CAD program. To look for faults first, use Check.', off: true }],
   ['#labToggle', { name: 'Experimental features', what: 'Shows or hides the bar of experimental features.', when: 'To see how the mesh is read before painting, to paint one walk at a time, or to debug a painting. Everyday work does not need it.' }],
   ['#github', { name: 'GitHub', what: 'Opens the source code of Untessellator in a new tab.', when: 'To read the documentation or the code, or to report a problem.' }],
   ['#theme', { name: 'Theme', what: 'Switches between the dark and the light theme. The choice is remembered.', when: 'The page is too bright or too dark, or the colours of the part are hard to tell apart.' }],
@@ -70,8 +72,8 @@ export const HINTS = [
   ['#meetPairs [data-undo]', { what: 'Takes back the last point you picked.', when: 'You clicked in the wrong place.' }],
   ['[data-unpick]', { what: 'Drops the points you picked: the curve is made from the border again.', when: 'The curve was better without your points.' }],
 
-  // ── B-rep ──
-  ['#brepPanel [data-close]', { name: 'Leave B-rep', what: 'Closes B-rep and returns to the painting.', when: 'You are done checking the solid.' }],
+  // ── Check (the B-rep state) ──
+  ['#brepPanel [data-close]', { name: 'Leave Check', what: 'Closes Check and returns to the painting.', when: 'You are done checking the solid.' }],
   ['[data-prev]', { name: 'Previous', what: 'Goes to the one before in this row and brings it into view.', when: 'To look through them one by one.' }],
   ['[data-go]', { name: 'Show', what: 'Brings this one into view.', when: 'You turned the part away and want to see it again.' }],
   ['[data-next]', { name: 'Next', what: 'Goes to the next one in this row and brings it into view.', when: 'To look through them one by one.' }],
@@ -90,7 +92,7 @@ export const HINTS = [
   ['[data-make]', { what: 'The tool adds patches: free-form B-spline surfaces.', when: 'The face bends more than one way, so that no straight sweep makes it.' }],
   ['[data-tool="patch"]', { what: 'Click a space to fit a free-form surface (a B-spline patch) to it. The space under the pointer is lit.', when: 'The face is no plane, cylinder or other simple shape. If the space lit is too large, draw a seam in Barriers first.' }],
   ['[data-rest]', { what: 'Paints every facet still unpainted. The regions there stay as they are.', when: 'You painted the difficult faces by hand and want the rest done for you.', off: true }],
-  ['[data-demoted]', { what: 'Unpaints the faces that the solid could not keep on their surfaces and left as facets. The solid is built first if it is not yet.', when: 'B-rep lists faces demoted to facets: remove them here, then paint them again with Bucket or Brush.', off: true }],
+  ['[data-demoted]', { what: 'Unpaints the faces that the solid could not keep on their surfaces and left as facets. The solid is built first if it is not yet.', when: 'Check lists faces demoted to facets: remove them here, then paint them again with Bucket or Brush.', off: true }],
   ['#editPanel [data-clear]', { what: 'Unpaints the whole part. Undo brings it back.', when: 'To paint the part by hand from nothing.', off: 'Nothing is painted.' }],
   ['[data-discard]', { what: 'Returns to the painting as it was when you entered Edit. Undo brings the edits back.', when: 'The edits made it worse and you want to start over.', off: 'Nothing was changed yet.' }],
 
@@ -154,7 +156,7 @@ export const HINTS = [
   ['[data-delete]', { what: 'Deletes this model from the browser. It cannot be brought back.', when: 'You no longer need it. To keep a copy, restore it and Save it as a file first.' }],
   ['#storageClose', { what: 'Closes this list. The models stay kept.', when: 'To go on without opening any of them. The Storage button opens the list again.' }],
   ['#stepAskAgain', { what: 'Builds the solid again, giving up at most this share of its area to plain facets.', when: 'The solid is not valid: a larger share may let the check repair it. A smaller share keeps more true surfaces.' }],
-  ['#stepAskCancel', { what: 'Closes this question without downloading.', when: 'To correct the painting first. B-rep shows where the faults are.' }],
+  ['#stepAskCancel', { what: 'Closes this question without downloading.', when: 'To correct the painting first. Check shows where the faults are.' }],
   ['#stepAskSave', { what: 'Downloads the STEP file as it is, with what is said above.', when: 'You accept that, or your CAD program can repair the rest.' }],
 
   // ── manual painting ──

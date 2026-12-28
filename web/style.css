@@ -20,16 +20,28 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 #buildKind { color: var(--muted); font-size: 12px; }
 #buildKind .dirty { color: var(--warn); }
 #build { cursor: help; }
-.pipe { display: flex; align-items: center; gap: 4px; color: var(--muted); }
 .top .group { display: flex; align-items: center; gap: 6px; padding-left: 14px; border-left: 1px solid var(--line); min-width: 0; }
 .file { color: var(--muted); max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
-.tols label { display: flex; align-items: center; gap: 4px; color: var(--muted); }
-.tols input { width: 130px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
+.tols { display: grid; gap: 6px; margin: 8px 0 6px; }
+.tols label { display: grid; grid-template-columns: 96px 1fr 22px; align-items: center; gap: 6px; color: var(--muted); }
+.tols input { width: 100%; min-width: 0; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
 .unit { color: var(--muted); }
 #theme { padding: 4px 7px; }
 .lab-toggle { margin-left: auto; padding: 4px 7px; }
 .lab-toggle[aria-pressed="true"] { background: var(--lab-bg); border-color: var(--lab); color: var(--lab); }
-/* the experimental bar, under the top bar */
+/* the workflow's bar, under the top one: its steps, each a button with its state under it, the next one marked */
+.steps-bar { flex: none; display: flex; align-items: stretch; margin: 0; padding: 0 6px; list-style: none; background: var(--panel); border-bottom: 1px solid var(--line); white-space: nowrap; overflow-x: auto; z-index: 3; }
+.step { position: relative; display: flex; align-items: center; gap: 7px; padding: 5px 20px 4px 8px; border-bottom: 2px solid transparent; }
+.step:not(:last-child)::after { content: '›'; position: absolute; right: 4px; color: var(--faint); font-size: 18px; }
+.step.next { border-bottom-color: var(--hi); }
+.step-n { display: grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--track); color: var(--soft); font-size: 11px; font-weight: 600; }
+.step.next .step-n { background: var(--hi); color: #fff; }
+.step-body { display: flex; flex-direction: column; gap: 1px; width: 116px; }
+.step-body button { justify-content: center; }
+.step-says { height: 15px; font-size: 11px; line-height: 15px; text-align: center; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.step-says[data-tone="warn"] { color: var(--error); }
+.step-says[data-tone="old"] { color: var(--lab); }
+/* the experimental bar, under them */
 .lab { flex: none; display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: var(--lab-bg); border-bottom: 1px solid var(--line); white-space: nowrap; z-index: 3; }
 .lab[hidden] { display: none; }
 .lab-tag { display: inline-flex; align-items: center; gap: 5px; color: var(--lab); font-weight: 600; font-size: 12px; margin-right: 4px; }
@@ -123,12 +135,13 @@ body.empty .modebar, body.empty .side { display: none; }
 .modebar button.back { color: var(--text); border-color: var(--line); }
 /* Surfaces: a state entered, set apart from the colourings and the toggles */
 .modebar button.state { border: 1px dashed var(--line-hover); }
-.modebar button.state[aria-pressed="true"] { background: var(--accent); border: 1px solid var(--accent); color: #fff; }
+.modebar button.state[aria-pressed="true"], .steps-bar button.state[aria-pressed="true"] { background: var(--accent); border: 1px solid var(--accent); color: #fff; }
 /* each state its own accent: its button pressed and its dashboard's top */
 #surfaces, .meet { --accent: #e6007a; }
 #brep, .brep { --accent: #a3540c; }
 #edit, .editp { --accent: #2f8a3b; }
 #barriers, .barp { --accent: #0e7c86; }
+#paintStep, .paintp { --accent: #2f6fe0; }
 
 .side { flex: none; width: 300px; overflow-y: auto; padding: 10px 12px; background: var(--panel); border-right: 1px solid var(--line); z-index: 1; }
 .side[hidden] { display: none; }
@@ -175,17 +188,9 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .live li .said { color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0; }
 
 /* narrow windows: the buttons' words dropped, their icons kept */
-/* the top bar before it runs out of room: Save by its icon alone, the mark beside it and two labels gone */
-@media (max-width: 1560px) { #keep span, .kept, .unit, .pipe span { display: none; } #keep { padding: 4px 7px; } }
-@media (max-width: 1440px) { .top .iconlink span, #step span { display: none; } #step { padding: 4px 7px; } .top { gap: 8px; } .top .group { padding-left: 8px; } .tols input { width: 100px; } }
+@media (max-width: 1100px) { .modebar button span, .modebar .toggle span, .top .iconlink span, .lab button span { display: none; } .top { gap: 8px; } .top .group { padding-left: 8px; } .side { width: 260px; } }
 /* (the title's tooltip says the build in full) */
-@media (max-width: 1240px) { #buildKind { display: none; } }
-@media (max-width: 1100px) { .modebar button span, .modebar .toggle span, .top .iconlink span, .lab button span, #step span { display: none; } .top { gap: 8px; } .top .group { padding-left: 8px; } .tols input { width: 100px; } .unit, .pipe span { display: none; } .file { max-width: 110px; } .side { width: 260px; } }
-/* the STEP button, its icon alone, as narrow as the bar's other icon buttons; where the Paint button's words are long
-   (Paint + debug) or the window narrower still, the bar's controls would run into each other (below 930 px they do
-   already): the STEP button goes */
-@media (max-width: 1100px) { #step { padding: 4px 7px; } #step.beside-long { display: none; } }
-@media (max-width: 1019px) { #step { display: none; } }
+@media (max-width: 960px) { #buildKind, .kept, .step-n { display: none; } .file { max-width: 110px; } }
 #theme .sun { display: none; }
 :root[data-theme="dark"] #theme .sun { display: block; }
 :root[data-theme="dark"] #theme .moon { display: none; }
@@ -241,6 +246,7 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .dash-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 8px 0 4px; }
 .dash-head input[type=number] { width: 56px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
 .dash button { padding: 0 6px; line-height: 18px; font-size: 12px; }
+.dash button#paint { width: 100%; justify-content: center; margin: 4px 0; padding: 5px 10px; font-size: 13px; }
 .dash button[aria-pressed="true"] { background: var(--hi); border-color: var(--hi); color: #fff; }
 .dash-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
 .dash-row > span:nth-of-type(2) { flex: 1; }
@@ -249,7 +255,21 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 #meetChosen { max-height: 24vh; overflow: auto; }
 #meetPairs { max-height: 40vh; overflow: auto; }
 /* B-rep: a row a class (its checkbox, colour, name, count and a way through them); a class with none greyed */
-.brep-verdict { margin: 4px 0; color: var(--text); }
+.brep-verdict { margin: 6px 0; color: var(--text); }
+/* the verdict, and the defects by how bad they are: a sign and a word each, and a bar at their side in its colour */
+.brep-verdict.ok, .brep-verdict.warn, .brep-verdict.error { --level: #2f8a3b; padding: 6px 8px; border-left: 3px solid var(--level); border-radius: 4px; background: color-mix(in srgb, var(--level) 10%, var(--panel)); }
+.brep-verdict.warn, .brep-group.warn { --level: var(--warn); }
+.brep-verdict.error, .brep-group.error { --level: var(--error); }
+.brep-group { margin: 4px 0 6px; padding: 4px 0 4px 8px; border-left: 3px solid var(--level); background: color-mix(in srgb, var(--level) 7%, transparent); color: var(--text); }
+.dash .brep-verdict.error, .dash .brep-group.error { color: var(--text); }
+.brep-verdict > b { color: color-mix(in srgb, var(--level) 75%, var(--text)); }
+.brep-level { color: var(--muted); }
+.brep-level b { color: color-mix(in srgb, var(--level) 75%, var(--text)); }
+.brep-none { margin: 4px 0; }
+/* the volumes and where they differ: one group */
+.brep-volume { margin-top: 10px; padding: 2px 8px 6px; border: 1px solid var(--line); border-radius: 6px; }
+.brep-volume .dash-head { margin-top: 4px; }
+.brep-part { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 13px; color: var(--text); }
 .brep-row input { margin: 0; }
 /* the volumes to compare: the mesh's, the solid's, the solid's less the mesh's */
 .brep-vol { width: 100%; margin: 4px 0; color: var(--text); }
@@ -262,7 +282,7 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .brep-row.zero { opacity: .5; }
 .brep-step { display: inline-flex; gap: 1px; }
 .brep-step button { padding: 0 4px; font-variant-numeric: tabular-nums; }
-.brep-said { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); color: var(--text); }
+.brep-said { margin: 2px 0 6px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); overflow-wrap: anywhere; }
 .brep-times { margin-top: 6px; color: var(--faint); }
 /* the volume view: its colours' scale (blue the solid inside the facets, orange outside), how many times the gaps are drawn */
 .brep-scale { display: flex; align-items: center; gap: 6px; margin: 4px 0; font-variant-numeric: tabular-nums; }

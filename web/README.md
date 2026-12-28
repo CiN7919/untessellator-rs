@@ -170,9 +170,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   painting again for the solid.
   While it paints, the module tells the page what it is doing (`env.tell`: each step as it begins and ends, how far
   a counted stage is), and the page shows the running step and the steps done, each with its time.
-- `index.html`, `app.js`, `style.css`: the page: a bar on top (the name, the build its tooltip; Open, the tolerances,
-  the pipeline (NG by default, or Classic), one button that reads Paint, Repaint when the fields differ from the painting
-  shown, Paint + debug in debug mode, or Cancel while it runs; STEP, the painting shown as a STEP solid, AP214, built on the
+- `index.html`, `app.js`, `style.css`: the page: a bar on top (the name, the build its tooltip; Open, Save, Storage), under it the workflow's
+  bar (**Steps**, below: Barriers, Paint, Edit, Check, Export STEP), whose Paint opens a panel with the tolerances, the
+  pipeline (NG by default, or Classic) and one button that reads Paint, Repaint when the fields or the seams differ from the painting shown, Paint + debug in debug mode, or Cancel while it runs; STEP, the painting shown as a STEP solid, AP214, built on the
   first click and downloaded, again at once on the next, its summary in the status and in Details (the Solid row: the
   command line's `solid:` line, with what the B-rep check did: "the B-rep check gave up N faces, X% of the area" where
   it repaired the file, "the check gave up N faces, X% of the area, and did not repair the file: nothing kept" where
@@ -197,11 +197,22 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   file, a start card (Open, or the sample bracket, `pkg/SampleBracket.stl`: copied from `testdata/` by `build.sh`,
   inside the one-file page). A repaint keeps the camera and the group picked (picked again along the ray it was clicked
   on). A light and a dark theme (the system's, until one is chosen).
+  - **Steps** (the bar under the top one; `steps.js`): the workflow, a step after the other, each a button with its state
+    under it: **Barriers** (how many seams), **Paint** (how many groups; "seams changed" or "settings changed" when the
+    painting shown was made before that, Paint then reading Repaint), **Edit** (edited, or edits not applied yet),
+    **Check** (the B-rep state: not checked, valid solid, not valid, no solid; "out of date" when the painting
+    changed since a solid was built), **Export STEP** (ready, not valid). The one to do next is underlined: Paint, then
+    Check, then Edit where problems were found or Export where none were. One step is on at a
+    time: another's button leaves it (Edit left applies its edits), and a painting that starts opens Paint's panel, its
+    Cancel there. None is forced: a file opened is painted at
+    once, and Export builds the solid itself where Check has not. The seams compared are those the painting was made
+    with (`seamKey`; the classic pipeline reads none); an operation of Edit that reads the seams (the bucket, Paint the
+    rest, Add patch) brings the painting up to them. A model restored counts its seams as used.
   - **Bodies** (the side panel, for a solid of several bodies, each painted on its own): a list, all the bodies or one
     of them. The body chosen is framed, the others dimmed, or hidden (Hide the other bodies), clicks pick its groups
     alone, and its own numbers are shown: its triangles, its size (its box's diagonal), its groups, its area on its
     surfaces, its deviation as lengths, its point tolerance. Paint this body paints it alone again at the point
-    tolerance typed beside it (empty: read from the body; the face tolerance and the pipeline as on the top bar), the
+    tolerance typed beside it (empty: read from the body; the face tolerance and the pipeline as in the Paint panel), the
     other bodies kept as they are (`paint_body`, on the instance that keeps the painting); Cancel meanwhile lets the
     painting kept go (it stays shown; the status says so). The summary under it is of all the bodies, each number of a body's own diagonal; the STEP and
     the B-rep state are always of all of them. Escape or Home frames the body chosen.
@@ -236,12 +247,16 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     away past eight), its domain, its facets and vertices, their worst and RMS distance from it beside its tolerance.
     Leaving it hides them and keeps the choice; a
     new painting or Clear empties it.
-  - **B-rep** (the bar, beside Surfaces; `brep.js`): what the solid is made of and where its making goes wrong, drawn
+  - **B-rep** (the steps' bar, **Check**; `brep.js`): what the solid is made of and where its making goes wrong, drawn
     over the part with a dashboard of its own under Surfaces' (both may be on). Enabled when the STEP button's painting
     is there; it stays on across paintings and fills itself again for each. Entering asks the worker that painted for
     the borders against the surfaces (`faults()`), then for the solid through the same build the STEP button uses (one
-    build for both: a STEP click after it downloads at once, and the other way round). The dashboard: the read-back
-    summary or why there is no solid, the volumes (the mesh's, the solid's, the solid's less the mesh's), then a row a
+    build for both: a STEP click after it downloads at once, and the other way round). The dashboard: the
+    verdict (valid solid, not a valid solid or no solid, with the read-back summary or why), then **Defects** apart from
+    **Information**. The defects are errors (✕: the file is no valid solid with them, or the mesh is no solid) and
+    warnings (⚠: borders off their surfaces, faces painted as two, faces left as facets, what a modeller may refuse),
+    only those found, the kinds not found on one line. The information is what the solid is made of: its borders, edges
+    and vertices, the volumes (the mesh's, the solid's, the solid's less the mesh's), what the checks only note. A row a
     class (a checkbox, its colour, its count, and ‹ k of n › to frame the camera on each, the worst first where
     measured): the border vertices off the intersection (a line to where the surfaces meet), those where the surfaces do
     not meet, the corners not closing, one face painted as two (the pair's border thick), the near-tangent vertices not
@@ -251,11 +266,11 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     facets: the STEP file's checks find vertices-coincide at it"; the solid's summary counts the faces on patches,
     names a patch given up, counts those the check gave up and says when it tried and kept nothing) and the facets
     with no surface; what the STEP file's checks find, a row a kind (orange what makes the file no valid solid, yellow
-    a warning or what is only noted), the faces concerned outlined and named by their groups and the file's records; for a mesh that
+    a warning, grey what is only noted), the faces concerned outlined and named by their groups and the file's records; for a mesh that
     is no solid, its open edges, edges of more than two facets, edges two facets run
-    the same way and facets lying on another. The faults' markers show through the part. A click on one says what it is,
-    with a button that chooses its groups in Surfaces. Hidden in the experiments' views and the debugger. Under the
-    volumes, **Where the volume differs** (a checkbox, off at first): asked, `gaps()` measures the gap between each
+    the same way and facets lying on another. The faults' markers show through the part. A click on one says what it is
+    under its row, with a button that chooses its groups in Surfaces. Hidden in the experiments' views and the debugger. In one group
+    with the volumes (**Volume**), **Show where it differs** (a checkbox, off at first): asked, `gaps()` measures the gap between each
     facet and the face of the solid it lies in, and the part is drawn by its facets alone (the painting is not drawn
     under it), a curved face's each in sixteen, every point moved toward its face's surface by its gap times a factor (a
     slider, ×1 on the solid's faces themselves; at first the factor that draws the gaps a fiftieth of the part's size)
@@ -266,7 +281,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     and two rows to step through: the faces adding volume and those taking it, the most first, each framed with a ring
     at its largest gap. A click on the part says the face under the pointer (not while Surfaces is on: the click chooses
     a group there).
-  - **Edit** (the bar, beside B-rep; `edit.js`): painting by hand, with a dashboard of its own under the others. Enabled
+  - **Edit** (the steps' bar; `edit.js`): painting by hand, with a dashboard of its own under the others. Enabled
     once a file is open (not while a painting runs, in debug mode or in an experiment's view). With a painting shown it
     starts from it (each group on a surface or a patch a region, the facets of the groups with none unpainted), in the
     instance that keeps the painting; with only a file open it starts from nothing: the file opened in a new instance as
@@ -364,7 +379,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     edits: the painting edited becomes the painting shown and kept, as a painting does (its summary says how many
     regions changed and how many facets are unpainted), and Surfaces, B-rep and STEP take it, the solid built before
     dropped; left with no change, nothing is replaced. Paint on a painting edited by hand asks first.
-  - **Barriers** (the bar, beside Edit; `barriers.js`): border lines drawn by hand, with a dashboard of its own.
+  - **Barriers** (the steps' bar; `barriers.js`): border lines drawn by hand, with a dashboard of its own.
     Enabled once a file is open and its part shown (before the painting too); entering leaves Surfaces, B-rep and Edit.
     Entering reads the mesh once a file (the status strip says so, then its edges, its creases and the time): its
     facets' corners welded into vertices, its edges and their folds. A crease is an edge folding 30° or more, or one
@@ -435,6 +450,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
 - `curve.js`: curves fitted through vertices of the mesh where no line of edges runs along a border, and the facets each
   parts, or the edges it crosses, as a patch's guide (RFC 0008); no imports, tested in the gate (`curve.test.mjs`). Barriers and the Patch mode draw them: a right click, **Fit curve
   through vertices**, then clicks on vertices; **Track edges** switches back.
+- `steps.js`: what the workflow's steps say and which is next (above), from the page's state; no imports, tested in the
+  gate (`steps.test.mjs`).
 - `hints.js`: the pointer held on a button for two seconds opens a card: what the button does, when to use it and,
   where it is disabled, why (a finger held on it does too, and lifting it then does not press it). The browser's own
   tooltip of that button is held back meanwhile. The texts are the table `HINTS`; `hints.test.mjs` (in the gate) fails
@@ -507,7 +524,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     edge drawn, its ends and its kind).
   - **Manual**: painting by hand (`manual.rs`): the mesh opened once (`manual_open(tol, face)`: its tolerances found as
     the flow finds them), then each facet clicked explored from (`manual_explore(facet, explorer, record)`: one walk,
-    Classic or NG as chosen on the top bar), its facets a region of their own, left to the walks after it.
+    Classic or NG as chosen in the Paint panel), its facets a region of their own, left to the walks after it.
     After an NG walk facets on its border go to the region beside them they are clearly cut from, as in the painting
     (`painting::claims`; the info's `claimed`), those beside it not painted yet among them where a walk from them gives
     too few facets to tell a surface; but not once a walk that may overlap was made.

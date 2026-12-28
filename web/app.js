@@ -18,6 +18,7 @@ import * as seam from './seam.js';
 import * as curve from './curve.js';
 import * as store from './store.js';
 import { hints } from './hints.js';
+import { seamKey, stepsOf } from './steps.js';
 import { generateState } from './shapes.js';
 
 const $ = (id) => document.getElementById(id);
@@ -467,7 +468,7 @@ async function reopen(o) {
       solidKeep(worker);
       // edited by hand or not: as it was, not as this making says
       if (!o.painting.edited) delete out.info.edited;
-      await finish(out, { tol: 0, face: 0, flow: flowAsked(), ...asked }, true);
+      await finish(out, { tol: 0, face: 0, flow: flowAsked(), ...asked, seamKey: seamsNow() }, true);
     }
   }
   if (failed) keep.hold();
@@ -640,26 +641,48 @@ function paintAsked() {
 const fieldNum = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
 // debug mode applies: switched on, its bar shown, a served page (the one-file page has no debugger)
 const debugApplies = () => $('labDebug').checked && !$('lab').hidden && !ONE;
+// what the painting shown was made with, against what Paint would use now: the fields, and the seams drawn
+const shownNow = () => (S.shown?.file === S.file ? S.shown : null);
+const fieldsDiffer = () => { const p = shownNow(); return !!p && (fieldNum('tol') !== p.tol || fieldNum('face') !== p.face || flowAsked() !== p.flow); };
+const seamsNow = () => seamKey(seamPairs(), flowAsked());
+const seamsMoved = () => { const p = shownNow(); return !!p && (edit?.seamKey ?? p.seamKey ?? '') !== seamsNow(); };
 // the one painting button: Cancel while a painting runs; Paint + debug with debug mode; Repaint, blue, when the
-// fields differ from the painting shown; Paint, blue, when this file has none yet
+// fields or the seams differ from the painting shown; Paint, blue, when this file has none yet
 function paintButton() {
   const b = $('paint'), shown = S.shown?.file === S.file ? S.shown : null;
-  const differs = !!shown && (fieldNum('tol') !== shown.tol || fieldNum('face') !== shown.face || flowAsked() !== shown.flow);
+  const fields = fieldsDiffer(), moved = seamsMoved(), differs = fields || moved;
   const [text, title] = S.running ? ['Cancel', 'Stop the painting']
     : debugApplies() ? ['Paint + debug', 'Paint recording each decision, then play it back in the debugger (debug mode is on)']
-    : differs ? ['Repaint', 'The fields differ from the painting shown: paint again with them']
+    : differs ? ['Repaint', fields ? 'The fields differ from the painting shown: paint again with them' : 'The seams changed since the painting shown: paint again to use them']
     : ['Paint', 'Paint the mesh: find its surfaces (Enter in a tolerance field too)'];
   $('paintText').textContent = text;
   b.title = title;
   b.disabled = !S.bytes;
+  const starts = S.running && !b.classList.contains('running');
   b.classList.toggle('running', S.running);
+  if (starts) paintPanel(true);
   b.classList.toggle('primary', !S.running && (differs || !shown));
   b.classList.toggle('stale', !S.running && differs);
   keepButton();
-  // the STEP button gives way in narrow windows beside the longest words (style.css)
-  $('step').classList.toggle('beside-long', text === 'Paint + debug');
   stepButton();
 }
+// the Paint panel: opened and closed by its step's button, and opened as a painting starts, for its Cancel. One step is
+// on at a time: opened, it leaves Barriers and Check (Edit is left by the click, its edits applied, or by the painting),
+// and the other steps' buttons close it
+function paintPanel(on) {
+  if (on && barriers?.on) barriers.leave();
+  if (on && brep?.on) brep.leave();
+  $('paintPanel').hidden = !on;
+  $('paintStep').setAttribute('aria-pressed', String(on));
+}
+$('paintStep').addEventListener('click', async () => {
+  const open = $('paintPanel').hidden;
+  // edits that could not be applied: Edit stays, saying why
+  if (open && edit?.on && !(await edit.leave())) return;
+  paintPanel(open);
+});
+$('paintClose').addEventListener('click', () => paintPanel(false));
+for (const id of ['barriers', 'edit', 'brep']) $(id).addEventListener('click', () => paintPanel(false));
 for (const id of ['tol', 'face']) {
   $(id).addEventListener('input', paintButton);
   // Enter in a tolerance field paints
@@ -674,7 +697,7 @@ $('paint').addEventListener('click', () => {
     if (whole) stopPainting(); else stopWorker();
     liveEnd(false);
     status(!S.report ? 'Cancelled.' : whole ? 'Cancelled: the painting shown is as it was.'
-      : 'Cancelled: the painting shown is as it was, but no longer kept (its instance was painting the body): paint again for its STEP, its B-rep or a body alone.');
+      : 'Cancelled: the painting shown is as it was, but no longer kept (its instance was painting the body): paint again for its STEP, its check or a body alone.');
     return;
   }
   // a painting edited by hand (or being edited) is given up only when the user says so
@@ -812,7 +835,7 @@ async function paint() {
   // debug mode (the experimental bar shown): the debugger paints instead
   if (debugApplies()) { debug(); return; }
   const pairs = seamPairs();
-  const asked = { tol: fieldNum('tol'), face: fieldNum('face'), flow: flowAsked(), seams: pairs.length / 2 }, { tol, face, flow } = asked;
+  const asked = { tol: fieldNum('tol'), face: fieldNum('face'), flow: flowAsked(), seams: pairs.length / 2, seamKey: seamsNow() }, { tol, face, flow } = asked;
   // the painting shown stays kept until this one is painted (cancelled or failed, it is as it was); one whose solid
   // is being built is let go, the building with it
   if (S.solid?.building) stopWorker(); else stopPainting();
@@ -869,14 +892,16 @@ async function paint() {
 // The worker that painted (null: the painting ran on the page's thread) keeps the painting while it is shown, so the
 // solid is built from it when asked, never painted again: `building` while it is, `built` the file once built
 // (downloaded again at once), `refused` why there is none (until the next painting)
+const wasChecked = (k) => !!(k?.built || k?.refused || k?.outdated);
 function solidKeep(worker) {
+  const outdated = wasChecked(S.solid);
   solidDrop();
-  S.solid = { worker, here: !worker, building: false, built: null, refused: null };
+  S.solid = { worker, here: !worker, building: false, built: null, refused: null, outdated };
   stepButton();
 }
 // the painting kept replaced by its edit in the same instance (the Edit state): the solid built before is stale
 function solidAgain(k) {
-  S.solid = { worker: k.worker, here: k.here, building: false, built: null, refused: null };
+  S.solid = { worker: k.worker, here: k.here, building: false, built: null, refused: null, outdated: wasChecked(k) };
   solidRow();
   stepButton();
 }
@@ -910,6 +935,21 @@ function stepButton() {
   bodyButton();
   edit?.button();
   barriers?.button();
+  stepsShow();
+}
+// the workflow's bar: what each step says under its button, and the one to do next marked (steps.js)
+function stepsShow() {
+  const k = S.solid, on = !!edit?.on;
+  const s = stepsOf({ open: !!S.bytes, running: S.running, seams: barriers?.count() ?? 0, painted: !!S.report, groups: S.report?.groups.length ?? 0,
+    fields: fieldsDiffer(), seamsMoved: seamsMoved(), edited: !!S.edited, editing: on, pending: on && edit.changed,
+    building: !!k?.building, refused: k?.refused ?? null, info: k?.built?.info ?? null, outdated: !!k?.outdated });
+  for (const li of $('steps').querySelectorAll('[data-step]')) {
+    const name = li.dataset.step, says = $(`says-${name}`);
+    says.textContent = s[name].text;
+    says.title = s[name].title;
+    says.dataset.tone = s[name].tone;
+    li.classList.toggle('next', s.next === name);
+  }
 }
 // `n` bytes for people
 const sizeText = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} kB`);
@@ -928,7 +968,7 @@ function solidSave(built) {
   const check = checkSaid(i) ? `; ${checkSaid(i)}` : '';
   // what a modeller may still refuse a valid solid for
   const risks = invalid ? [] : foundSaid(i, true);
-  const noted = risks.length ? `; a modeller may refuse some of its faces (${risks.join('; ')}): B-rep shows which` : '';
+  const noted = risks.length ? `; a modeller may refuse some of its faces (${risks.join('; ')}): Check shows which` : '';
   status(`Saved ${built.name} (${sizeText(built.blob.size)})${invalid}: ${back}${demoted}${check}${noted}`, '', risks.length > 0 || i.demoted > 0 || i.readBack == null || !i.closed || i.blockers?.length > 0);
 }
 // the share of the mesh's area the B-rep check may give up, in percent (0 to 100), as set in the STEP question's box:
@@ -1342,8 +1382,9 @@ function barState() {
   // an experiment's view: its name and the way back; the Edit state (its button pressed names it): the way back
   $('viewName').hidden = !lab.view;
   $('back').hidden = $('backSep').hidden = !lab.view && !edit?.on;
-  // the STEP button: none in the debugger's view
-  stepButton();
+  // the Paint button (an editing left may have been brought up to the seams, or not), and with it the STEP button: none
+  // in the debugger's view
+  paintButton();
 }
 // the bar and the colouring after a file opened or a painting shown
 function setModes() {
@@ -1905,7 +1946,7 @@ function bodiesPanel() {
       <tr><td>Deviation</td><td>worst ${mm(d.worstRel)}, RMS ${mm(d.rmsRel)}</td></tr>
       <tr><td>Tolerance</td><td>point ${fmt(b.tolerance)} mm (${fmt(b.onBar)} of its diagonal)</td></tr></table>
       <div class="body-paint"><label title="How far a vertex of this body may lie from its surface (mm). Empty: read from the body's own bends. The other bodies keep theirs"><span>Point</span> <input type="number" id="bodyTol" min="0" step="any" placeholder="auto: ${+Number(b.tolerance).toPrecision(3)}"></label>
-      <button id="bodyPaint" title="Paint this body alone again, at this point tolerance (the face tolerance and the pipeline as on the top bar); the other bodies stay as they are">Paint this body</button></div>`;
+      <button id="bodyPaint" title="Paint this body alone again, at this point tolerance (the face tolerance and the pipeline as in the Paint panel); the other bodies stay as they are">Paint this body</button></div>`;
   }
   el.innerHTML = `<div class="body-row"><b>Bodies</b><select id="body" title="A solid of several bodies is painted body by body, each at its own tolerance. Choose one to see it alone and to paint it again; the STEP is always of all of them">${opts}</select></div>
     <label class="body-hide" title="Hide the bodies not chosen (off: they are shown dimmed)"><input type="checkbox" id="bodyHide"${S.hideOthers ? ' checked' : ''}${b ? '' : ' disabled'}> Hide the other bodies</label>${own}`;
@@ -1963,9 +2004,11 @@ async function paintBody() {
   }
   // the painting kept is the new one, in the same instance: its solid built before is stale
   solidAgain(k);
-  await finish(out, { tol: S.shown?.tol ?? 0, face, flow, seams: pairs.length / 2 });
+  // (the other bodies were painted with the seams as they were then)
+  await finish(out, { tol: S.shown?.tol ?? 0, face, flow, seams: pairs.length / 2, seamKey: S.shown?.seamKey });
   // the other bodies may still be as edited: Paint goes on asking before they are lost
   S.edited = edited;
+  stepsShow();
   const now = S.report.bodies?.[body];
   status(`${b.name} painted in ${out.secs.toFixed(1)} s${now ? `, at point ${fmt(now.tolerance)} mm${tol ? '' : ' (auto)'}: ${now.groups.count} groups` : ''}; the other bodies as they were.`);
 }
@@ -2384,7 +2427,7 @@ function flowAsked() {
 }
 
 // Manual painting (experimental): the mesh opened once in a worker of its own (its tolerances found as the flow finds
-// them), then each facet clicked explored from (by the walk of the pipeline chosen on the top bar: Classic or ExplorerNg), its facets a region of
+// them), then each facet clicked explored from (by the walk of the pipeline chosen in the Paint panel: Classic or ExplorerNg), its facets a region of
 // their own coloured as it is found (as the bar's colouring says); with Debug each walk is recorded and its events
 // listed. Manual again or ← Back ends it
 const manual = { on: false, worker: null, owner: null, regions: [], busy: false, debug: false, geo: null, opened: null, faceGeo: null };
@@ -2898,9 +2941,9 @@ brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegmen
 // ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
 edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
   facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, seamsShown: () => barriers?.shown() ?? null, edgeLook,
-  seam, curve, lines, wideSegments, wideLines, DISC, navKey: () => spaceNav, partSize: () => partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS, edited: () => keep.touched('painting') });
+  seam, curve, lines, wideSegments, wideLines, DISC, navKey: () => spaceNav, partSize: () => partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS, seamsNow, edited: () => { keep.touched('painting'); paintButton(); } });
 // ── the Barriers state (barriers.js): seam lines drawn by hand over the part, the mesh's creases shown ──
-barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, curve, lines, meetLeave, brep, editOf: () => edit, partSize: () => partSize, paintTol: () => S.info?.tol || fieldNum('tol') || 0, touched: () => keep.touched('barriers'), cornersHash: store.cornersHash });
+barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, curve, lines, meetLeave, brep, editOf: () => edit, partSize: () => partSize, paintTol: () => S.info?.tol || fieldNum('tol') || 0, touched: () => { keep.touched('barriers'); paintButton(); }, cornersHash: store.cornersHash });
 stepButton();
 // started: the status says so (until now it read "Starting…", from the page), and the page's errors are each their own
 window.untessellatorStarted = true;
