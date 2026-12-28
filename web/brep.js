@@ -51,16 +51,16 @@ export function foundSaid(i, noted = false) {
 }
 
 export function brepState(d) {
-  const { $, S, scene, camera, controls, wideSegments, cloudPoints, DISC, groupOf, borderOf, keptRun, solidBuild, status, escHtml, fmt, showSurfaces, lab, partSize, wideLines } = d;
+  const { $, S, scene, camera, controls, wideSegments, cloudPoints, DISC, groupOf, borderOf, keptRun, solidBuild, status, escHtml, fmt, showSurfaces, fixInEdit, lab, partSize, wideLines } = d;
   const colour = (c) => new THREE.Color(c);
   const group = new THREE.Group();
   scene.add(group);
   // `on`: the state entered; `k`: the painting kept it was filled for; `faults`, `solid`: the module's answers (null
   // while asked); `rows`: the dashboard's rows, each with its items and drawn objects; `at`: each row's item framed;
-  // `said`: the marker clicked
+  // `said`: the marker clicked; `looked`: the one the camera was last brought to
   // `volume`: the volume view asked for; `gaps`: the module's answer for it (null while asked, or not asked);
   // `gapsFor`: the painting kept it was asked for; `exag`: how many times its gaps are drawn (null: not chosen yet)
-  const B = { on: false, k: null, meshes: null, faults: null, solid: null, rows: [], shown: {}, at: {}, said: null, mark: null, times: {}, volume: false, gaps: null, gapsFor: null, exag: null, gapMesh: null };
+  const B = { on: false, k: null, meshes: null, faults: null, solid: null, rows: [], shown: {}, at: {}, said: null, looked: null, mark: null, times: {}, volume: false, gaps: null, gapsFor: null, exag: null, gapMesh: null };
   // the state, for the page's walk-throughs
   window.untessellatorBrep = B;
   // which rows are drawn, by their ids (what is off by default)
@@ -503,7 +503,8 @@ export function brepState(d) {
   // what the marker framed or clicked is, under its row
   function saidHtml() {
     const g = B.said.groups?.filter((id) => id !== NONE_ID) ?? [];
-    return `<div class="brep-said">${escHtml(B.said.text)}${g.length ? `<div class="dash-row"><button data-surfaces title="Choose these groups in Surfaces and turn Surfaces on: their whole surfaces drawn, and the curves they meet in">Show their surfaces</button></div>` : ''}</div>`;
+    const level = B.rows.find((r) => r.id === B.framed?.row)?.level, defect = level === 'error' || level === 'warn';
+    return `<div class="brep-said">${escHtml(B.said.text)}${g.length ? `<div class="dash-row">${defect ? '<button data-fix title="Open Edit with the regions of this defect selected">Fix in Edit</button>' : ''}<button data-surfaces title="Choose these groups in Surfaces and turn Surfaces on: their whole surfaces drawn, and the curves they meet in">Show their surfaces</button></div>` : ''}</div>`;
   }
   // (its count by itself only where the way through them does not say it: none, or more than are listed)
   function rowHtml(r) {
@@ -580,6 +581,13 @@ export function brepState(d) {
     const d = b.dataset;
     if (d.close !== undefined) { leave(); return; }
     if (d.surfaces !== undefined && B.said?.groups) { showSurfaces(B.said.groups.filter((id) => id !== NONE_ID)); return; }
+    if (d.fix !== undefined && B.said?.groups) {
+      const item = B.said;
+      // a marker clicked on the part is brought into view as one stepped to is
+      if (B.looked !== item) frameOn(item.pts);
+      fixInEdit(item.groups.filter((id) => id !== NONE_ID), item.text);
+      return;
+    }
     const id = d.prev ?? d.next ?? d.go, r = B.rows.find((x) => x.id === id);
     if (!r?.items.length) return;
     const n = r.items.length;
@@ -590,7 +598,7 @@ export function brepState(d) {
     if (!shownRow(id)) { B.shown[id] = true; for (const o of r.objects) o.visible = true; }
     const item = r.items[B.at[id]];
     B.framed = { row: id };
-    B.said = item;
+    B.said = B.looked = item;
     frameOn(item.pts);
     markAt(item.at);
     render();

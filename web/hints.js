@@ -77,6 +77,7 @@ export const HINTS = [
   ['[data-prev]', { name: 'Previous', what: 'Goes to the one before in this row and brings it into view.', when: 'To look through them one by one.' }],
   ['[data-go]', { name: 'Show', what: 'Brings this one into view.', when: 'You turned the part away and want to see it again.' }],
   ['[data-next]', { name: 'Next', what: 'Goes to the next one in this row and brings it into view.', when: 'To look through them one by one.' }],
+  ['#brepPanel [data-fix]', { what: 'Opens Edit with the regions of this defect selected and in view.', when: 'To mend the painting there: merge the regions, change their type or paint them again. Then check again.' }],
   ['#brepPanel [data-surfaces]', { what: 'Opens Surfaces with these groups chosen.', when: 'To see why the surfaces do not meet where the solid needs them to.' }],
 
   // ── Edit: its tools ──

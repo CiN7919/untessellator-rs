@@ -1223,6 +1223,19 @@ export function editState(d) {
     E.changed = false;
     say(E.from === 'painting' ? `${E.count} regions from the painting, ${E.unpainted} facets unpainted.` : `Opened: ${E.n} facets, nothing painted. Tolerances: ${out.info.tolerances}.`, false);
   }
+  // entered from a defect Check found (its Fix in Edit): the regions of the painting's `groups` selected, `text`, what
+  // is wrong there, said. A group with no surface is no region here: its facets are unpainted
+  async function fix(groups, text) {
+    await enter();
+    if (!E.on || E.opening || E.leaving) return;
+    toolTo('select');
+    E.sel.clear();
+    for (const [r, v] of E.regions) if (v.group != null && groups.includes(v.group)) E.sel.add(r);
+    selDraw();
+    const n = E.sel.size;
+    say(`${text}. ${!n ? 'Its facets are unpainted: fill them with Bucket or Brush, or Paint the rest.'
+      : `${n === 1 ? 'Its region is' : `${n} regions are`} selected: right-click ${n === 1 ? 'it' : 'one'} to ${n === 1 ? 'change its type or remove it' : 'merge them, change their type or remove them'}.`} Then Check again.`, false);
+  }
   // left: the edits applied (when any) as the painting shown and kept; true when left. An apply that fails stays in Edit
   function leave(apply = true) {
     if (!E.on) return Promise.resolve(true);
@@ -1317,5 +1330,5 @@ export function editState(d) {
     }, true);
   }
   $('edit').addEventListener('click', () => (E.on ? leave() : enter()));
-  return { press, button, recolour: () => recolour(), mayPaint, drop, leave, enter, escape, get kept() { return E.from === 'input' && !E.changed ? null : E.k; }, get changed() { return E.changed; }, get seamKey() { return E.on ? E.seamKey : null; }, get on() { return E.on; } };
+  return { press, button, recolour: () => recolour(), mayPaint, drop, leave, enter, fix, escape, get kept() { return E.from === 'input' && !E.changed ? null : E.k; }, get changed() { return E.changed; }, get seamKey() { return E.on ? E.seamKey : null; }, get on() { return E.on; } };
 }

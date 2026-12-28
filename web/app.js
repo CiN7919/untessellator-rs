@@ -2936,7 +2936,7 @@ function showSurfaces(ids) {
   meet.picking = null;
   if (meet.on) meetChanged(); else meetEnter();
 }
-brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegments, cloudPoints, DISC, groupOf, borderOf, keptRun, solidBuild, status, escHtml, fmt, showSurfaces, lab, partSize: () => partSize, wideLines, facetsGeometry, surfacesOn: () => meet.on });
+brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegments, cloudPoints, DISC, groupOf, borderOf, keptRun, solidBuild, status, escHtml, fmt, showSurfaces, fixInEdit: (groups, text) => edit.fix(groups, text), lab, partSize: () => partSize, wideLines, facetsGeometry, surfacesOn: () => meet.on });
 
 // ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
 edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,

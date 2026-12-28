@@ -269,8 +269,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     a warning, grey what is only noted), the faces concerned outlined and named by their groups and the file's records; for a mesh that
     is no solid, its open edges, edges of more than two facets, edges two facets run
     the same way and facets lying on another. The faults' markers show through the part. A click on one says what it is
-    under its row, with a button that chooses its groups in Surfaces. Hidden in the experiments' views and the debugger. In one group
-    with the volumes (**Volume**), **Show where it differs** (a checkbox, off at first): asked, `gaps()` measures the gap between each
+    under its row, with a button that chooses its groups in Surfaces and, for a defect, **Fix in Edit**: Edit entered
+    with the regions of those groups selected and in view, what is wrong there said in its dashboard.
+    Hidden in the experiments' views and the debugger. In one group with the volumes (**Volume**), **Show where it differs** (a checkbox, off at first): asked, `gaps()` measures the gap between each
     facet and the face of the solid it lies in, and the part is drawn by its facets alone (the painting is not drawn
     under it), a curved face's each in sixteen, every point moved toward its face's surface by its gap times a factor (a
     slider, ×1 on the solid's faces themselves; at first the factor that draws the gaps a fiftieth of the part's size)
