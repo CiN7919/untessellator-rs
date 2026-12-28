@@ -9,10 +9,10 @@
 #   ci/check.sh --quick                 without the CLI end-to-end step (while iterating)
 #   ci/check.sh --freeform              also the parts whose original STEP has freeform faces (B-spline, revolution,
 #                                       extrusion, offset): left out by default, as no freeform surface is fitted
-#   ci/check.sh --group all --update    regenerate the baselines of the groups run (intended changes only: AGENTS.md);
+#   ci/check.sh --group all --update    regenerate ci/baseline.tsv for the groups run (intended changes only: AGENTS.md);
 #                                       writes no work over a limit (the work in an update: docs/agents/work.md)
 #   ci/check.sh --update-work           record the work even over its limits, marked accepted: only for a slowdown
-#                                       the user approved (AGENTS.md); with --update, the baselines too
+#                                       the user approved (AGENTS.md); with --update, the baseline too
 #   ci/check.sh --planes full           the plane check over every gallery and private part (default: simple, the ten
 #                                       parts of ci/planes/simple-parts.txt; full with --group all; none to skip it)
 #   GALLERY_ONLY=00005663,p-0000 ci/check.sh    only the gallery and private parts whose id contains one of these
@@ -22,16 +22,16 @@
 #
 # A part's group is its size: small up to 20,000 triangles, medium up to 100,000, large above (tests/common/groups.rs).
 # Each group runs every set: the test parts (truth, regression against ci/baseline.tsv, the CLI end to end), the
-# extended set (stls_collection/, and the optional private stls_collection_private/unannotated/, against
-# ci/extended-baseline.tsv), the gallery (the `gallery` submodule, scored face by face against each part's STEP,
-# against ci/gallery-baseline.tsv) and the private annotated set (stls_collection_private/annotated/, where it is
-# checked out, against ci/private-baseline.tsv). Of the gallery and the private set, only the parts whose STEP faces
-# are all analytic run (tests/common/groups.rs; --freeform takes the others too). The groups run in order, small first, and the gate stops at the first
+# extended set (stls_collection/, and the optional private stls_collection_private/unannotated/), the gallery (the
+# `gallery` submodule, scored face by face against each part's STEP) and the private annotated set
+# (stls_collection_private/annotated/, where it is checked out). These have no baseline: ci/regress.sh compares what was
+# painted with the commit the tree comes from (its merge base with origin/master). Of the gallery and the private set, only
+# the parts whose STEP faces are all analytic run (tests/common/groups.rs; --freeform takes the others too, compared with
+# nothing). The groups run in order, small first, and the gate stops at the first
 # failing step, so a problem in the small parts stops it before the larger ones run.
 #
 # After the groups, the plane check (tests/gallery/planes.rs): the plane detection (PD) alone against each part's STEP
-# planes, its report written to ci/planes/<simple|full>.txt (git-tracked: a change shows in the diff). It fails only
-# when a part cannot be read.
+# planes, its report written to target/planes/<simple|full>.txt. It fails only when a part cannot be read.
 #
 # Before the groups: test data checksums, formatting, build without warnings, WebAssembly (the library built for the
 # browser and WASI, and a painting under Node's WASI the same as native), clippy (every warning an error), the unit
@@ -82,7 +82,7 @@ fail() { printf '\n\033[31mCI FAILED: %s\033[0m\n' "$*" >&2; exit 1; }
 # shellcheck source=ci/work.sh
 source ci/work.sh
 work_env
-echo "groups: ${run_groups[*]}$([[ $freeform == 1 ]] && echo ', with the freeform parts')$([[ $update == 1 ]] && echo ', updating their baselines')$([[ $update_work == 1 ]] && echo ', accepting their work (a slowdown the user approved)')$([[ -n $only ]] && echo ", GALLERY_ONLY=$only")"
+echo "groups: ${run_groups[*]}$([[ $freeform == 1 ]] && echo ', with the freeform parts')$([[ $update == 1 ]] && echo ', updating ci/baseline.tsv')$([[ $update_work == 1 ]] && echo ', accepting their work (a slowdown the user approved)')$([[ -n $only ]] && echo ", GALLERY_ONLY=$only")"
 
 # Each test step: ci/guard.sh stops one that hangs (no CPU for 5 minutes, or more CPU than <seconds> on every core),
 # and the tests' watchdog stops the run when a part's thread hangs (a TIMEOUT line; tests/common/work.rs). Neither
@@ -300,8 +300,8 @@ EOF
 
 # --- the groups, small first --------------------------------------------------------------------------------------
 
-upd=(); [[ $update == 1 ]] && upd=(UPDATE_BASELINE=1)
-[[ $update_work == 1 ]] && upd+=(UPDATE_WORK=1)
+upd=(); [[ $update_work == 1 ]] && upd=(UPDATE_WORK=1)
+upd_base=(); [[ $update == 1 ]] && upd_base=(UPDATE_BASELINE=1)
 for g in "${run_groups[@]}"; do
   step "group: $g"
   sel=(UNTESSELLATOR_GROUPS="$g" UNTESSELLATOR_FREEFORM="$freeform")
@@ -309,23 +309,26 @@ for g in "${run_groups[@]}"; do
   long=1800; [[ $g == large ]] && long=14400
   if [[ -z $only ]]; then
     tests "truth: the labelled parts ($g)" 180 "${sel[@]}" --test truth --
-    tests "regression against ci/baseline.tsv ($g)" 600 "${sel[@]}" "${upd[@]}" \
+    tests "regression against ci/baseline.tsv ($g)" 600 "${sel[@]}" "${upd[@]}" "${upd_base[@]}" \
       --test regression -- --exact no_regression_against_the_baseline
     [[ $quick == 1 ]] || cli "$g"
-    # the parts run one per core; each paints on its own thread (same result, no oversubscription)
-    tests "the extended set against ci/extended-baseline.tsv ($g)" 900 "${sel[@]}" "${upd[@]}" \
-      --test regression -- --ignored --exact extended_against_the_baseline
   fi
-  tests "the gallery against ci/gallery-baseline.tsv ($g)" "$long" "${sel[@]}" "${upd[@]}" \
-    --test gallery -- --ignored --exact gallery_against_the_baseline
-  tests "the private set against ci/private-baseline.tsv ($g)" "$long" "${sel[@]}" "${upd[@]}" \
-    --test gallery -- --ignored --exact private_against_the_baseline
+  # painted here, and compared with the merge base's below
+  tests "the extended set ($g)" 900 "${sel[@]}" "${upd[@]}" --test regression -- --ignored --exact extended_painted
+  tests "the gallery ($g)" "$long" "${sel[@]}" "${upd[@]}" --test gallery -- --ignored --exact gallery_painted
+  tests "the private set ($g)" "$long" "${sel[@]}" "${upd[@]}" --test gallery -- --ignored --exact private_painted
+  step "against the merge base ($g): ci/regress.sh"
+  if [[ $freeform == 1 ]]; then
+    echo "not compared with --freeform: ci/regress.sh takes the analytic parts"
+  else
+    ci/regress.sh --flow classic --group "$g" --painted || fail "worse than the merge base ($g; see above)"
+  fi
 done
 
-# --- the plane check: the plane detection (PD) against the STEP's planes, its report in ci/planes/<run>.txt --------
+# --- the plane check: the plane detection (PD) against the STEP's planes, its report in target/planes/<run>.txt --------
 if [[ $planes != none ]]; then
   limit=900; [[ $planes == full ]] && limit=14400
-  tests "planes: the plane detection against the STEP's planes ($planes, ci/planes/$planes.txt)" "$limit" \
+  tests "planes: the plane detection against the STEP's planes ($planes, target/planes/$planes.txt)" "$limit" \
     UNTESSELLATOR_FREEFORM="$freeform" --test gallery -- --ignored --exact "planes::planes_$planes"
 fi
 

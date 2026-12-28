@@ -11,7 +11,7 @@ Run the cheapest checks first and the long ones only when a change is ready:
    parts concerned.
 2. Before a pull request: the checks that cover the change, by the table in `.claude/skills/pr/SKILL.md`
    (`ci/check.sh --group small,medium` for the painting).
-3. Before a release, or with regenerated baselines: `ci/check.sh --group all`.
+3. Before a release, or with a regenerated baseline: `ci/check.sh --group all`.
 
 When fixing a regression, check the part that regressed first, on its own (`GALLERY_ONLY=<id> ci/check.sh`
 for a gallery or private part, or that part alone in a probe for a test part or a gear), then its group
@@ -55,17 +55,17 @@ as one does, and fix it.
    - `tests/regression.rs`: every test part's numbers against `ci/baseline.tsv` and its work against its reference,
      and the report and GLB well formed, and no validator bug on any part.
    - The CLI on the test parts (`testdata/*.stl`), with its JSON, GLB and HTML checked.
-   - The extended set, the gallery and the private set (see "The sets" in `baselines.md`).
+   - The extended set, the gallery and the private set (see "The sets" in `baselines.md`), and then what they came to
+     against the merge base (`ci/regress.sh --flow classic --painted`): it paints the merge base's side, once.
 
 8. After the groups, the plane check (`tests/gallery/planes.rs`): the plane detection (**PD**,
    `crates/untessellator-core/src/plane_detection.rs`) alone, no painting, against each part's STEP planes. A STEP plane
    is found when one detected plane holds 90% of its facets. `simple` (the default) runs the ten
    parts of `ci/planes/simple-parts.txt` (4 small, 4 medium, 2 large, gallery and private); `full` (with `--group all`,
    or `--planes full`) every gallery and private part; `--planes none` skips it. Its report,
-   `ci/planes/<simple|full>.txt`, is tracked in git: the STEP planes found of all (in all, by group, by set), the planes
+   `target/planes/<simple|full>.txt`, has the STEP planes found of all (in all, by group, by set), the planes
    detected and of those the wrong ones (under 90% of their facets on the STEP's plane faces), the parts with fewer
-   planes found than their STEP has, and those with wrong planes (the time spent is printed, not kept). Commit it with a
-   change that moves it. It fails only when a part cannot be read. As the gallery test, it takes a part with freeform
+   planes found than their STEP has, and those with wrong planes (the time spent is printed, not kept). It fails only when a part cannot be read. As the gallery test, it takes a part with freeform
    STEP faces only with `--freeform`, and lists apart, uncounted, a part not annotated or whose mesh is not of its STEP.
 
 A solid of several bodies painted body by body (`pipeline::Options::bodies`, the CLI's `--bodies`, the page always) is

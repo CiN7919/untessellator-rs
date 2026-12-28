@@ -31,23 +31,23 @@ deterministic, so a changed count always means changed behaviour. `perimeter` an
 
 ## Regressions with no baseline: `ci/regress.sh`
 
-It paints the gallery and the private set by the merge base and by the working tree, in the NG pipeline (what a user
-gets), and compares the two with the gate's `compare`. The gate and its baselines are of the classic pipeline, so a
-change to NG alone moves nothing there: this is what sees it. A pull request must pass both; GitHub runs the gallery's
-small parts. `--flow classic` measures what the gate does: where those two disagree on the same change, say so to the
-user, as one of them is wrong.
+The gallery, the extended set, the private set and the regions have no baseline in git. `ci/regress.sh` paints them by
+the merge base with `origin/master` and by the working tree, and says which parts are worse, by each set's own `compare`
+(`tests/gallery/main.rs`, `tests/regression.rs`, `tests/gallery/regions.rs`). Never loosen those limits to pass.
 
-- What needs approval is the same. `--accept "<why>"` records on this machine that the user approved what is worse
-  between these two contents. For GitHub, the commit that is worse carries the trailer `Regress-accepted: <why>`. Either
-  only after the user approved, with the parts and the reason in the pull request too.
-- `--against <the last release>` shows many small losses that each passed alone.
-- The test parts and the extended set are not in it: `ci/baseline.tsv` and `ci/extended-baseline.tsv` hold them, and
-  the tolerances they are painted at.
+- By itself it paints in the NG pipeline (what a user gets). `ci/check.sh` runs it on what the gate painted by the
+  classic one, and `ci/region-check.sh` on the regions. A pull request must pass both pipelines.
+- What needs approval is what the baseline's rules say (above): a trade-off, a longer `perimeter`, more `turns`. Once the
+  user approved, the commit that is worse carries the trailer `Regress-accepted: <why>` (GitHub reads it too), with the
+  parts and the reason in the pull request. `--accept "<why>"` records it on this machine alone, while iterating.
+- `--against <the last release>` shows many small losses that each passed alone: run it before a release.
+- A run is over the parts checked out, on both sides: after a submodule moved there is nothing new parts are compared
+  with, and they are told as new.
 
 ## The status file
 
 `status/gallery.tsv` is what a user gets of each gallery part from `untessellator --solid`, in the default (NG)
-pipeline; the baselines above are of the classic one. It has no measures, only words and whole numbers, so a line
+pipeline. It has no measures, only words and whole numbers, so a line
 that moves is a change a user sees.
 
 - Never edit it by hand: `ci/status.sh --group all --update`, committed with the change that moved it.
@@ -60,49 +60,43 @@ that moves is a change a user sees.
 `ci/hints.tsv` gives a part of any test set hints: `skip` leaves it out, `tol=<mm>` paints it with that tolerance
 (as `untessellator --tol`), for a part whose mesh is known to be that coarse. Every hint says why on its line.
 
-- A hint moves a part's numbers like a code change: regenerate the baselines with it and say so in the commit.
+- A hint moves a part's numbers like a code change: regenerate `ci/baseline.tsv` with it where the part is a test part, and say so in the commit.
 - A `tol=` hint is the last resort, for a part whose mesh the regions' own tolerances cannot read (its STEP itself a mesh).
 - Adding, changing or removing a hint needs the user's approval, like a trade-off. Never add one to hide a
   regression: a `skip` or a raised `tol` that makes a failing part pass is weakening the gate.
 
 ## The sets: test parts, extended, gallery, private
 
-Each group runs four sets, each against its own baseline:
+Each group runs four sets, the first against its baseline, the others against the merge base (`ci/regress.sh`):
 - the test parts (`testdata/`, `ci/baseline.tsv`, above);
 - the extended set (`stls_collection/unannotated/`, meshes without CAD, and the optional private
-  `stls_collection_private/unannotated/` as `private/...`): measured like SampleBracket, against
-  `ci/extended-baseline.tsv`;
+  `stls_collection_private/unannotated/` as `private/...`): measured like SampleBracket;
 - the Untessellator Gallery (the `gallery` git submodule, 313 CAD parts: the 185 the studio matched and the 128 it
   missed, extracted to `target/gallery/` by `ci/gallery-extract.sh`): each scored face by face against its original
-  STEP, and its deviation, against `ci/gallery-baseline.tsv`;
+  STEP, and its deviation;
 - the private annotated set (`stls_collection_private/annotated/`, 236 CAD parts, each `input.ctm` and
-  `original.step.zst`; where it is checked out): scored like the gallery, against `ci/private-baseline.tsv`.
+  `original.step.zst`; where it is checked out): scored like the gallery.
 
 The gallery and the private set end with the parts to review (not face for face, or with area off their surfaces).
 
-- Every set's baseline has the border fault columns too, and a rise in any of them is a regression (a fall a note in
-  the gallery and the private set). A baseline written before a column was added (new columns go last) reads it as
-  NaN, compared with nothing, until it is regenerated.
-- Every baseline follows the same rules as `ci/baseline.tsv`: never edit it by hand, regenerate it
-  (`ci/check.sh --group all --update`) only for an intended change, commit it with that change, and get the user's
-  approval for a trade-off. An update of some groups rewrites those parts' rows and keeps the others'.
+- Every set has the border fault columns too, and a rise in any of them is a regression.
 - No freeform part runs in CI: of the gallery and the private set, only the parts whose STEP faces are all analytic
   (plane, cylinder, cone, sphere, torus) run, as no freeform surface is fitted. A part with a B-spline or other
-  freeform face (a surface of revolution, an extrusion, an offset) is left out, its baseline row kept unchecked.
-  `--freeform` takes them too, for a run that looks at them on purpose; the gate does not by default.
+  freeform face (a surface of revolution, an extrusion, an offset) is left out.
+  `--freeform` takes them too, for a run that looks at them on purpose (compared with nothing).
 - A part whose original STEP is itself a triangle mesh (90% or more of its faces a plane with three straight edges),
   or has no faces at all (`tests/gallery/step.rs`), has no design faces to score against: it is not annotated. Its
   face scores are 0 and left out of the summary, and it is reviewed on its deviation alone; the rest of its row is
   checked as usual.
 - `ci/reviewed.tsv` lists gallery and private parts the user has looked at and accepted: they are left out of the
-  "to review" list, and their baseline rows are still checked. Add a part only when the user says it is reviewed,
+  "to review" list, and still compared. Add a part only when the user says it is reviewed,
   with the date and what was accepted.
 - `GALLERY_ONLY=<id>,<id> ci/check.sh` runs some gallery and private parts (every group, unless `--group` says), and
-  no other set, while iterating (it never writes a baseline).
+  the extended parts whose names hold it, while iterating (it records nothing).
 - A large part holds hundreds of bytes a triangle: the gallery and private parts paint at most 4 million triangles
   at once (`GALLERY_TRIANGLES`), a larger part alone.
 - Don't modify `gallery/`. Moving the submodule to a newer gallery commit is a change of its own: bump it, run
-  `ci/check.sh --group all --update`, and commit both together, saying which parts were added or removed.
+  `ci/check.sh --group all`, and say which parts were added or removed.
 
 ## Test data
 
@@ -112,16 +106,14 @@ The gallery and the private set end with the parts to review (not face for face,
   commit the meshes to that repository's `unannotated/<set>/` with their license and source in its
   `unannotated/README.md`, as `.stl` or as OpenCTM `.ctm` (`ctmconv in.stl out.ctm --method MG1 --level 9`: lossless,
   about a tenth of the size; never both for one part), move the submodule here to that commit, regenerate
-  `sha256sum` of its `unannotated/*/*.stl` and `*.ctm` into `ci/extended.sha256` and the baselines
-  (`ci/check.sh --group all --update`), and commit all of it together. Only add meshes whose license allows it.
+  `sha256sum` of its `unannotated/*/*.stl` and `*.ctm` into `ci/extended.sha256`,
+  and commit both together. Only add meshes whose license allows it.
 - A mesh with no license to publish it goes to the private repository, `stls_collection_private`, an optional
   submodule at `stls_collection_private/` (`update = none`, so a clone without access skips it; fetch it with
   `git -c submodule.stls_collection_private.update=checkout submodule update --init stls_collection_private`), the
   same way, with `ci/extended-private.sha256`. Never copy its meshes into a public repository. Without it, the
-  extended set skips its parts (`private/...` in `ci/extended-baseline.tsv`) and a baseline update keeps their
-  rows. Its `annotated/<id>/` parts (the private set) hold `input.ctm` (MG1, level 9) and `original.step.zst`
-  (`zstd -19 --long=27`; the tests read it with the `zstd` crate): add one the same way, then
-  `ci/check.sh --group all --update`.
+  extended set skips its parts (`private/...`). Its `annotated/<id>/` parts (the private set) hold `input.ctm` (MG1, level 9) and `original.step.zst`
+  (`zstd -19 --long=27`; the tests read it with the `zstd` crate): add one the same way.
 - To add a part: add the `.stl` (and a `.truth.json` if it's labelled), add it to `PARTS` in
   `tests/regression.rs`, regenerate the checksums with `sha256sum testdata/* > ci/testdata.sha256` and the
   baseline, and commit all of it together.

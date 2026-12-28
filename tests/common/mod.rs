@@ -6,6 +6,7 @@ pub mod gridded;
 pub mod groups;
 pub mod hints;
 pub mod patched;
+pub mod regress;
 pub mod shared;
 pub mod work;
 

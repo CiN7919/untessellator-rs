@@ -75,7 +75,14 @@ type Row = BTreeMap<&'static str, f64>;
 fn measure(name: &str, path: &Path, recorded: Option<f64>) -> Result<(Row, Mesh, Painted, Deviation), String> {
     let mut mesh = Mesh::new(stl::load(path).unwrap()).unwrap();
     hints::apply(&hints::read(&root().join("ci/hints.tsv")), name, &mut mesh);
-    let (painted, memory, face_tol) = hints::paint(&mut mesh, recorded).map_err(|e| format!("{name}: {e}"))?;
+    let (painted, memory, face_tol) = if hints::ng() {
+        let tol = hints::read(&root().join("ci/hints.tsv")).get(name).and_then(|h| h.tol);
+        let (m, painted, memory, face_tol) = hints::paint_ng(mesh, tol).map_err(|e| format!("{name}: {e}"))?;
+        mesh = m;
+        (painted, memory, face_tol)
+    } else {
+        hints::paint(&mut mesh, recorded).map_err(|e| format!("{name}: {e}"))?
+    };
     let dev = measurements::measure(&mesh, &painted, &untessellator::watch::Watch::none());
     let counts = untessellator::painting::type_counts(&painted.groups);
     let mut row = Row::new();
@@ -352,12 +359,13 @@ fn no_regression_against_the_baseline() {
 
 /// The extended set: parts with no labels (STL or OpenCTM files), measured like SampleBracket, from stls_collection/unannotated/ (a
 /// submodule) and, where it is checked out, stls_collection_private/unannotated/ (an optional private one, its parts
-/// named private/<set>/<stem>; without it they are neither checked nor dropped from the baseline). Slow, so ignored
-/// by a plain `cargo test`; ci/check.sh runs it. Baseline: ci/extended-baseline.tsv, same rules as
-/// ci/baseline.tsv.
+/// named private/<set>/<stem>; without it they are left out). Slow, so ignored by a plain `cargo test`; ci/check.sh runs
+/// it. It fails on a part that fails, malformed outputs and work over its limits, and writes what it measured to
+/// target/extended-report.tsv, for ci/regress.sh to compare with the commit it comes from. GALLERY_ONLY takes some
+/// parts (an empty one: every part) and records no work.
 #[test]
 #[ignore = "slow: run ci/check.sh"]
-fn extended_against_the_baseline() {
+fn extended_painted() {
     let dir = root().join("stls_collection/unannotated");
     let private_dir = root().join("stls_collection_private/unannotated");
     let private = private_dir.is_dir();
@@ -392,19 +400,19 @@ fn extended_against_the_baseline() {
     let hints = hints::read(&root().join("ci/hints.tsv"));
     parts.retain(|(_, n)| !hints::skipped(&hints, n));
     assert!(!parts.is_empty(), "no parts in stls_collection/unannotated/");
-    parts.retain(|(_, n)| groups::takes_file(&files_of[n]));
+    let only = std::env::var("GALLERY_ONLY").ok();
+    assert!(!hints::ng() || only.is_some(), "the work's record is the classic pipeline's: GALLERY_FLOW=ng is ci/regress.sh's");
+    parts.retain(|(_, n)| groups::takes_file(&files_of[n]) && only.as_ref().is_none_or(|o| o.split(',').any(|o| n.contains(o))));
+    let report = root().join("target/extended-report.tsv");
     if parts.is_empty() {
         println!("no extended part in this run's groups{}", groups::label());
+        std::fs::write(&report, "# no parts in this run's groups\n").unwrap();
         return;
     }
-    let reference = work::Reference::load("extended");
-    let path = hints::ci_file("extended-baseline.tsv");
-    let updating = std::env::var_os("UPDATE_BASELINE").is_some();
-    let base = if updating { BTreeMap::new() } else { read_baseline(&path) };
-    // updating some groups, or without the private parts: the other parts' rows are kept
-    let old = if updating && (groups::subset() || !private) { read_baseline(&path) } else { BTreeMap::new() };
-    let tolerances = hints::recorded_tolerances(&path);
-    // shortest first, so a problem shows up early; each part's regressions are printed when it is done
+    // "extended-game": every part plays the tolerance game, as the gallery's do; the records of "extended" are of parts
+    // painted at the tolerances a baseline held
+    let reference = work::Reference::load("extended-game");
+    // shortest first, so a problem shows up early
     reference.fewest_first(&mut parts);
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(parts.len());
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -420,34 +428,18 @@ fn extended_against_the_baseline() {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some((triangles, name)) = parts.get(i) else { break };
                     let watchdog = work::Watchdog::start(name, work::budgeted(*triangles));
-                    let (result, spent) = work::on_one_thread(|| measure(name, &files_of[name], tolerances.get(name.as_str()).copied()));
+                    let (result, spent) = work::on_one_thread(|| measure(name, &files_of[name], None));
                     drop(watchdog);
-                    // over its memory quota or CPU budget: a failure of its own, the run going on; updating, or
-                    // against an empty row, an empty row (common::shared::empty_row)
+                    // over its memory quota or CPU budget: told, and for ci/regress.sh to see whether it is new
                     let (row, mesh, painted, dev) = match result {
                         Ok(m) => m,
                         Err(e) => {
                             println!("{} {name:<40} error: {e}", at());
-                            let empty = base.get(name.as_str()).is_some_and(common::shared::is_empty_row);
-                            if common::shared::over_a_limit(&e) && (updating || empty) {
-                                println!("  {e} (its baseline row is empty)");
-                                let triangles = groups::triangles(&files_of[name]).unwrap_or(0) as f64;
-                                let row = common::shared::empty_row(&COLUMNS, triangles);
-                                measured.lock().unwrap().insert(name.clone(), (row, Vec::new(), spent));
-                            } else {
-                                println!("  REGRESSION {e}");
-                                failed.lock().unwrap().push((name.clone(), e));
-                            }
+                            failed.lock().unwrap().push((name.clone(), e));
                             continue;
                         }
                     };
-                    let mut bad = check_outputs(name, &mesh, &painted, &dev);
-                    match base.get(name.as_str()) {
-                        // it paints now: nothing to compare with an empty row (regenerate the baseline to record it)
-                        Some(b) if common::shared::is_empty_row(b) => println!("  {name}: paints now (its baseline row is empty)"),
-                        Some(b) => bad.extend(compare(name, b, &row)),
-                        None => {}
-                    }
+                    let bad = check_outputs(name, &mesh, &painted, &dev);
                     for b in &bad {
                         println!("  REGRESSION {b}");
                     }
@@ -468,61 +460,37 @@ fn extended_against_the_baseline() {
     });
     let measured = measured.into_inner().unwrap();
     let failed = failed.into_inner().unwrap();
-    let mut problems: Vec<String> = failed.iter().map(|(_, e)| e.clone()).collect();
+    let mut problems: Vec<String> = failed.iter().map(|(_, e)| e.clone()).filter(|e| !common::shared::over_a_limit(e)).collect();
     problems.extend(measured.values().flat_map(|(_, b, _)| b.clone()));
     let times: BTreeMap<String, work::Spent> = measured.iter().map(|(n, (_, _, t))| (n.clone(), *t)).collect();
-    let mut rows: Vec<(String, Row)> = measured.into_iter().map(|(n, (r, _, _))| (n, r)).collect();
-    // a part not painted this run whose file is still there (or, without the private set, a private part)
-    let ran = |n: &str| times.contains_key(n);
-    let exists = |n: &str| (files_of.contains_key(n) && !hints::skipped(&hints, n)) || (!private && n.starts_with("private/"));
-    if updating {
-        assert!(problems.is_empty(), "outputs are malformed, not writing a baseline:\n{}", problems.join("\n"));
-        rows.extend(groups::kept(&old, ran, exists));
-        rows.sort_by(|a, b| a.0.cmp(&b.0));
-        write_baseline(
-            &path,
-            "# Extended baseline for tests/regression.rs (stls_collection/unannotated/, and as private/... the optional\n\
-             # stls_collection_private/unannotated/; no labels): shares are of the part's area, deviations x its diagonal.\n\
-             # Regenerate only for an intended change: ci/check.sh --group all --update\n",
-            &rows,
-        );
-        println!("wrote {}", path.display());
-        println!("  work: {}", work::NOT_IN_AN_UPDATE);
-        return;
+    let rows: Vec<(String, Row)> = measured.into_iter().map(|(n, (r, _, _))| (n, r)).collect();
+    let mut about = String::from("# the extended set, measured by tests/regression.rs: shares of the part's area, deviations x its diagonal\n");
+    for (n, e) in &failed {
+        let _ = writeln!(about, "# {n}\terror: {e}");
     }
-    let (slow, notes) = work::compare("extended", &reference, &times, true);
+    write_baseline(&report, &about, &rows);
+    println!("this run: {}", report.display());
+    let exists = |n: &str| (files_of.contains_key(n) && !hints::skipped(&hints, n)) || (!private && n.starts_with("private/"));
+    let (slow, notes) = work::compare("extended-game", &reference, &times, only.is_none());
     for n in notes {
         println!("  work: {n}");
     }
     if !work::accepting() {
         problems.extend(slow);
     }
-    for (name, _) in &rows {
-        if !base.contains_key(name) {
-            problems.push(format!("{name}: not in the baseline"));
-        }
-    }
-    // a part of this run's groups (by its baseline's triangles) that is no longer there
-    let gone = |n: &str, b: &Row| {
-        !rows.iter().any(|(r, _)| r == n)
-            && !failed.iter().any(|(f, _)| f == n)
-            && !hints::skipped(&hints, n)
-            && (private || !n.starts_with("private/"))
-            && groups::takes(b["triangles"] as u64)
-    };
-    for name in base.iter().filter(|(n, b)| gone(n, b)).map(|(n, _)| n) {
-        problems.push(format!("{name}: in the baseline but not in the extended set's files"));
-    }
     if problems.is_empty()
-        && let Some(p) = work::record("extended", &times, exists, work::accepting())
+        && only.is_none()
+        && let Some(p) = work::record("extended-game", &times, exists, work::accepting())
     {
         println!("  work: recorded in {}", p.display());
     }
-    assert!(
-        problems.is_empty(),
-        "\n{} regression(s) against ci/extended-baseline.tsv:\n  {}\nIf the change is intended, regenerate with \
-         ci/check.sh --group all --update and commit the baseline diff.\n",
-        problems.len(),
-        problems.join("\n  ")
-    );
+    assert!(problems.is_empty(), "\n{} problem(s) in the extended set:\n  {}\n", problems.len(), problems.join("\n  "));
+}
+
+/// The extended set, as ci/regress.sh compares it.
+#[test]
+#[ignore = "run by ci/regress.sh"]
+fn the_results_are_no_worse() {
+    let compare = |n: &str, b: &Row, a: &Row, worse: &mut Vec<String>, _: &mut Vec<String>| worse.extend(compare(n, b, a));
+    common::regress::run(&[common::regress::Table { sets: &["extended"], columns: &COLUMNS, compare: &compare, lost: &|_, _| 0.0 }]);
 }

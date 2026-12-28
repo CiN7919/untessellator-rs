@@ -17,9 +17,9 @@
 
 work_cache="${UNTESSELLATOR_CACHE:-$HOME/.cache/untessellator}/work"
 
-# what decides the work: the sources the tests are built from, the hints, the baselines (they hold the recorded
-# tolerances parts are painted at), the test data's checksums and the gallery's extraction
-work_paths='^(Cargo\.(toml|lock)|build\.rs|rust-toolchain(\.toml)?|\.cargo/.+|src/.+|tests/.+|crates/[^/]+/(Cargo\.toml|build\.rs|src/.+)|ci/hints\.tsv|ci/([a-z]+-)?baseline\.tsv|ci/region/[a-z-]+baseline\.tsv|ci/(testdata|extended)\.sha256|ci/gallery-extract\.sh)$'
+# what decides the work: the sources the tests are built from, the hints, the baseline (it holds the recorded
+# tolerances the test parts are painted at), the test data's checksums and the gallery's extraction
+work_paths='^(Cargo\.(toml|lock)|build\.rs|rust-toolchain(\.toml)?|\.cargo/.+|src/.+|tests/.+|crates/[^/]+/(Cargo\.toml|build\.rs|src/.+)|ci/hints\.tsv|ci/baseline\.tsv|ci/(testdata|extended)\.sha256|ci/gallery-extract\.sh)$'
 work_subs='^(gallery|stls_collection|stls_collection_private)$' # their commits (gitlinks) stand for their files
 
 work_machine() { # the toolchain and the CPU, worked out once per shell

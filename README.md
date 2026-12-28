@@ -176,7 +176,7 @@ its Barriers state; the command line gives none, and the classic flow reads none
 
 `ci/region-check.sh` (not in the gate) scores the regions themselves against every gallery part's STEP faces
 (`tests/gallery/regions.rs`): faces recalled, area partitioned right, noise and parameter errors, against
-`ci/region/gallery-baseline.tsv`.
+the merge base (`ci/regress.sh --regions`).
 
 ### Freeform faces
 
@@ -462,11 +462,11 @@ failing step:
 ```sh
 ci/check.sh                         # the small parts: while working, and what a CI runner runs
 ci/check.sh --group small,medium    # a change to the painting
-ci/check.sh --group all             # a release, or regenerated baselines
+ci/check.sh --group all             # a release, or a regenerated baseline
 ci/check.sh --group medium          # one group alone (any list of small, medium, large; all)
 ci/check.sh --quick                 # without the CLI end to end (while iterating)
 ci/check.sh --freeform              # also the gallery and private parts with freeform STEP faces (left out by default)
-ci/check.sh --group all --update    # regenerate the baselines of the groups run (intended changes only)
+ci/check.sh --group all --update    # regenerate ci/baseline.tsv for the groups run (intended changes only)
 ci/check.sh --update-work           # record work over its limits (only for a slowdown approved)
 ci/check.sh --planes full           # the plane check over every part (simple: a few parts, the default; full with --group all; none)
 GALLERY_ONLY=00005663,p-00000378 ci/check.sh   # some gallery and private parts, after a build, nothing else
@@ -483,10 +483,11 @@ ci/status.sh --group all            # every part
 ci/status.sh --group all --update   # rewrite the file
 ```
 
-`ci/regress.sh` compares the working tree with the commit it comes from, with no baseline kept in git: the gallery and
-the private set painted by both in the NG pipeline, the command line's default (the gate is of the classic one), and the parts that are worse by the gate's own limits listed
-worst first (`tests/gallery/regress.rs`). Results are kept outside the clone, by the content that decides them, so only
-what changed is painted. It runs beside the gate and does not replace it yet:
+`ci/regress.sh` compares the working tree with the commit it comes from, with no baseline kept in git: the gallery, the
+extended set and the private set painted by both, and the parts that are worse listed worst first
+(`tests/common/regress.rs`). Results are kept outside the clone, by the content that decides them, so only what changed
+is painted. The gate runs it on what it painted by the classic pipeline; by itself it paints in the NG pipeline, the
+command line's default:
 
 ```sh
 ci/regress.sh                       # the small parts, against the merge base with origin/master
@@ -516,8 +517,7 @@ Then, for each group, every set's parts of that group:
 4. The extended set, the gallery and the private set, below.
 
 Last, the plane check (`tests/gallery/planes.rs`): the plane detection alone against each part's STEP planes, its report
-written to `ci/planes/simple.txt` or `full.txt`, tracked in git so that a change shows. It fails only when a part cannot
-be read.
+written to `target/planes/simple.txt` or `full.txt`. It fails only when a part cannot be read.
 
 On your own machine every part's work is checked too (`tests/common/work.rs`), never its time:
 - The work is the user-space instructions of the thread a part paints on (a hardware counter on that thread), so
@@ -574,8 +574,8 @@ those the studio matched, and the one-shot parts it missed ("not matched yet": t
 on each group's parts whose STEP faces are all analytic (a part with a B-spline or other freeform face runs only
 with `--freeform`), every part on its own core (and at most 4 million triangles at once, `GALLERY_TRIANGLES`).
 The same test scores the private collection's annotated parts (`stls_collection_private/annotated/`, CAD parts
-from public Onshape documents, each `input.ctm` and `original.step.zst`) where it is checked out. The results are in
-the baselines, `ci/gallery-baseline.tsv` and `ci/private-baseline.tsv`:
+from public Onshape documents, each `input.ctm` and `original.step.zst`) where it is checked out. What is
+scored:
 
 - **The truth** comes from the original STEP (`tests/gallery/step.rs` reads its faces' analytic surfaces).
   - A triangle belongs to the face whose surface holds all three of its corners, within 1e-5 of the diagonal.
@@ -584,28 +584,28 @@ the baselines, `ci/gallery-baseline.tsv` and `ci/private-baseline.tsv`:
     annotated, and is reviewed on its deviation alone.
 - **The scores** are those of `tests/truth.rs`: the clean and typed area shares, and the faces found whole. `counts`
   is 1 when the groups are the original's faces exactly, by number and type: the gallery's own second criterion.
-- **Deviation** is in the baseline too, as for the test parts: worst and RMS (× the diagonal; worse past twice
-  the baseline's, above 1e-7) and the area shares on the surface, doubtful, likely wrong and with no surface. Any
-  doubtful, likely-wrong or surfaceless area where the baseline had none fails.
-- **The gate** compares every part with its set's baseline (`ci/gallery-baseline.tsv`, `ci/private-baseline.tsv`)
+- **Deviation** is compared too, as for the test parts: worst and RMS (× the diagonal; worse past twice
+  what it was, above 1e-7) and the area shares on the surface, doubtful, likely wrong and with no surface. Any
+  doubtful, likely-wrong or surfaceless area where there was none fails.
+- **The gate** compares every part with the same part painted by the merge base (`ci/regress.sh`)
   and fails on anything worse. Each run's table is written to `target/gallery-report.tsv` and
   `target/private-report.tsv`.
 - **To review**: each run ends with the parts worth looking at, worst first: those not painted face for face, or
   with any area doubtful, likely wrong or with no surface. A part painted face for face and on its surfaces is
   never listed, however coarse its mesh and however near the tolerance its vertices. Parts the user has accepted
-  as painted (`ci/reviewed.tsv`) are left off the list, and their baseline rows are still checked.
+  as painted (`ci/reviewed.tsv`) are left off the list, and still compared.
 - **Order and time**: in each group the extended set runs first, then the gallery, then the private set; parts run
-  fewest instructions first and each part's regressions are printed when it is done. Their work is checked like the
+  fewest instructions first and what is worse is said when the group is done. Their work is checked like the
   test parts'.
-- **The extended set** is meshes with no CAD to compare with. The ignored test `extended_against_the_baseline` in
-  `tests/regression.rs` measures them like SampleBracket (counts, deviation, area on the surfaces, outline) against
-  `ci/extended-baseline.tsv`, with the regression test's rules. Its parts:
+- **The extended set** is meshes with no CAD to compare with. The ignored test `extended_painted` in
+  `tests/regression.rs` measures them like SampleBracket (counts, deviation, area on the surfaces, outline),
+  compared with the merge base by the regression test's rules. Its parts:
   - `stls_collection/unannotated/`: gears from Thingiverse, many with involute flanks (no surface of theirs is
     fitted); the hints skip some. They are in the
     [untessellator-rs_stls_collection](https://github.com/romanjumper/untessellator-rs_stls_collection) repository,
     a git submodule that `ci/check.sh` fetches like the gallery (see its README for sources and licenses).
   - `stls_collection_private/`, optional and private: meshes shared without a license to publish them, named
-    `private/<set>/<stem>` in the baseline. `ci/check.sh` fetches it when it can and otherwise skips its parts,
+    `private/<set>/<stem>`. `ci/check.sh` fetches it when it can and otherwise skips its parts,
     as does a clone without access to it (`git clone --recursive` leaves it out: `update = none`).
 
 ## Tests

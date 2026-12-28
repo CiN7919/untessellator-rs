@@ -1,6 +1,6 @@
 //! The regions' quality (crates/untessellator-core/src/painting.rs; experimental): the surfaces the facets lie on,
 //! nothing painted, scored against each gallery part's original STEP faces (labelled as in main.rs). Run it with
-//! `ci/region-check.sh`, against ci/region/gallery-baseline.tsv; not part of ci/check.sh.
+//! `ci/region-check.sh`, which compares it with the commit it comes from; not part of ci/check.sh.
 //!
 //! Per part:
 //! - `faces`, `<kind>_faces`: the true faces, all and by kind (the STEP's; a change means the labelling changed).
@@ -13,10 +13,10 @@
 //!   STEP surface, in tolerances; `axis_err`: the largest axis error (cylinder, cone, torus), in degrees; `angle_err`:
 //!   the largest cone half-angle error, in degrees.
 //!
-//! Anything worse than the baseline fails: fewer faces recalled (in all or of a kind), less area recalled or
-//! partitioned, a parameter error more than ERR_FACTOR times its baseline and above its floor, a changed
-//! face count; and work past its reference (tests/common/work.rs: a part twice its own, the set 1.02 x its total).
-//! Regenerate only for an intended change: `ci/region-check.sh --update`.
+//! Worse than the commit it comes from is (`compare_regions`): fewer faces recalled (in all or of a kind), less area
+//! recalled or partitioned, a parameter error more than ERR_FACTOR times what it was and above its floor, a changed
+//! face count. A run fails on its own for work past its reference (tests/common/work.rs: a part twice its own, the set
+//! 1.02 x its total).
 
 use super::*;
 use untessellator::painting::{Region, surfaces};
@@ -25,7 +25,7 @@ use untessellator::watch::Watch;
 
 /// A region recalls a true face when it holds this share of the face's triangles.
 const RECALL_SHARE: f64 = 0.9;
-/// A parameter error is worse when it grows past this factor of its baseline and its floor.
+/// A parameter error is worse when it grows past this factor of what it was and its floor.
 const ERR_FACTOR: f64 = 2.0;
 const RADIUS_FLOOR: f64 = 0.1;
 const DEGREE_FLOOR: f64 = 0.01;
@@ -33,7 +33,7 @@ const DEGREE_FLOOR: f64 = 0.01;
 const KINDS: [(Kind, &str); 5] =
     [(Kind::Plane, "plane"), (Kind::Cylinder, "cylinder"), (Kind::Cone, "cone"), (Kind::Sphere, "sphere"), (Kind::Torus, "torus")];
 
-const COLUMNS: [&str; 22] = [
+pub const COLUMNS: [&str; 22] = [
     "triangles",
     "faces",
     "recalled",
@@ -61,8 +61,9 @@ const COLUMNS: [&str; 22] = [
 /// The columns that are not compared: the time (the work is checked by work.rs) and what only describes the part.
 const NOT_COMPARED: [&str; 3] = ["seconds", "triangles", "tol_rel"];
 
-fn region_baseline_path() -> PathBuf {
-    root().join("ci/region/gallery-baseline.tsv")
+/// What a run scored.
+fn region_report() -> PathBuf {
+    root().join("target/regions-report.tsv")
 }
 
 /// The axis of a rotational surface (None for a plane or a sphere).
@@ -216,24 +217,7 @@ fn region_table(rows: &BTreeMap<String, Result<Row, String>>) -> String {
     s
 }
 
-fn read_region_baseline() -> BTreeMap<String, Row> {
-    let Ok(text) = std::fs::read_to_string(region_baseline_path()) else {
-        return BTreeMap::new();
-    };
-    let mut lines = text.lines().filter(|l| !l.starts_with('#'));
-    let Some(header) = lines.next() else { return BTreeMap::new() };
-    let cols: Vec<&str> = header.split('\t').skip(1).collect();
-    lines
-        .filter_map(|l| {
-            let mut f = l.split('\t');
-            let name = f.next()?.to_string();
-            let row: Row = cols.iter().zip(f).filter_map(|(c, v)| Some((*COLUMNS.iter().find(|k| *k == c)?, v.parse().ok()?))).collect();
-            Some((name, row))
-        })
-        .collect()
-}
-
-fn compare_regions(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &mut Vec<String>) {
+pub fn compare_regions(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &mut Vec<String>) {
     for c in COLUMNS.iter().filter(|c| !NOT_COMPARED.contains(c)) {
         let (Some(&b), Some(&v)) = (base.get(c), cur.get(c)) else { continue };
         if b == v || (b.is_nan() && v.is_nan()) {
@@ -289,13 +273,12 @@ pub(super) fn each_part<T: Send>(parts: &[String], work: impl Fn(&str) -> T + Sy
 
 #[test]
 #[ignore = "the regions' check: run ci/region-check.sh"]
-fn regions_against_the_baseline() {
+fn regions_scored() {
     let only = std::env::var("GALLERY_ONLY").ok();
     let hints = hints::read(&root().join("ci/hints.tsv"));
     let parts = gallery_parts(only.as_deref(), &hints);
     assert!(!parts.is_empty(), "no parts in {} (run ci/gallery-extract.sh)", cache().display());
     let reference = work::Reference::load("regions");
-    let updating = std::env::var_os("UPDATE_BASELINE").is_some();
     let dir = cache();
     let started = std::time::Instant::now();
     let results = each_part(&parts, |name| {
@@ -328,8 +311,8 @@ fn regions_against_the_baseline() {
         let (f, r) = (sum(&format!("{name}_faces")), sum(&format!("{name}_recalled")));
         println!("  {name:<9} {r:>6} of {f:>6} recalled ({:.1}%)", 100.0 * r / f.max(1.0));
     }
-    let report = root().join("target/region-report.tsv");
-    let _ = std::fs::write(&report, region_table(&results));
+    let report = region_report();
+    std::fs::write(&report, region_table(&results)).unwrap();
     println!("this run: {}", report.display());
 
     let errors: Vec<String> = results.iter().filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}"))).collect();
@@ -338,48 +321,17 @@ fn regions_against_the_baseline() {
         println!("  work: {n}");
     }
     let exists = |n: &str| parts.iter().any(|p| p == n);
-    if updating {
-        assert!(only.is_none(), "not writing a baseline from a GALLERY_ONLY run");
-        assert!(errors.is_empty(), "parts failed, not writing a baseline:\n{}", errors.join("\n"));
-        assert!(slow.is_empty() || work::accepting(), "{}", work::refused(&slow));
-        std::fs::write(region_baseline_path(), region_table(&results)).unwrap();
-        println!("wrote {}", region_baseline_path().display());
-        work::record("regions", &times, exists, work::accepting());
-        return;
-    }
-    let base = read_region_baseline();
-    let (mut worse, mut notes) = (errors, Vec::new());
+    let mut problems = errors;
     if !work::accepting() {
-        worse.extend(slow.iter().map(|w| format!("work: {w}")));
+        problems.extend(slow.iter().map(|w| format!("work: {w}")));
     }
-    for (name, r) in &results {
-        let Ok(row) = r else { continue };
-        match base.get(name) {
-            Some(b) => compare_regions(name, b, row, &mut worse, &mut notes),
-            None => worse.push(format!("{name}: not in the baseline")),
-        }
-    }
-    if only.is_none() {
-        for name in base.keys().filter(|n| !results.contains_key(*n) && !hints::skipped(&hints, n)) {
-            worse.push(format!("{name}: in the baseline but not in the gallery"));
-        }
-    }
-    if !notes.is_empty() {
-        println!("\n{} change(s), not worse:\n  {}", notes.len(), notes.join("\n  "));
-    }
-    if worse.is_empty()
+    if problems.is_empty()
         && only.is_none()
         && let Some(p) = work::record("regions", &times, exists, work::accepting())
     {
         println!("  work: recorded in {}", p.display());
     }
-    assert!(
-        worse.is_empty(),
-        "\n{} regression(s) against ci/region/gallery-baseline.tsv:\n  {}\nIf the change is intended, regenerate with \
-         ci/region-check.sh --update and commit the baseline diff.\n",
-        worse.len(),
-        worse.join("\n  ")
-    );
+    assert!(problems.is_empty(), "\n{} problem(s) in the regions:\n  {}\n", problems.len(), problems.join("\n  "));
 }
 
 /// The tolerances (x the diagonal) the sweep regions each part at, beside the recorded one and the truth's.
@@ -388,7 +340,7 @@ const SWEEP: [f64; 8] = [1e-5, 1.5e-5, 2e-5, 3e-5, 5e-5, 1e-4, 2e-4, 5e-4];
 /// Whether the regions' tolerance is right, against the STEP: each annotated part's real precision (each facet's
 /// distance to the nearest of its STEP's surfaces, the 99.9th percentile over the facets within 1e-3 x the diagonal
 /// of one: farther ones lie on freeform faces), and its regions' painting scored at each tolerance of SWEEP, at the one
-/// recorded in the region baseline, and just above the real precision. Writes
+/// of the last ci/region-check.sh, and just above the real precision. Writes
 /// target/region-tolerance.tsv: `cargo test --release --test gallery -- --ignored --nocapture
 /// regions::regions_tolerance_sweep` (GALLERY_ONLY as above).
 #[test]
@@ -397,7 +349,7 @@ fn regions_tolerance_sweep() {
     let only = std::env::var("GALLERY_ONLY").ok();
     let hints = hints::read(&root().join("ci/hints.tsv"));
     let parts = gallery_parts(only.as_deref(), &hints);
-    let recorded = hints::recorded_tolerances(&region_baseline_path());
+    let recorded = hints::recorded_tolerances(&region_report());
     let dir = cache();
     // per part: real precision (rel), recorded tol, truth tol, then (tol, whole, counts) at each
     type Sweep = (f64, f64, f64, Vec<(f64, f64, f64)>);

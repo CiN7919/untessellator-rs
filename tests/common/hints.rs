@@ -153,3 +153,29 @@ pub fn paint(
     let painted = untessellator::painting::painted(mesh, &regions, &watch).map_err(&why)?;
     Ok((painted, watch.peak(), settings.face_tol()))
 }
+
+/// Whether this run paints by the NG pipeline, the command line's default, not the classic one the gate is of
+/// (GALLERY_FLOW=ng: ci/regress.sh).
+pub fn ng() -> bool {
+    std::env::var("GALLERY_FLOW").is_ok_and(|f| f == "ng")
+}
+
+/// The mesh as the NG pipeline paints it, `tol` as `--tol`, within the memory quota and the work budget `paint`
+/// keeps to: the mesh with its tolerances, the painting, the most memory held and the face tolerance.
+pub fn paint_ng(
+    mesh: Mesh,
+    tol: Option<f64>,
+) -> Result<(Mesh, untessellator::painting::Painted, usize, untessellator::measurements::FaceTol), String> {
+    use untessellator::pipeline::{Flow, Options, untessellate};
+    use untessellator::watch::{Error, Watch, default_quota};
+    let triangles = mesh.count;
+    let budget = super::work::budget(triangles).map(super::work::Budget::start);
+    let spent = || budget.as_ref().is_some_and(|b| b.spent());
+    let watch = Watch::new(&spent, &|_| {}).with_quota(default_quota(triangles));
+    let options = Options { tol, settings: Default::default(), solid: false, flow: Flow::Ng, barriers: None, bodies: false };
+    let done = untessellate(mesh, &options, &watch).map_err(|e| match (&e, &budget) {
+        (Error::Cancelled, Some(b)) => b.why(triangles),
+        _ => e.to_string(),
+    })?;
+    Ok((done.mesh, done.painted, watch.peak(), done.settings.face_tol()))
+}

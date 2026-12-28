@@ -73,7 +73,7 @@ A workspace (see README, Crates); keep each to its part:
   surface: a patch (`patches.md`) is made by hand only.
   Besides the painting's checks, `ci/region-check.sh` (not in the gate) scores the regions themselves against every
   gallery part's STEP faces (`tests/gallery/regions.rs`: faces recalled, area partitioned right, noise, parameter
-  errors) against `ci/region/gallery-baseline.tsv`; that baseline follows the same rules as the others. Run it after
+  errors) against the merge base (`ci/regress.sh --regions`), by the same rules as the other sets. Run it after
   any change to `painting.rs`.
 - the root `untessellator`: the command-line tools (argument parsing, files, progress, summaries) and the
   re-exporting library; the tests, the example and the CI scripts live here.

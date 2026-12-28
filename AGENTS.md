@@ -22,7 +22,7 @@ where skills are not loaded by themselves). It holds the table of which checks c
 ci/check.sh --quick                 # while iterating (no CLI step)
 ci/check.sh                         # the small parts: what GitHub runs on a pull request
 ci/check.sh --group small,medium    # a change to the painting
-ci/check.sh --group all             # a release, regenerated baselines, or when asked: slow
+ci/check.sh --group all             # a release, a regenerated baseline, or when asked: slow
 ```
 
 - Run the least that covers the change, not the whole gate by habit. Documents alone: no checks.
@@ -68,7 +68,10 @@ the regions' own tolerances, not `tol=` hints. Core comments explain geometry, n
 
 ## Baselines, work, hints: what needs approval
 
-- Never edit a baseline (`ci/*baseline.tsv`) by hand; never regenerate one to make a failure go away. Regenerate
+- The test parts have a baseline, `ci/baseline.tsv`. The other sets have none: `ci/regress.sh` compares them with the
+  merge base (in the gate by the classic pipeline, by itself by NG). What is worse there is approved as below, and the
+  commit says so with the trailer `Regress-accepted: <why>`; never write it without the user's approval.
+- Never edit the baseline by hand; never regenerate it to make a failure go away. Regenerate
   only for an intended improvement (`ci/check.sh --group all --update`), commit it with the change, and say which
   numbers moved and why.
 - A trade-off (some parts better, some worse) needs the user's approval, except worst/RMS deviation rising by less
@@ -77,7 +80,7 @@ the regions' own tolerances, not `tol=` hints. Core comments explain geometry, n
 - Speed is judged by work, never time: the gate counts each painting part's user-space instructions and compares
   them with a reference cached outside the clone (the nearest ancestor's record). A set above 1.02x its reference
   fails, a part above 2x; a set above 1.02x needs the user's approval or another solution, never a new record to get
-  a slower change through. `--update` writes baselines, not work; `--update-work` records work over a limit, and is
+  a slower change through. `--update` writes the baseline, not work; `--update-work` records work over a limit, and is
   only for a slowdown the user approved. Changing a work budget (5.8e10 / 1.2e11 / 3.5e11 instructions by group)
   needs approval. `ci/perf.sh` compares two arbitrary builds, or records functions (`--record`), on request only.
 - Adding, changing or removing a hint in `ci/hints.tsv` needs approval; never one that hides a regression.

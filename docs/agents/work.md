@@ -15,10 +15,10 @@ the closure, over five runs of the test parts in a row. Between the gate's runs 
 moves with what the process did before and beside the part, likely the allocator's state). That is far within the
 limits, so no slack is added.
 - **The reference** is a record of each part's count, cached outside every clone, never in git:
-  `${UNTESSELLATOR_CACHE:-~/.cache/untessellator}/work/<key>/<set>.tsv` (`testdata`, `extended`, `gallery`,
+  `${UNTESSELLATOR_CACHE:-~/.cache/untessellator}/work/<key>/<set>.tsv` (`testdata`, `extended-game`, `gallery`,
   `private`, `regions`). The key (`ci/work.sh`) is the content that decides the work: the files the tests are built
-  from (`Cargo.*`, `src/`, `tests/`, each crate's `Cargo.toml` and `src/`), `ci/hints.tsv`, the baselines (the
-  tolerances they record), the test data's checksums, the submodules' commits, `ci/gallery-extract.sh`; then the
+  from (`Cargo.*`, `src/`, `tests/`, each crate's `Cargo.toml` and `src/`), `ci/hints.tsv`, `ci/baseline.tsv` (the
+  tolerances it records), the test data's checksums, the submodules' commits, `ci/gallery-extract.sh`; then the
   toolchain (`rustc -vV`) and the CPU. Clones with the same content share a record; a doc edit keeps it.
   The reference is the "before": a part's count in the record of the nearest first-parent ancestor commit (of other
   content) that has it; `ci/check.sh` passes them nearest first. This content's own record is used for a part only
@@ -28,13 +28,12 @@ limits, so no slack is added.
   reference's; a part fails above 2 x its own and is noted above 1.25 x. The gate prints, per set, the ratio, the
   commit the reference is from and the parts that moved most. A `GALLERY_ONLY` run checks the parts, not the total.
 - **Recording**: a run of a whole set that fails nothing records its parts under its own key, keeping the parts it did
-  not run (another group's). `--update` writes baselines, not work: the gallery, the private set and the regions
-  are checked as in any run, and over a limit the update fails with the ratio and writes nothing; the test parts and
-  the extended set paint without their recorded tolerances in an update (the tolerance game, `hints::paint`), so
-  their work there is not a run's: neither compared nor recorded, the run after the update checks it. Only
+  not run (another group's). `--update` writes the test parts' baseline, not work: they paint without their recorded
+  tolerances in an update (the tolerance game, `hints::paint`), so their work there is not a run's: neither compared
+  nor recorded, the run after the update checks it. The other sets are checked as in any run. Only
   `--update-work` (`UPDATE_WORK=1`, also in `ci/region-check.sh`) records work over a limit, its parts marked
   accepted (later passing runs keep the mark): it is for a slowdown the user approved, and for nothing else; for the
-  test parts and the extended set, use it in a run without `--update`. Gates recording at once merge under a lock
+  test parts, use it in a run without `--update`. Gates recording at once merge under a lock
   and write whole files, renamed into place.
 - **Budgets**: every part has a fixed work budget, by its group: 5.8e10 instructions small, 1.2e11 medium, 3.5e11 large
   (`tests/common/work.rs`: the old 10, 20 and 60 CPU-seconds at the rate of the machine they were set on, the sets'
@@ -44,11 +43,12 @@ limits, so no slack is added.
   and 60 CPU-seconds of the part's thread. `UNTESSELLATOR_CPU_BUDGET=off` lifts them for a run that looks at a slow part
   on purpose. A part over its budget is a processing problem to solve; changing a budget needs the user's approval, like
   a hint.
-- A part stopped by a limit (its work budget or its memory quota) does not stop an update: its baseline row is
+- A part stopped by a limit (its work budget or its memory quota) of the test parts does not stop an update: its baseline row is
   written empty (its triangles, every other column 0: 0%, no group). Against an empty row, a part still over its
   limit is a note, not a regression, and one that paints again is a note ("paints now"), not compared: regenerate
   to record it. A part with real numbers that runs into a limit is a regression. Any other error of a part (a
-  validator bug, a mesh not of its STEP) still stops an update.
+  validator bug, a mesh not of its STEP) still stops an update. In the other sets such a part is told, and
+  `ci/regress.sh` fails it when it painted before.
 - **Hangs**, never load: the tests' watchdog stops the run (a `TIMEOUT:` line, exit code 124) when a part's thread
   has done no work for 120 s of the wall clock (asleep, deadlocked: load slows a thread, never stops it) or has done
   more than its ceiling (a loop that never asks its watch): 3 x its budget; for the regions, which paint with no
@@ -67,6 +67,6 @@ limits, so no slack is added.
   the unit tests locally before sending a change to patches.
 
 A set total above 1.02 x its reference needs the user's approval or another solution: never record again, nor use
-`--update-work`, to get a slower change through without it. Nothing here is in git: the reports (`ci/coverage/`,
-`ci/planes/`) keep no time and no count, so a run that changes no result leaves the tree clean; the times are printed
+`--update-work`, to get a slower change through without it. Nothing here is in git: the reports (`target/coverage/`,
+`target/planes/`) keep no time and no count, so a run that changes no result leaves the tree clean; the times are printed
 only.

@@ -15,8 +15,9 @@
 //! annotated. It gets no true faces (`labelled` 0, `faces` 0; clean, typed, whole and counts 0), is left out of the
 //! face scores in the summary, and is reviewed on its deviation alone; the rest is compared as for any part.
 //!
-//! Results are compared with each set's baseline (ci/gallery-baseline.tsv, ci/private-baseline.tsv): anything worse
-//! fails. After an intended change: `ci/check.sh --group all --update`, then commit the baseline diff with it.
+//! A set's run fails on a part that fails, a validator's bug and work over its limits, and writes what it scored to
+//! target/<set>-report.tsv. Whether that is worse than the commit it comes from is ci/regress.sh's to say (regress.rs),
+//! which ci/check.sh runs on it.
 
 #[path = "../common/groups.rs"]
 mod groups;
@@ -24,6 +25,7 @@ mod groups;
 mod hints;
 mod planes;
 mod regions;
+#[path = "../common/regress.rs"]
 mod regress;
 mod seams;
 #[path = "../common/shared.rs"]
@@ -122,45 +124,31 @@ fn cache() -> PathBuf {
 }
 
 /// A set of parts scored against their original STEP, each in a folder of its own (`<dir>/<id>/`, step::mesh_path
-/// and step::read_original), against a baseline and times of its own.
+/// and step::read_original), with a report and a work record of its own.
 struct Set {
     /// Named in messages and as the total's time.
     name: &'static str,
     /// The folder of the parts' folders, from the repository's root (the gallery's: cache()).
     dir: &'static str,
-    /// ci/<baseline>; the name of its work record (tests/common/work.rs).
-    baseline: &'static str,
+    /// The name of its work record (tests/common/work.rs) and of its report.
     work: &'static str,
-    /// The baseline's comment lines, saying what it is.
-    about: &'static str,
 }
 
 impl Set {
     fn dir(&self) -> PathBuf {
         if self.dir.is_empty() { cache() } else { root().join(self.dir) }
     }
-    fn baseline(&self) -> PathBuf {
-        hints::ci_file(self.baseline)
+    /// What a run scored: target/<set>-report.tsv.
+    fn report(&self) -> PathBuf {
+        root().join(format!("target/{}-report.tsv", self.work))
     }
 }
 
 /// The gallery's parts, extracted from the `gallery` submodule by ci/gallery-extract.sh.
-const GALLERY: Set = Set {
-    name: "gallery",
-    dir: "",
-    baseline: "gallery-baseline.tsv",
-    work: "gallery",
-    about: "the gallery submodule's parts against their original STEP",
-};
+const GALLERY: Set = Set { name: "gallery", dir: "", work: "gallery" };
 
 /// The private collection's annotated parts (stls_collection_private/annotated/, an optional submodule).
-const PRIVATE: Set = Set {
-    name: "private set",
-    dir: "stls_collection_private/annotated",
-    baseline: "private-baseline.tsv",
-    work: "private",
-    about: "stls_collection_private/annotated/'s parts against their original STEP",
-};
+const PRIVATE: Set = Set { name: "private set", dir: "stls_collection_private/annotated", work: "private" };
 
 /// Triangles painted at once, at most (GALLERY_TRIANGLES; a larger part paints alone): a large part holds hundreds
 /// of bytes a triangle, so a few at once fill the memory.
@@ -382,38 +370,15 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
     row
 }
 
-/// Whether this run paints by the NG pipeline, the command line's default, not the classic one the baselines are of
-/// (GALLERY_FLOW=ng: ci/regress.sh, which compares with no baseline).
-fn ng() -> bool {
-    std::env::var("GALLERY_FLOW").is_ok_and(|f| f == "ng")
-}
-
-/// The mesh as the NG pipeline paints it, `tol` as `--tol`, within the memory quota and the work budget hints::paint
-/// keeps to: the mesh with its tolerances, the painting, the most memory held and the face tolerance.
-fn paint_ng(mesh: Mesh, tol: Option<f64>) -> Result<(Mesh, Painted, usize, untessellator::measurements::FaceTol), String> {
-    use untessellator::pipeline::{Flow, Options, untessellate};
-    use untessellator::watch::{Error, Watch, default_quota};
-    let triangles = mesh.count;
-    let budget = work::budget(triangles).map(work::Budget::start);
-    let spent = || budget.as_ref().is_some_and(|b| b.spent());
-    let watch = Watch::new(&spent, &|_| {}).with_quota(default_quota(triangles));
-    let options = Options { tol, settings: Default::default(), solid: false, flow: Flow::Ng, barriers: None, bodies: false };
-    let done = untessellate(mesh, &options, &watch).map_err(|e| match (&e, &budget) {
-        (Error::Cancelled, Some(b)) => b.why(triangles),
-        _ => e.to_string(),
-    })?;
-    Ok((done.mesh, done.painted, watch.peak(), done.settings.face_tol()))
-}
-
 fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<f64>) -> Result<Row, String> {
     let mut mesh = Mesh::new(stl::load(&step::mesh_path(dir).ok_or("no input.stl or input.ctm")?)?)?;
     let name = dir.file_name().unwrap().to_string_lossy();
     hints::apply(hints, &name, &mut mesh);
     let text = step::read_original(dir)?;
     let truth = label(&mesh, &step::parse(&text)?)?;
-    let (painted, memory, face_tol) = if ng() {
+    let (painted, memory, face_tol) = if hints::ng() {
         let tol = hints.get(name.as_ref()).and_then(|h| h.tol);
-        let (m, painted, memory, face_tol) = paint_ng(mesh, tol)?;
+        let (m, painted, memory, face_tol) = hints::paint_ng(mesh, tol)?;
         mesh = m;
         (painted, memory, face_tol)
     } else {
@@ -442,14 +407,6 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<
     // the most memory held at once, in bytes a triangle (watch.rs, the ledger)
     row.insert("memory", (memory as f64 / mesh.count.max(1) as f64).round());
     Ok(row)
-}
-
-/// A set's baseline; empty when it does not exist yet.
-fn read_baseline(path: &Path) -> BTreeMap<String, Row> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return BTreeMap::new();
-    };
-    shared::parse_baseline(&text, &COLUMNS, "gallery baseline")
 }
 
 fn table(rows: &BTreeMap<String, Result<Row, String>>, header: &str) -> String {
@@ -643,14 +600,14 @@ fn the_counter_counts_the_threads_own_work() {
 
 #[test]
 #[ignore = "slow: run ci/check.sh"]
-fn gallery_against_the_baseline() {
+fn gallery_painted() {
     run_set(&GALLERY);
 }
 
-/// The private set where it is checked out; without it, nothing (its rows stay in its baseline).
+/// The private set where it is checked out; without it, nothing.
 #[test]
 #[ignore = "slow: run ci/check.sh"]
-fn private_against_the_baseline() {
+fn private_painted() {
     if !PRIVATE.dir().is_dir() {
         println!("note: {} is not checked out: the private set is skipped", PRIVATE.dir);
         return;
@@ -659,8 +616,7 @@ fn private_against_the_baseline() {
 }
 
 /// Paints and scores the parts of `set` this run takes (GALLERY_ONLY, the size groups and the analytic filter:
-/// tests/common/groups.rs), and compares them with its baseline; with UPDATE_BASELINE, rewrites their rows (a
-/// GALLERY_ONLY run never writes).
+/// tests/common/groups.rs) and writes the set's report. A GALLERY_ONLY run (an empty one: every part) records no work.
 fn run_set(set: &Set) {
     let dir = set.dir();
     let only = std::env::var("GALLERY_ONLY").ok();
@@ -683,19 +639,14 @@ fn run_set(set: &Set) {
         .collect();
     if parts.is_empty() {
         println!("no {} part in this run's groups{}", set.name, groups::label());
+        std::fs::write(set.report(), "# no parts in this run's groups\n").unwrap();
         return;
     }
     let size: BTreeMap<String, u64> = parts.iter().map(|(t, n)| (n.clone(), *t)).collect();
     let reference = work::Reference::load(set.work);
-    let updating = std::env::var_os("UPDATE_BASELINE").is_some();
-    assert!(!ng() || (only.is_some() && !updating), "the baselines are the classic pipeline's: GALLERY_FLOW=ng is ci/regress.sh's");
-    // regenerating the whole set: the old baseline is not compared with (it may have other columns); some of it: its
-    // other rows are kept
-    let base = if updating { BTreeMap::new() } else { read_baseline(&set.baseline()) };
-    let old = if updating && groups::subset() { read_baseline(&set.baseline()) } else { BTreeMap::new() };
-    // every part plays the tolerance game (painting::calibrate) as when its row was written, never its recorded
-    // tolerance: a part painted at the recorded one comes out unlike the game's on some parts
-    // fewest instructions first, so a problem shows up early; each part's regressions are printed when it is done
+    assert!(!hints::ng() || only.is_some(), "the work's record is the classic pipeline's: GALLERY_FLOW=ng is ci/regress.sh's");
+    // every part plays the tolerance game (painting::calibrate)
+    // fewest instructions first, so a problem shows up early
     reference.fewest_first(&mut parts);
     let workers = std::env::var("GALLERY_JOBS")
         .ok()
@@ -729,13 +680,6 @@ fn run_set(set: &Set) {
                     *painting.0.lock().unwrap() -= t;
                     painting.1.notify_all();
                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                    if let (Ok(row), Some(b), false) = (&r, base.get(name).filter(|b| !shared::is_empty_row(b)), updating) {
-                        let (mut worse, mut notes) = (Vec::new(), Vec::new());
-                        compare(name, b, row, &mut worse, &mut notes);
-                        for w in worse {
-                            eprintln!("  REGRESSION {w}");
-                        }
-                    }
                     match &r {
                         Ok(row) => eprintln!(
                             "[{n:>3}/{}] {name:<16} {:>6} tris {:>4} faces {:>4} groups  whole {:>4}  clean {:5.1}%  {}{}",
@@ -764,7 +708,7 @@ fn run_set(set: &Set) {
     // the face scores over the annotated parts only (not a STEP that is a mesh or has no faces)
     let ok: Vec<&Row> = all_ok.iter().copied().filter(|r| r["labelled"] > 0.0).collect();
     let sum = |k: &str| ok.iter().map(|r| r[k]).sum::<f64>();
-    // the run's coverage, from its totals to the end, printed and kept for ci/coverage/ (coverage_file); what
+    // the run's coverage, from its totals to the end, printed and kept (coverage_file); what
     // depends on the machine (times, counts) is printed only, so a run that changes no result leaves the file
     println!("\n{}: {} parts in {:.0} s of the wall clock", set.name, results.len(), started.elapsed().as_secs_f64());
     let mut coverage = String::new();
@@ -789,13 +733,13 @@ fn run_set(set: &Set) {
         results.len() - all_ok.len()
     ));
     let header = format!(
-        "# Deep CI baseline for tests/gallery ({}):\n\
-         # shares of the labelled area; whole and faces are faces, counts 1 when groups match the STEP's faces by\n\
-         # number and type. Regenerate only for an intended change: ci/check.sh --group all --update\n",
-        set.about
+        "# {}, scored by tests/gallery ({} pipeline): shares of the labelled area; whole and faces are faces, counts 1\n\
+         # when groups match the STEP's faces by number and type\n",
+        set.name,
+        if hints::ng() { "NG" } else { "classic" }
     );
-    let report = root().join(format!("target/{}-report.tsv", set.baseline.trim_end_matches("-baseline.tsv")));
-    let _ = std::fs::write(&report, table(&results, &header));
+    let report = set.report();
+    std::fs::write(&report, table(&results, &header)).unwrap();
     // the parts to look at: not the original's faces, or with area doubtful, likely wrong or with no surface
     let review = review(&results);
     if !review.is_empty() {
@@ -803,97 +747,38 @@ fn run_set(set: &Set) {
     }
     println!("this run: {}", report.display());
 
-    // a part not painted this run that is still in the set
-    let ran = |n: &str| results.contains_key(n);
     let exists = |n: &str| all.iter().any(|(_, a)| a == n);
-    // a part a limit stopped (its work budget, its memory quota) gets an empty baseline row, and against an empty row
-    // it is no failure: any other error is one
-    let limited = |n: &str, e: &str| shared::over_a_limit(e) && (updating || base.get(n).is_some_and(shared::is_empty_row));
-    let errors: Vec<String> = results.iter().filter_map(|(n, r)| r.as_ref().err().filter(|e| !limited(n, e)).map(|e| format!("{n}: {e}"))).collect();
-    // for the coverage file the kind of limit only (its numbers move with the machine); the numbers are printed
-    let stopped: Vec<String> = results
-        .iter()
-        .filter_map(|(n, r)| r.as_ref().err().filter(|e| limited(n, e)).map(|e| (n, e)))
-        .map(|(n, e)| {
-            println!("  {n}: {e}");
-            format!("{n}: {}", shared::limit_kind(e))
-        })
-        .collect();
+    // a part a limit stopped (its work budget, its memory quota) is told, and any other error fails: whether the limit is
+    // new to it, ci/regress.sh sees
+    let errors: Vec<String> =
+        results.iter().filter_map(|(n, r)| r.as_ref().err().filter(|e| !shared::over_a_limit(e)).map(|e| format!("{n}: {e}"))).collect();
+    let stopped: Vec<String> =
+        results.iter().filter_map(|(n, r)| r.as_ref().err().filter(|e| shared::over_a_limit(e)).map(|e| format!("{n}: {e}"))).collect();
     // the work: printed, never in the coverage file; the set's total only for a run of all its parts in these groups
     let (slow, work_notes) = work::compare(set.name, &reference, &times, only.is_none());
     for n in &work_notes {
         println!("  work: {n}");
     }
-    if updating {
-        assert!(only.is_none(), "not writing a baseline from a GALLERY_ONLY run");
-        assert!(errors.is_empty(), "parts failed, not writing a baseline:\n{}", errors.join("\n"));
-        assert!(slow.is_empty() || work::accepting(), "{}", work::refused(&slow));
-        let mut rows = results.clone();
-        for (name, r) in rows.iter_mut() {
-            if r.as_ref().is_err() {
-                *r = Ok(shared::empty_row(&COLUMNS, size[name] as f64));
-            }
-        }
-        rows.extend(groups::kept(&old, ran, exists).into_iter().map(|(n, r)| (n, Ok(r))));
-        std::fs::write(set.baseline(), table(&rows, &header)).unwrap();
-        if !stopped.is_empty() {
-            say(format!("\n{} part(s) over a limit, written as empty rows (0%):\n  {}", stopped.len(), stopped.join("\n  ")));
-        }
-        say(format!("wrote ci/{}", set.baseline));
-        write_coverage(set, only.is_none(), &coverage);
-        work::record(set.work, &times, exists, work::accepting());
-        return;
-    }
-    let (mut worse, mut notes) = (errors, Vec::new());
+    let mut problems = errors;
     if !work::accepting() {
-        worse.extend(slow.iter().map(|w| format!("work: {w}")));
+        problems.extend(slow.iter().map(|w| format!("work: {w}")));
     }
-    notes.extend(stopped.iter().map(|e| format!("{e} (still: its baseline row is empty)")));
-    for (name, r) in &results {
-        let Ok(row) = r else { continue };
-        match base.get(name) {
-            // it paints now: nothing to compare with an empty row (regenerate the baseline to record it)
-            Some(b) if shared::is_empty_row(b) => notes.push(format!("{name}: paints now (its baseline row is empty)")),
-            Some(b) => compare(name, b, row, &mut worse, &mut notes),
-            None => worse.push(format!("{name}: not in the baseline")),
-        }
-    }
-    // a part of this run's groups (by its baseline's triangles) that is no longer in the set
-    if only.is_none() {
-        for (name, _) in base.iter().filter(|(n, b)| !exists(n) && !hints::skipped(&hints, n) && groups::takes(b["triangles"] as u64)) {
-            worse.push(format!("{name}: in the baseline but not in the {}", set.name));
-        }
-    }
-    if !notes.is_empty() {
-        say(format!("\n{} change(s), not worse:\n  {}", notes.len(), notes.join("\n  ")));
-    }
-    if worse.is_empty() {
-        say("\nno regression".to_string());
-    } else {
-        say(format!("\n{} regression(s) against ci/{}:\n  {}", worse.len(), set.baseline, worse.join("\n  ")));
+    if !stopped.is_empty() {
+        say(format!("\n{} part(s) over a limit:\n  {}", stopped.len(), stopped.join("\n  ")));
     }
     write_coverage(set, only.is_none(), &coverage);
-    if worse.is_empty()
+    if problems.is_empty()
         && only.is_none()
         && let Some(p) = work::record(set.work, &times, exists, work::accepting())
     {
         println!("  work: recorded in {}", p.display());
     }
-    assert!(
-        worse.is_empty(),
-        "\n{} regression(s) against ci/{}:\n  {}\nIf the change is intended, regenerate with \
-         ci/check.sh --group all --update and commit the baseline diff.\n",
-        worse.len(),
-        set.baseline,
-        worse.join("\n  ")
-    );
+    assert!(problems.is_empty(), "\n{} problem(s) in the {}:\n  {}\n", problems.len(), set.name, problems.join("\n  "));
 }
 
-/// The file a set's coverage for this run's groups is kept in: ci/coverage/<set>-<groups>.txt (tracked by git, so
-/// a change's effect on the sets shows in its diff).
+/// The file a set's coverage for this run's groups is kept in: target/coverage/<set>-<groups>.txt.
 fn coverage_file(set: &Set) -> PathBuf {
-    let stem = set.baseline.trim_end_matches("-baseline.tsv");
-    root().join(format!("ci/coverage/{stem}-{}.txt", groups::file_label()))
+    root().join(format!("target/coverage/{}-{}.txt", set.work, groups::file_label()))
 }
 
 /// Writes `coverage` (a run's totals to its end) to the set's coverage file, for a run of whole groups (`whole`: no
@@ -916,4 +801,15 @@ fn write_coverage(set: &Set, whole: bool, coverage: &str) {
 /// is kept (its run reports it).
 fn analytic(dir: &Path) -> bool {
     step::read_original(dir).and_then(|t| step::parse(&t)).map_or(true, |s| groups::all_analytic(&s.face_types))
+}
+
+/// This program's sets, as ci/regress.sh compares them.
+#[test]
+#[ignore = "run by ci/regress.sh"]
+fn the_results_are_no_worse() {
+    let worst = |b: &Row, a: &Row| (b["whole"] - a["whole"]).max(0.0);
+    let scored = regress::Table { sets: &["gallery", "private"], columns: &COLUMNS, compare: &compare, lost: &worst };
+    let lost = |b: &Row, a: &Row| (b["recalled"] - a["recalled"]).max(0.0);
+    let regions = regress::Table { sets: &["regions"], columns: &regions::COLUMNS, compare: &regions::compare_regions, lost: &lost };
+    regress::run(&[scored, regions]);
 }

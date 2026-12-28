@@ -1,13 +1,13 @@
 //! The plane detection (PD: crates/untessellator-core/src/plane_detection.rs) against the planes of each part's
 //! original STEP, the gallery's and the private set's: each part's facets labelled with their STEP faces (as in
 //! main.rs), its planes detected alone (no painting) as the painting's first stage detects them (every facet but the
-//! degenerate, the detection's default settings, at the tolerance the part was painted with), and its STEP planes found
+//! degenerate, the detection's default settings, at the tolerance its bends show, before the tolerance game), and its STEP planes found
 //! counted. A STEP plane is found when one detected plane holds FOUND_SHARE of its facets.
 //!
-//! Two runs, each writing its report into a git-tracked file (so a change shows in the diff):
+//! Two runs, each writing its report into a file:
 //! - `planes_simple`: the ten parts of ci/planes/simple-parts.txt (4 small, 4 medium, 2 large), into
-//!   ci/planes/simple.txt; ci/check.sh runs it every time (before every commit).
-//! - `planes_full`: every gallery and private part, into ci/planes/full.txt; ci/check.sh runs it with `--group all`
+//!   target/planes/simple.txt; ci/check.sh runs it every time (before every commit).
+//! - `planes_full`: every gallery and private part, into target/planes/full.txt; ci/check.sh runs it with `--group all`
 //!   (or `--planes full`).
 //!
 //! The report: the STEP planes found of all (in all, by group and by set), the planes detected and of those the
@@ -71,16 +71,13 @@ struct Planes {
     total: f64,
 }
 
-/// The sets' folders and the tolerances their baselines recorded (the tolerance each part was painted with).
-fn sets() -> [(&'static str, PathBuf, BTreeMap<String, f64>); 2] {
-    [
-        ("gallery", GALLERY.dir(), hints::recorded_tolerances(&GALLERY.baseline())),
-        ("private", PRIVATE.dir(), hints::recorded_tolerances(&PRIVATE.baseline())),
-    ]
+/// The sets' folders.
+fn sets() -> [(&'static str, PathBuf); 2] {
+    [("gallery", GALLERY.dir()), ("private", PRIVATE.dir())]
 }
 
 /// One part, on the calling thread.
-fn plane_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<f64>) -> Result<Planes, String> {
+fn plane_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<Planes, String> {
     let mesh_path = step::mesh_path(dir).ok_or("no input.stl or input.ctm")?;
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (result, total) = work::on_one_thread(|| -> Result<(Planes, work::Spent), String> {
@@ -95,18 +92,12 @@ fn plane_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Optio
         if truth.kind.is_empty() {
             return Err(LEFT_UNANNOTATED.into());
         }
-        // the tolerance the part was painted with (hints::paint): its baseline's, or (none recorded) the bends'
-        // (without the tolerance game, which paints)
-        let untold = mesh.on_rel <= untessellator::measurements::PREFLIGHT_DEV;
-        match recorded {
-            Some(r) => mesh.on_rel = r,
-            None if untold => {
-                let (_, both) = untessellator::bends::auto_tolerances(&mesh, &Watch::none()).map_err(|e| e.to_string())?;
-                if let Some((point, _)) = both {
-                    mesh.set_tolerance(point)?;
-                }
+        // the bends' tolerance, where no hint set one (without the tolerance game, which paints)
+        if mesh.on_rel <= untessellator::measurements::PREFLIGHT_DEV {
+            let (_, both) = untessellator::bends::auto_tolerances(&mesh, &Watch::none()).map_err(|e| e.to_string())?;
+            if let Some((point, _)) = both {
+                mesh.set_tolerance(point)?;
             }
-            None => {}
         }
         // the facets the first stage reads: all but the degenerate (no region holds any before it)
         let free: Vec<usize> = (0..mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
@@ -155,7 +146,7 @@ fn plane_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Optio
 /// Every part of both sets (but those ci/hints.tsv skips), sorted.
 fn every_part(hints: &BTreeMap<String, hints::Hint>) -> Vec<Part> {
     let mut parts = Vec::new();
-    for (set, dir, _) in sets() {
+    for (set, dir) in sets() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for e in entries.filter_map(|e| e.ok()) {
             let id = e.file_name().to_string_lossy().into_owned();
@@ -176,7 +167,7 @@ fn simple_parts() -> (Vec<Part>, Vec<String>) {
     for line in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let mut f = line.split_whitespace();
         let (Some(set), Some(id)) = (f.next(), f.next()) else { panic!("ci/planes/simple-parts.txt: {line}: not <set> <part>") };
-        let Some((set, dir, _)) = sets().into_iter().find(|(s, _, _)| *s == set) else {
+        let Some((set, dir)) = sets().into_iter().find(|(s, _)| *s == set) else {
             panic!("ci/planes/simple-parts.txt: {line}: no set {set} (gallery or private)")
         };
         let dir = dir.join(id);
@@ -189,14 +180,13 @@ fn simple_parts() -> (Vec<Part>, Vec<String>) {
     (parts, missing)
 }
 
-/// Checks `parts`, writes the report to ci/planes/<name>.txt, and fails when a part could not be read.
+/// Checks `parts`, writes the report to target/planes/<name>.txt, and fails when a part could not be read.
 fn run_planes(name: &str, about: &str, parts: Vec<Part>, missing: Vec<String>) {
     let started = std::time::Instant::now();
     let hints = hints::read(&root().join("ci/hints.tsv"));
-    let recorded: BTreeMap<&str, BTreeMap<String, f64>> = sets().into_iter().map(|(s, _, r)| (s, r)).collect();
     let key = |p: &Part| format!("{} {}", p.set, p.id);
     let run = |p: &Part| {
-        let r = plane_part(&p.dir, &hints, recorded.get(p.set).and_then(|r| r.get(&p.id)).copied());
+        let r = plane_part(&p.dir, &hints);
         eprintln!(
             "  {}: {}",
             key(p),
@@ -329,7 +319,8 @@ fn run_planes(name: &str, about: &str, parts: Vec<Part>, missing: Vec<String>) {
             writeln!(s, "{f}").unwrap();
         }
     }
-    let out = root().join(format!("ci/planes/{name}.txt"));
+    let out = root().join(format!("target/planes/{name}.txt"));
+    std::fs::create_dir_all(root().join("target/planes")).unwrap();
     std::fs::write(&out, &s).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
     println!("{s}wrote {}", out.display());
     assert!(failed.is_empty(), "{} part(s) could not be read or labelled:\n{}", failed.len(), failed.join("\n"));
