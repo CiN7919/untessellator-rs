@@ -80,7 +80,7 @@ source ci/work.sh
 work_paths='^(Cargo\.(toml|lock)|build\.rs|rust-toolchain(\.toml)?|\.cargo/.+|src/.+|tests/(gallery|common)/.+|crates/[^/]+/(Cargo\.toml|build\.rs|src/.+)|ci/hints\.tsv|ci/gallery-extract\.sh)$'
 # shellcheck disable=SC2034 # none: the parts checked out are both sides'
 work_subs='^$'
-parts_at="gallery $(git -C gallery rev-parse HEAD) private $([[ -d $private ]] && git -C stls_collection_private rev-parse HEAD)"
+parts_at="gallery $(git -C gallery rev-parse HEAD) private $(if [[ -d $private ]]; then git -C stls_collection_private rev-parse HEAD; fi)"
 # the other commit's tests cannot score this flow: the working tree's are laid over its sources
 overlay=0
 if [[ $flow == ng ]] && ! git grep -q GALLERY_FLOW "$base" -- tests/gallery/main.rs; then overlay=1; fi
