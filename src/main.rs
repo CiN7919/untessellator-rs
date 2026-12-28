@@ -48,8 +48,10 @@ Options:
                     checks fail) is not written: the rest is, the reasons are said, and the exit code is 4. A mesh
                     that is no solid (open, not manifold, a body enclosing no volume) is refused first, before
                     painting, its defects counted, and nothing is written. The solid is checked as it is built
-                    (the B-rep check): its file is read back and checked, the faces on surfaces at its defects are
-                    given up (left as facets) and it is built again, round by round, while the checks blame faces
+                    (the B-rep check): its file is read back and checked. Refused with edges shorter than its
+                    tolerance, it states a finer one where that makes it valid. Otherwise the faces on surfaces at
+                    its defects are given up (left as facets) and it is built again, round by round, while the
+                    checks blame faces
                     and those given up take at most 15% of the mesh's area (--brep-check-budget); unless
                     it ends valid, the solid is the one first built
   --allow-invalid   with --solid: write the STEP file even when it is no valid solid, the reasons said as a

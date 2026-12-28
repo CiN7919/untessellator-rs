@@ -2396,6 +2396,35 @@ mod check_tests {
         Kept { mesh, painted, face_tol: FaceTol::Chord, basis: Basis::default(), apart: None }
     }
 
+    /// The same, painted as one body apart: its check states no finer tolerance, so a face is to be given up.
+    fn strip_on_a_body_apart(share: f64, tilt: f64) -> Kept {
+        let mut kept = strip_on_the_top(share, tilt);
+        let whole = &kept.mesh;
+        let positions: Vec<f64> = (0..whole.count).flat_map(|t| (0..3).flat_map(move |c| whole.corner(t, c))).collect();
+        let area = whole.areas.iter().sum();
+        let body = pipeline::BodyPainted {
+            mesh: Mesh::new(positions).unwrap(),
+            facets: (0..whole.count).collect(),
+            diagonal: whole.diagonal,
+            tol: whole.on_rel * whole.diagonal,
+            on_rel: whole.on_rel,
+            settings: Default::default(),
+            bends: None,
+            no_chords: false,
+            regions: 0..0,
+            groups: 0..kept.painted.groups.len(),
+            worst_rel: 0.0,
+            rms_rel: 0.0,
+            share: [1.0, 0.0, 0.0, 0.0],
+            area,
+            surfaced: area,
+            fills: 0,
+        };
+        let deviation = untessellator_core::measurements::measure(whole, &kept.painted, &Watch::none());
+        kept.apart = Some(super::Apart { bodies: vec![body], regions: Vec::new(), deviation, settings: Default::default() });
+        kept
+    }
+
     /// The STEP text of the solid built unchecked.
     fn unchecked(kept: &Kept, name: &str) -> String {
         let (b, _) = pipeline::solid(&kept.mesh, &kept.painted, kept.bodies(), &Watch::none()).unwrap();
@@ -2412,9 +2441,21 @@ mod check_tests {
         assert_eq!(text, unchecked(&out.kept, "SampleBracket"));
     }
 
+    /// Edges shorter than the tolerance (the strip's ends): the solid states a finer one, valid with nothing given up.
+    #[test]
+    fn a_solid_repaired_by_a_finer_tolerance_gives_nothing_up() {
+        for share in [1.5, 0.6] {
+            let kept = strip_on_the_top(share, 1e-3);
+            let Built { text, info, .. } = solid_of(Some(&kept), b"strip", None).expect("a solid");
+            assert!(info.contains("\"check\":{\"rounds\":1,\"givenUp\":0,\"area\":0e0,\"ended\":\"clean\",\"kept\":true,\"kinds\":[]}"), "{info}");
+            assert!(info.contains("\"blockers\":[]") && !info.contains("by the check") && !info.contains("\"fails\":true"), "{info}");
+            assert_ne!(text, unchecked(&kept, "strip"));
+        }
+    }
+
     #[test]
     fn a_solid_the_check_repairs_says_so() {
-        let kept = strip_on_the_top(1.5, 1e-3);
+        let kept = strip_on_a_body_apart(1.5, 1e-3);
         let Built { text, info, .. } = solid_of(Some(&kept), b"strip", None).expect("a solid");
         assert!(
             info.contains("\"check\":{\"rounds\":2,\"givenUp\":1,")
@@ -2433,7 +2474,7 @@ mod check_tests {
     #[test]
     fn a_solid_the_check_does_not_repair_is_the_one_first_built() {
         // at 5%: a whole side, a sixth of the area, would be next
-        let kept = strip_on_the_top(0.6, 1e-3);
+        let kept = strip_on_a_body_apart(0.6, 1e-3);
         let Built { text, info, .. } = super::solid_with(Some(&kept), b"strip", None, 0.05).expect("a solid");
         assert!(info.contains("\"givenUp\":1,") && info.contains("\"ended\":\"budget\",\"kept\":false,\"kinds\":[]}"), "{info}");
         assert!(info.contains("and did not repair the file: nothing kept") && !info.contains("\"blockers\":[]"), "{info}");
@@ -2447,7 +2488,7 @@ mod check_tests {
     #[test]
     fn the_budget_the_page_gives_decides_the_repair() {
         // repaired at the default; with no budget the strip may not go, the solid as first built and refused
-        let kept = strip_on_the_top(1.5, 1e-3);
+        let kept = strip_on_a_body_apart(1.5, 1e-3);
         let none = super::solid_with(Some(&kept), b"strip", None, super::budget_of(0.0).expect("a budget")).expect("a solid");
         assert!(none.info.contains("\"givenUp\":0,") && none.info.contains("\"ended\":\"budget\",\"kept\":false,"), "{}", none.info);
         assert!(none.info.contains("\"budget\":0e0,\"budgetDefault\":1.5e1}") && !none.info.contains("\"blockers\":[]"), "{}", none.info);

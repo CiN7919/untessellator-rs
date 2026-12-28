@@ -64,7 +64,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     where not measured), and `check`, what the B-rep check did (the solid is built as `--solid` builds it, checked:
     `pipeline::solid_checked`): `rounds`, `givenUp` the faces it gave up, `area` their share of the mesh's area,
     `ended` ("clean": the file valid; "budget": the next face would pass the share it may give up; "nothing": no face
-    blamed left to give up; "refused": a round refused), `kept` (what it gave up is in the solid; false, the solid
+    blamed left to give up; "refused": a round refused), `kept` (what it did is in the solid: the faces given up, or the finer tolerance it states; false, the solid
     is the one first built, as unchecked) and `kinds` (the kinds of defects the faces kept given up were blamed for);
     `budget`, the share of the area it could give up, and `budgetDefault` (`brep::CHECK_BUDGET`), both in percent. Built whole, the file and verdict are the check's last; of bodies painted
     apart each body is checked on its own and the solid of them all written and judged once more.

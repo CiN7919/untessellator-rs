@@ -109,12 +109,15 @@ pub struct Check<'a> {
     step: &'a str,
     /// The rounds told so far (bodies built apart number theirs on).
     told: std::cell::Cell<usize>,
+    /// Bodies are being built apart: their solids are put together at the widest of their tolerances, so none of them
+    /// states a finer one ([`finer`]).
+    apart: std::cell::Cell<bool>,
 }
 
 impl<'a> Check<'a> {
     /// A check by `judge`, giving up at most `budget` of the mesh's area, its rounds told as sub-steps of `step`.
     pub fn new(judge: &'a dyn Fn(&Brep) -> Judged, budget: f64, step: &'a str) -> Self {
-        Check { judge, budget, step, told: std::cell::Cell::new(0) }
+        Check { judge, budget, step, told: std::cell::Cell::new(0), apart: std::cell::Cell::new(false) }
     }
 }
 
@@ -148,8 +151,8 @@ impl Ended {
 
 /// What a check did ([`build_checked`]): the rounds it judged, the faces it gave up and their mesh area, the mesh's
 /// area, why it ended (over bodies built apart: the sums, and the last of the reasons in [`Ended`]'s order), and
-/// whether the faces given up are kept: only where it ended [`Ended::Clean`]; otherwise the solid is the one first
-/// built, and `given_up` and `area` say what the check gave up and went back on.
+/// whether what it did is kept (the faces given up, or the finer tolerance stated, [`build_checked`]): only where it
+/// ended [`Ended::Clean`]; otherwise the solid is the one first built, and `given_up` and `area` say what the check gave up and went back on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Checked {
     pub rounds: usize,
@@ -444,7 +447,13 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
 /// among those it lies at (doubtful first, then the least mesh area), else among those beside it, a face once a
 /// round; the faces' other rounds' work (the facets welded and merged, the vertices moved onto the surfaces that
 /// stay) is kept. All or nothing: unless the judge ends finding it valid, the solid is the one first built, none of
-/// the check's give-ups kept. Each round is told as a sub-step of the check's step. With the solid, what the check
+/// the check's give-ups kept.
+///
+/// Before any face is given up, a solid not valid that has an edge whose ends lie within its tolerance is judged once
+/// more, the same solid stating a tolerance a little under the least such distance: the tolerance is the mesh's (how
+/// far its vertices may be off), and a model may have edges shorter than that, whose ends it would make one point.
+/// Found valid so, that is the solid (and `Checked::kept`); otherwise its tolerance is as it was. Not of bodies built
+/// apart. Each round is told as a sub-step of the check's step. With the solid, what the check
 /// did.
 ///
 /// # Errors
@@ -456,6 +465,19 @@ pub fn build_checked(mesh: &Mesh, painted: &Painted, check: &Check, watch: &Watc
         Ok(())
     };
     build_stepped(mesh, painted, Some(check), watch, &step)
+}
+
+/// The share of the least distance between an edge's two ends that [`finer`] states.
+const UNDER_THE_SHORTEST: f64 = 0.9;
+
+/// A tolerance under which every edge's two ends are two points, where the solid's own is too wide for that: a little
+/// under the least distance between them. None where its own will do, or two ends are one point. (A closed edge has
+/// one end vertex, and is not asked.)
+fn finer(brep: &Brep, watch: &Watch) -> Option<f64> {
+    let at = |v: usize| brep.vertices.get(v).copied();
+    let apart = |e: &Edge| Some(norm(sub(at(e.start)?, at(e.end)?)));
+    let least = watch.watched(&brep.edges).filter(|e| e.start != e.end).filter_map(apart).fold(f64::INFINITY, f64::min);
+    (least > 0.0 && least <= brep.tolerance).then_some(UNDER_THE_SHORTEST * least)
 }
 
 /// The bytes a solid holds.
@@ -492,7 +514,10 @@ pub fn build_apart(painted: &Painted, bodies: &[Apart], watch: &Watch) -> Result
 /// # Errors
 /// As [`build_apart`].
 pub fn build_apart_checked(painted: &Painted, bodies: &[Apart], check: &Check, watch: &Watch) -> Result<(Brep, Checked), Error> {
-    built_apart(painted, bodies, Some(check), watch)
+    check.apart.set(true);
+    let built = built_apart(painted, bodies, Some(check), watch);
+    check.apart.set(false);
+    built
 }
 
 /// [`build_apart`], each body checked by `check` where there is one.
@@ -850,7 +875,7 @@ fn faces_of(
             step(4)?;
             brep.map(|b| (Brep { facet_face, ..b }, cand_of))
         })();
-        let (brep, cand_of) = match built {
+        let (mut brep, cand_of) = match built {
             Ok(x) => x,
             Err(Error::Refused(why)) => {
                 // not repaired: the solid as first built, with none of the check's give-ups
@@ -867,6 +892,25 @@ fn faces_of(
         checked.rounds += 1;
         let judged = (check.judge)(&brep);
         watch.check()?;
+        // the solid as first built refused, with edges shorter than its tolerance: the same, stating a finer one
+        if !judged.valid && checked.given_up == 0 && !check.apart.get() {
+            let fine = finer(&brep, watch);
+            watch.check()?;
+            if let Some(fine) = fine {
+                let wide = std::mem::replace(&mut brep.tolerance, fine);
+                let again = (check.judge)(&brep);
+                watch.check()?;
+                if again.valid {
+                    checked.ended = Ended::Clean;
+                    checked.kept = true;
+                    round.done(|| {
+                        format!("{}; {} with its tolerance {fine:.1e}, under its shortest edge (it was {wide:.1e})", judged.line, again.line)
+                    });
+                    return Ok((brep, checked));
+                }
+                brep.tolerance = wide;
+            }
+        }
         // each blame's weakest face left on a surface, where it lies, else beside it; a face once a round, and a blame
         // at a face the round gives up already passed over. Weakest:
         // doubtful first, then the least mesh area (not the fewest facets: those count the tessellation, and a large
