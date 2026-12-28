@@ -29,6 +29,18 @@ deterministic, so a changed count always means changed behaviour. `perimeter` an
 - Never loosen the tolerances in `tests/regression.rs` (`SHARE_SLACK`, `DEV_FACTOR`, `DEV_FLOOR`) or
   `tests/truth.rs` to pass.
 
+## Regressions with no baseline: `ci/regress.sh`
+
+It paints the gallery and the private set by the merge base and by the working tree, and compares the two with the
+gate's `compare`. It is on trial beside the gate: the gate and the baselines still decide. Where the two disagree on
+the same change, say so to the user: one of them is wrong.
+
+- What needs approval is the same. `--accept "<why>"` records on this machine that the user approved what is worse
+  between these two contents; only after they did, with the reason in the pull request too.
+- `--against <the last release>` shows many small losses that each passed alone.
+- The test parts and the extended set are not in it: `ci/baseline.tsv` and `ci/extended-baseline.tsv` hold them, and
+  the tolerances they are painted at.
+
 ## The status file
 
 `status/gallery.tsv` is what a user gets of each gallery part from `untessellator --solid`, in the default (NG)

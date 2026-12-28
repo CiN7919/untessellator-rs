@@ -483,6 +483,18 @@ ci/status.sh --group all            # every part
 ci/status.sh --group all --update   # rewrite the file
 ```
 
+`ci/regress.sh` compares the working tree with the commit it comes from, with no baseline kept in git: the gallery and
+the private set painted by both (the classic pipeline), and the parts that are worse by the gate's own limits listed
+worst first (`tests/gallery/regress.rs`). Results are kept outside the clone, by the content that decides them, so only
+what changed is painted. It runs beside the gate and does not replace it yet:
+
+```sh
+ci/regress.sh                       # the small parts, against the merge base with origin/master
+ci/regress.sh --group all           # every part
+ci/regress.sh --against v0.6.4      # against another commit
+GALLERY_ONLY=00005663 ci/regress.sh # some parts
+```
+
 Before the groups, once, the gate checks:
 1. The test data against its checksums.
 2. Formatting.
