@@ -11,7 +11,7 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { brepState, checkSaid, foundSaid } from './brep.js';
 import { editState, colourFacet, surfOf, splitGeometry } from './edit.js';
 import { navCube } from './navcube.js';
-import { panShift } from './pan.js';
+import { panShift, pixelAt } from './pan.js';
 import { barrierState } from './barriers.js';
 import * as lines from './lines.js';
 import * as seam from './seam.js';
@@ -65,6 +65,8 @@ const draw = () => {
   // is not drawn under it
   const covered = brepShow.visible && brep?.covers;
   if (covered) root.visible = false;
+  // the brush's ring keeps its size on the screen whatever moved the camera
+  edit?.ringSize();
   renderer.render(scene, camera);
   if (covered) root.visible = true;
 };
@@ -2939,7 +2941,7 @@ function showSurfaces(ids) {
 brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegments, cloudPoints, DISC, groupOf, borderOf, keptRun, solidBuild, status, escHtml, fmt, showSurfaces, fixInEdit: (groups, text) => edit.fix(groups, text), lab, partSize: () => partSize, wideLines, facetsGeometry, surfacesOn: () => meet.on });
 
 // ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
-edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
+edit = editState({ $, S, scene, root, camera, renderer, pixelAt, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
   facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, seamsShown: () => barriers?.shown() ?? null, edgeLook,
   seam, curve, lines, wideSegments, wideLines, DISC, navKey: () => spaceNav, partSize: () => partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS, seamsNow, edited: () => { keep.touched('painting'); paintButton(); } });
 // ── the Barriers state (barriers.js): seam lines drawn by hand over the part, the mesh's creases shown ──

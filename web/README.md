@@ -302,7 +302,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     ones refused stay as they are, and are said; `edit_retype_listed`) and **Remove N regions** (Delete too;
     `edit_remove_listed`), each one step to undo; the region a merge leaves stays selected), **Bucket** (a click on an unpainted facet: one NG walk over the unpainted
     facets, its facets a new region; on a painted facet it says whose), **Brush** (a left drag on the part paints the
-    facets under a ring drawn on the part: those whose centroids lie within its radius of the point hit, reached from it
+    facets under a ring drawn on the part, its radius set in pixels and the same on the screen at any zoom (zoom in to
+    paint finer): those whose centroids lie within its radius of the point hit, reached from it
     across shared edges, so never the far side of a thin wall; pressed on a region it grows it, on unpainted facets or
     with Shift it starts a new one, of the kind chosen in the dashboard, or Auto: the kind the NG walk reads on the
     stroke's facets alone; it takes the facets other regions hold), **Eraser** (a left drag unpaints them), **Region

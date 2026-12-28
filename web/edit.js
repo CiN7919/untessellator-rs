@@ -54,8 +54,9 @@ const MAKES = { patch: 'a free-form B-spline surface', extrusion: 'a profile swe
 // a patch's facets: the place of each of the page's twelve Face distance points (a, ab, ca, ab, b, bc, ca, bc, c, ab,
 // bc, ca) among the module's six distances a facet (corners 0, 1, 2, then the middles of sides 0-1, 1-2, 2-0)
 const PATCH_AT = [0, 3, 5, 3, 1, 4, 5, 4, 2, 3, 4, 5];
-// the brush's radius, by the slider (0 to 1000), x the part's diagonal: logarithmic, 1e-3.5 to 1e-0.5
-const SLIDE = { from: -3.5, to: -0.5, steps: 1000 };
+// the brush's radius in pixels on the screen, by the slider (0 to 1000): logarithmic, 3 to 300. The same at any zoom:
+// zoomed in, the brush takes less of the part
+const SLIDE = { from: Math.log10(3), to: Math.log10(300), steps: 1000 };
 
 // the signed distance of (x, y, z) from surface s ({ kind, p, cos, sin }: surface.rs's Surface::distance, as the
 // debugger measures)
@@ -140,7 +141,7 @@ export function splitGeometry(pos) {
 }
 
 export function editState(d) {
-  const { $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
+  const { $, S, scene, root, camera, renderer, pixelAt, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
     facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, seamsShown, edgeLook,
     seam, curve, lines, wideSegments, wideLines, DISC, navKey, partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS, edited = () => {} } = d;
   // the left button given to the view (Alt, or Space held: app.js): no tool takes its press or its click
@@ -157,13 +158,16 @@ export function editState(d) {
   // pointer, `want` the one to ask for next, `asking` a request under way); `sel`: the regions selected (the Select
   // tool's; none with another tool), `selMesh` what shows them (selDraw); `seams`: the seams drawn in Barriers shown
   // (the dashboard's box), `make` what the tool Add patch adds (MAKES), `makeMenu` its list open, `seamCount` how many there are, `seamMesh` their lines (seamDraw)
-  const E = { on: false, k: null, from: null, n: 0, owner: null, regions: new Map(), tool: 'bucket', make: 'patch', makeMenu: false, kind: 0, slide: Math.round(SLIDE.steps * (-1.7 - SLIDE.from) / (SLIDE.to - SLIDE.from)),
+  const E = { on: false, k: null, from: null, n: 0, owner: null, regions: new Map(), tool: 'bucket', make: 'patch', makeMenu: false, kind: 0, slide: Math.round(SLIDE.steps * (Math.log10(15) - SLIDE.from) / (SLIDE.to - SLIDE.from)),
     said: '', error: false, building: false, painting: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, gen: 0, whole: null, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [], dist: null, space: null, hover: { at: null, want: null, asking: false }, sel: new Set(), selMesh: null, seams: true, seamCount: 0, seamMesh: null };
   // the state, for the page's walk-throughs
   window.untessellatorEdit = E;
   const panel = $('editPanel'), menu = $('editMenu'), icon = lines.icon;
   const diag = () => E.geo?.boundingBox?.getSize(new THREE.Vector3()).length() || 1;
-  const radius = () => diag() * Math.pow(10, SLIDE.from + (SLIDE.to - SLIDE.from) * E.slide / SLIDE.steps);
+  const radiusPx = () => Math.pow(10, SLIDE.from + (SLIDE.to - SLIDE.from) * E.slide / SLIDE.steps);
+  // the brush's radius on the part at `point`: as long as its pixels are at that depth now
+  const radiusAt = (point) => radiusPx() * pixelAt(Math.max(0, point.clone().sub(camera.position).dot(camera.getWorldDirection(new THREE.Vector3()))),
+    camera.fov, renderer.domElement.clientHeight);
 
   // ── the module ───────────────────────────────────────────────────────────
   // one request to the instance editing (one after the other: keptRun's queue), counted while it waits
@@ -303,13 +307,12 @@ export function editState(d) {
     const tool = (t, label, title, look = t) => `<button data-tool="${t}" data-makes="${look}" aria-pressed="${E.tool === t}" title="${title}">${icon(look)}<span>${label}</span></button>`;
     const adds = `<div class="edit-split">${tool('patch', `Add ${E.make}`, `Add ${E.make}: the space under the pointer, up to the creases, the seams drawn and the painted regions, is lit; a click fits ${E.make === 'patch' ? 'a patch' : 'an extrusion'} (${MAKES[E.make]}) to it`, E.make)}<button class="edit-more" data-makemenu aria-haspopup="menu" aria-expanded="${E.makeMenu}" aria-label="Add patch or extrusion" title="Choose what is added: a patch or an extrusion">${icon('more')}</button>${E.makeMenu
       ? `<div class="edit-makes" role="menu">${Object.keys(MAKES).map((m) => `<button role="menuitemradio" data-make="${m}" aria-checked="${E.make === m}" title="${MAKES[m][0].toUpperCase()}${MAKES[m].slice(1)}">${icon(m)}<span>${m[0].toUpperCase()}${m.slice(1)}</span></button>`).join('')}</div>` : ''}</div>`;
-    const r = radius();
     const wait = E.opening ? 'Opening…' : E.leaving ? 'Applying the edits…' : E.building ? 'Building the solid, to find the faces it demotes…' : E.painting ? 'Painting the rest…' : '';
     panel.innerHTML = `<div class="dash-title"><b>Edit</b><span class="count">${E.opening ? '' : `${E.count} regions, ${E.unpainted} unpainted`}</span><button class="close" data-close title="Leave Edit: the edits applied, the painting edited shown">×</button></div>
       <div class="edit-toolgrid" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click selects a region (Shift or Ctrl: several); the right-click menu merges, retypes or removes those selected')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}${adds}</div>
       <div class="edit-hint">${TOOLS[E.tool === 'patch' ? E.make : E.tool]}</div>
       <div class="dash-row"><label title="A brushed new region's kind: Auto reads it from the facets (the NG walk on them alone); Patch fits a B-spline surface to them; Extrusion a profile swept straight along one direction, which is found">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
-      <div class="dash-row${E.tool === 'brush' || E.tool === 'eraser' ? '' : ' edit-idle'}"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>${E.seamCount ? `
+      <div class="dash-row${E.tool === 'brush' || E.tool === 'eraser' ? '' : ' edit-idle'}"><label class="edit-size" title="The brush's and the eraser's radius on the screen, in pixels, the same at any zoom: zoom in to paint finer ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${Math.round(radiusPx())} px</span></div>${E.seamCount ? `
       <div class="dash-row"><label title="The seams drawn in Barriers, shown over the part: Bucket, Paint the rest and Add patch stop at them"><input type="checkbox" data-seams${E.seams ? ' checked' : ''}> Barriers</label><span class="n">${E.seamCount} seam${E.seamCount === 1 ? '' : 's'}</span></div>` : ''}
       <div class="edit-actions"><button data-undo title="Undo (Ctrl+Z)"${E.undo ? '' : ' disabled'}>${icon('undo')}<span>Undo</span></button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>${icon('redo')}<span>Redo</span></button></div>
       <div class="edit-actions"><button data-rest>${icon('rest')}<span>Paint the rest</span></button><button data-demoted>${icon('demoted')}<span>Remove demoted faces</span></button><button class="danger" data-clear title="Unpaint every facet (undoable)"${E.count ? '' : ' disabled'}>${icon('clear')}<span>Clear all</span></button><button class="danger" data-discard title="Back to the painting as it was on entering Edit (undoable)"${E.changed ? '' : ' disabled'}>${icon('discard')}<span>Discard edits</span></button></div>
@@ -395,7 +398,7 @@ export function editState(d) {
   panel.addEventListener('input', (e) => {
     if (e.target.dataset.size === undefined) return;
     E.slide = +e.target.value;
-    panel.querySelector('.edit-size + .n').textContent = `${fmt(radius())} mm`;
+    panel.querySelector('.edit-size + .n').textContent = `${Math.round(radiusPx())} px`;
   });
   // one operation (not while a stroke or another waits): its answer taken in
   async function op(msg) {
@@ -461,10 +464,15 @@ export function editState(d) {
     E.ring.visible = show;
     if (!show) return;
     const n = hit.normal.clone().normalize();
-    E.ring.position.copy(hit.point).addScaledVector(n, 1e-4 * diag());
+    // at the point itself, not lifted off it (it is drawn over everything): zoomed in, any lift is many pixels
+    E.ring.position.copy(hit.point);
     E.ring.lookAt(hit.point.clone().add(n));
-    E.ring.scale.setScalar(radius());
+    ringSize();
     E.ring.material.color.set(E.tool === 'eraser' || E.tool === 'wipe' ? 0xff6b6b : 0xffffff);
+  }
+  // the ring as large as the brush is at its point, asked each frame (app.js): the camera moves under a pointer at rest
+  function ringSize() {
+    if (E.ring?.visible) E.ring.scale.setScalar(Math.max(1e-9 * diag(), radiusAt(E.ring.position)));
   }
 
   // ── Add patch ────────────────────────────────────────────────────────────
@@ -941,7 +949,8 @@ export function editState(d) {
     pump();
     return true;
   }
-  function sample(hit) { E.stroke.samples.push(hit.facet, hit.point.x, hit.point.y, hit.point.z); }
+  // the radius goes with each sample: the depth changes along a stroke, and the wheel may zoom in the middle of one
+  function sample(hit) { E.stroke.samples.push(hit.facet, hit.point.x, hit.point.y, hit.point.z, radiusAt(hit.point)); }
   // the region eraser: pressed on the part (the press taken from the orbit, as the brush's), the region under the
   // pointer is removed whole, as the menu's Remove region does; dragged on, each region the pointer crosses, one step to
   // undo each. The ring is the eraser's, but only the region at its centre goes. One request at a time: while one
@@ -962,7 +971,7 @@ export function editState(d) {
     return true;
   }
   // the pointer moved: the ring follows it; in a stroke, the points between the last one and here sampled (a fast drag
-  // leaves no gaps: a sample every third of the ring's width on the screen)
+  // leaves no gaps: a sample every third of the ring's radius on the screen)
   function move(e) {
     if (!E.on || P.on) return;
     if (E.tool === 'patch' && !E.stroke) { if (!(e.buttons & 7)) hoverAt(hitAt(e.clientX, e.clientY)); else unlight(); return; }
@@ -976,12 +985,7 @@ export function editState(d) {
     const st = E.stroke;
     if (!st || st.up) return;
     const [x0, y0] = st.last, dx = e.clientX - x0, dy = e.clientY - y0, len = Math.hypot(dx, dy);
-    let px = 8;
-    if (hit) {
-      const r = renderer.domElement.getBoundingClientRect(), dist = camera.position.distanceTo(hit.point);
-      px = Math.max(2, (radius() / (dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)))) * r.height / 2 / 3);
-    }
-    const steps = Math.max(1, Math.ceil(len / px));
+    const steps = Math.max(1, Math.ceil(len / Math.max(2, radiusPx() / 3)));
     for (let i = 1; i < steps; i++) { const h = hitAt(x0 + (dx * i) / steps, y0 + (dy * i) / steps); if (h) sample(h); }
     if (hit) sample(hit);
     st.last = [e.clientX, e.clientY];
@@ -1000,8 +1004,8 @@ export function editState(d) {
       st.samples = [];
       st.sent = true;
       const t0 = performance.now();
-      const out = await run({ kind: 'editBrush', samples, radius: radius(), target: st.target });
-      E.times.push({ samples: samples.length / 4, module: out.secs ?? null, round: (performance.now() - t0) / 1000 });
+      const out = await run({ kind: 'editBrush', samples, target: st.target });
+      E.times.push({ samples: samples.length / 5, module: out.secs ?? null, round: (performance.now() - t0) / 1000 });
       const t1 = performance.now();
       take(out, true);
       E.times.at(-1).colour = (performance.now() - t1) / 1000;
@@ -1330,5 +1334,5 @@ export function editState(d) {
     }, true);
   }
   $('edit').addEventListener('click', () => (E.on ? leave() : enter()));
-  return { press, button, recolour: () => recolour(), mayPaint, drop, leave, enter, fix, escape, get kept() { return E.from === 'input' && !E.changed ? null : E.k; }, get changed() { return E.changed; }, get seamKey() { return E.on ? E.seamKey : null; }, get on() { return E.on; } };
+  return { press, ringSize, button, recolour: () => recolour(), mayPaint, drop, leave, enter, fix, escape, get kept() { return E.from === 'input' && !E.changed ? null : E.k; }, get changed() { return E.changed; }, get seamKey() { return E.on ? E.seamKey : null; }, get on() { return E.on; } };
 }

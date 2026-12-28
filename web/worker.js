@@ -346,7 +346,7 @@ async function manualWith(module, bytes, a) {
 // the Edit state (web/wasm/src/edit.rs): `editStart` opens the painting kept (`painted`) for editing; `editOpen` the
 // file's bytes on a new instance of `module`, nothing painted, which keeps the painting once applied (`painted`); then
 // each operation on it by its kind (`editBucket`, its walk stopped at the seams drawn (`seams`, as a painting's),
-// `editBrush` with `samples` (four numbers each: the facet and the point hit), `editStrokeEnd`, `editRemove`,
+// `editBrush` with `samples` (five numbers each: the facet, the point hit and the brush's radius there), `editStrokeEnd`, `editRemove`,
 // `editRetype`, `editMerge` (the regions `regions` made one, fitted by Auto from `facet`), `editRemoveListed` (each of
 // `regions` removed), `editRetypeListed` (each of `regions` fitted as `type`), `editUndo`, `editRedo`, `editClear`, `editDiscard`, `editRemoveDemoted`: the faces the solid built
 // last demoted to facets unpainted; `editPaintRest`, the facets no region holds painted by the NG loop, its walks
@@ -401,8 +401,8 @@ async function editWith(a) {
     if (a.kind === 'editBrush') {
       const s = a.samples, changes = [], regions = new Map();
       let info = null, region;
-      for (let i = 0; i + 3 < s.length; i += 4) {
-        if (w.edit_brush(s[i], s[i + 1], s[i + 2], s[i + 3], a.radius, a.target)) return { error: infoOf().error ?? 'the brush failed' };
+      for (let i = 0; i + 4 < s.length; i += 5) {
+        if (w.edit_brush(s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], a.target)) return { error: infoOf().error ?? 'the brush failed' };
         info = infoOf();
         region ??= info.region;
         for (const r of info.regions) regions.set(r.region, r);
