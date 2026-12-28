@@ -35,6 +35,11 @@ limits, so no slack is added.
   accepted (later passing runs keep the mark): it is for a slowdown the user approved, and for nothing else; for the
   test parts, use it in a run without `--update`. Gates recording at once merge under a lock
   and write whole files, renamed into place.
+- **The NG pipeline**: the gate's records are of the classic one. `ci/regress.sh` compares NG's counts with the merge
+  base's, by the same limits (a set above 1.02 x, by group; a part above 2 x), and keeps them beside its results in the
+  cache, by the CPU. Only parts that painted count: one past its budget has no count. A slowdown the user approved is
+  said by the commit's trailer `Work-accepted: <why>` (`--accept-work` records it on this machine alone); `UPDATE_WORK`
+  is not for it. Without a counter (GitHub) it says the work is not checked, so run it here.
 - **Budgets**: every part has a fixed work budget, by its group: 5.8e10 instructions small, 1.2e11 medium, 3.5e11 large
   (`tests/common/work.rs`: the old 10, 20 and 60 CPU-seconds at the rate of the machine they were set on, the sets'
   instructions over their CPU-seconds, rounded up to two significant figures). They count the painting (`hints::paint`),

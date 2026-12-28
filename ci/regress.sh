@@ -16,6 +16,7 @@
 #                                          run and later ones of the same two tell it and pass (say it in the pull request)
 #                                          A commit since the other one with a trailer `Regress-accepted: <why>`
 #                                          does the same wherever it is checked out (a CI runner)
+#   ci/regress.sh --accept-work "<why>"    the same for work over its limits (below); the trailer `Work-accepted: <why>`
 #   GALLERY_ONLY=00005663,p-0000 ci/regress.sh   the parts whose id contains one of these (every group unless --group)
 #   GALLERY_JOBS=4 ci/regress.sh           parts at once (default: every core)
 #
@@ -23,14 +24,18 @@
 # <set>-<group>.tsv (NG: <set>-<group>-ng.tsv), by the content that decides them: the sources, the hints, the parts' commits and the toolchain. So
 # commits of the same content, a rebase or a document edited, paint nothing again. Both sides paint the parts checked
 # out here, whatever submodule commits the other one names: the code is compared, not the parts. Each side is
-# scored by its own tests; a commit from before tests/common/regress.rs, by the working tree's laid over its sources.
+# scored by its own tests; a commit whose tests write no counts (work::write_counts), by the working tree's laid over its sources.
+#
+# In the NG pipeline the work is compared too: each part's instructions, by the gate's limits (tests/common/work.rs: a
+# set above 1.02 x, a part above 2 x the other commit's). The counts are kept beside the results, by the CPU too. Where
+# there is no counter (a CI runner) the work is not checked, and the run says so. The classic pipeline's is the gate's.
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
 root=$PWD
 fail() { printf '\n\033[31mREGRESS FAILED: %s\033[0m\n' "$*" >&2; exit 1; }
 
-groups="" against="" accept="" flow=ng regions=0 painted=0
+groups="" against="" accept="" accept_work="" flow=ng regions=0 painted=0
 while [[ $# -gt 0 ]]; do
   case $1 in
     --group) groups=${2:?--group needs small, medium, large or all}; shift ;;
@@ -41,6 +46,8 @@ while [[ $# -gt 0 ]]; do
     --painted) painted=1 ;;
     --against) against=${2:?--against needs a commit}; shift ;;
     --against=*) against=${1#--against=} ;;
+    --accept-work) accept_work=${2:?--accept-work needs the reason}; shift ;;
+    --accept-work=*) accept_work=${1#--accept-work=} ;;
     --accept) accept=${2:?--accept needs the reason}; shift ;;
     --accept=*) accept=${1#--accept=} ;;
     *) echo "unknown argument: $1 (see the top of $0)" >&2; exit 2 ;;
@@ -64,7 +71,7 @@ for g in ${groups//,/ }; do
 done
 if [[ $regions == 1 ]]; then run_groups=(all); fi
 [[ $painted == 0 || $flow == classic ]] || fail "--painted is for --flow classic or --regions"
-[[ -z $accept || -z $only ]] || fail "--accept is for whole groups, not a GALLERY_ONLY run"
+[[ -z $accept$accept_work || -z $only ]] || fail "--accept and --accept-work are for whole groups, not a GALLERY_ONLY run"
 
 if [[ -n $against ]]; then
   base=$(git rev-parse --verify --quiet "$against^{commit}") || fail "no commit $against"
@@ -93,7 +100,7 @@ work_subs='^$'
 parts_at="gallery $(git -C gallery rev-parse HEAD) private $(if [[ -d $private/annotated ]]; then git -C $private rev-parse HEAD; fi) extended $(git -C stls_collection rev-parse HEAD)"
 # the other commit's tests write no results for this: the working tree's are laid over its sources
 overlay=0
-if ! git cat-file -e "$base:tests/common/regress.rs" 2>/dev/null; then overlay=1; fi
+if ! git grep -q "fn write_counts" "$base" -- tests/common/work.rs; then overlay=1; fi
 content() { # <commit>|--tree
   if [[ $overlay == 1 && $1 != --tree ]]; then
     { work_list "$1" | grep -v '^[^ ]* tests/'; work_list --tree | grep '^[^ ]* tests/'; } | sort -k2
@@ -113,6 +120,8 @@ if [[ $before == "$after" ]]; then
 fi
 
 cache="${UNTESSELLATOR_CACHE:-$HOME/.cache/untessellator}/regress"
+# the counts hold for a CPU, and there are none where the counter is not to be had
+counter=$({ grep -m1 'model name' /proc/cpuinfo || uname -m; echo "${CI:+ci} ${UNTESSELLATOR_WORK:-}"; cat /proc/sys/kernel/perf_event_paranoid; } 2>/dev/null | sha256sum | cut -c1-12)
 mkdir -p "$cache/results/$before" "$cache/results/$after" "$cache/src" target/regress
 # one at a time on the machine: they share the build of the other commit
 exec 9>"$cache/lock"
@@ -168,6 +177,7 @@ paint() { # <dir> <build> <set> <group> <out>
     "$name" --nocapture) >"$log" 2>&1 || true
   if [[ $report -nt $mark ]]; then
     cp "$report" "$5"
+    if [[ $flow == ng ]]; then cp "$1/target/$3-work.tsv" "${5%.tsv}.work"; fi
   else
     tail -25 "$log" >&2
     fail "$3 ($4) gave no results in $1: $log"
@@ -175,16 +185,17 @@ paint() { # <dir> <build> <set> <group> <out>
 }
 
 results() { # <before|after> <key> <dir> <build>
-  local set g kept
+  local set g kept counts
   for set in "${sets[@]}"; do
     for g in "${run_groups[@]}"; do
-      kept="$cache/results/$2/$set-$g$suffix.tsv"
+      kept="$cache/results/$2/$set-$g$suffix.tsv" counts="$cache/results/$2/$set-$g$suffix.$counter.work"
       if [[ $1 == after && $painted == 1 ]]; then
         echo "$1: $set ($g): as just painted"
         cp "target/$set-report.tsv" "$run/$1/$set-$g.tsv"
-      elif [[ -f $kept ]]; then
+      elif [[ -f $kept && ( $flow != ng || -f $counts ) ]]; then
         echo "$1: $set ($g): kept from an earlier run"
         cp "$kept" "$run/$1/$set-$g.tsv"
+        if [[ $flow == ng ]]; then cp "$counts" "$run/$1/$set-$g.work"; fi
         continue
       else
         if [[ $1 == before ]]; then sources "$base" "$src"; built "$3"; fi
@@ -193,6 +204,7 @@ results() { # <before|after> <key> <dir> <build>
       fi
       # whole groups only are kept, and only of what was painted: the tree may have been edited meanwhile
       if [[ -z $only && ( $1 == before || $(key --tree) == "$2" ) ]]; then
+        if [[ $flow == ng ]]; then cp "$run/$1/$set-$g.work" "$counts.$$" && mv "$counts.$$" "$counts"; fi
         cp "$run/$1/$set-$g.tsv" "$kept.$$" && mv "$kept.$$" "$kept"
       fi
     done
@@ -203,31 +215,39 @@ results before "$before" "$cache/src/$src" "$cache/build"
 results after "$after" "$root" "${CARGO_TARGET_DIR:-$root/target}"
 
 # --- compared --------------------------------------------------------------------------------------------------------
-record="$cache/results/$after/accepted-$before$suffix.txt"
-if [[ -n $accept ]]; then printf '%s\n' "$accept" >"$record"; fi
-why=""; if [[ -f $record ]]; then why=$(cat "$record"); fi
-if [[ -z $why ]]; then
-  why=$(git log --format='%(trailers:key=Regress-accepted,valueonly)' "$base..HEAD" | grep -v '^$' | paste -sd ';' || true)
-fi
+# why the user accepted something of these two contents: told now, recorded here before, or by a commit's trailer
+accepted_why() { # <what> <told now> <trailer>
+  local record="$cache/results/$after/$1-$before$suffix.txt"
+  if [[ -n $2 ]]; then printf '%s\n' "$2" >"$record"; fi
+  if [[ -f $record ]]; then
+    cat "$record"
+  else
+    git log --format="%(trailers:key=$3,valueonly)" "$base..HEAD" | grep -v '^$' | paste -sd ';' || true
+  fi
+}
+why=$(accepted_why accepted "$accept" Regress-accepted)
+why_work=$(accepted_why work-accepted "$accept_work" Work-accepted)
+with_work=(); if [[ $flow == ng ]]; then with_work=(REGRESS_WORK=1); fi
 worse=0 parts=0 accepted=0
 for tests in gallery regression; do
   [[ $tests == gallery || " ${sets[*]} " == *" extended "* ]] || continue
   log="$run/compare-$tests.log"
   ok=1
   env GALLERY_ONLY="$only" REGRESS_BEFORE="$run/before" REGRESS_AFTER="$run/after" REGRESS_ACCEPTED="$why" \
+    REGRESS_WORK_ACCEPTED="$why_work" "${with_work[@]}" \
     cargo test --release --test "$tests" -- --ignored --exact the_results_are_no_worse --nocapture >"$log" 2>&1 || ok=0
   n=$(sed -n 's/^\([0-9]*\) parts compared.*/\1/p' "$log")
   [[ -n $n ]] || { tail -25 "$log" >&2; fail "the comparison did not run: $log"; }
   parts=$((parts + n))
   sed -n '/parts compared/,/^\(test .*\|thread .*\|\)$/p' "$log" | grep -vE '^(test|thread) |^$'
   if [[ $ok == 0 ]]; then worse=1; fi
-  if grep -q '^accepted: ' "$log"; then accepted=1; fi
+  if grep -q '^accepted (' "$log"; then accepted=1; fi
 done
 [[ $parts -gt 0 ]] || fail "no part's id contains ${only:-anything}"
 if [[ $worse == 1 ]]; then
-  fail "worse than $(git log -1 --format=%h "$base") (above); the results: $run"
+  fail "worse or slower than $(git log -1 --format=%h "$base") (above); the results: $run"
 elif [[ $accepted == 1 ]]; then
-  echo "passed: what is worse was accepted"
+  echo "passed: what is worse or slower was accepted"
 else
   echo "no regression"
 fi

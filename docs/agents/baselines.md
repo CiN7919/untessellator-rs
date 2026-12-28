@@ -40,6 +40,8 @@ the merge base with `origin/master` and by the working tree, and says which part
 - What needs approval is what the baseline's rules say (above): a trade-off, a longer `perimeter`, more `turns`. Once the
   user approved, the commit that is worse carries the trailer `Regress-accepted: <why>` (GitHub reads it too), with the
   parts and the reason in the pull request. `--accept "<why>"` records it on this machine alone, while iterating.
+- In the NG pipeline it compares the work too (`work.md`), with an approval of its own: `Work-accepted: <why>`, or
+  `--accept-work "<why>"` on this machine.
 - `--against <the last release>` shows many small losses that each passed alone: run it before a release.
 - A run is over the parts checked out, on both sides: after a submodule moved there is nothing new parts are compared
   with, and they are told as new.

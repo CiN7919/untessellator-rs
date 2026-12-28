@@ -487,7 +487,7 @@ ci/status.sh --group all --update   # rewrite the file
 extended set and the private set painted by both, and the parts that are worse listed worst first
 (`tests/common/regress.rs`). Results are kept outside the clone, by the content that decides them, so only what changed
 is painted. The gate runs it on what it painted by the classic pipeline; by itself it paints in the NG pipeline, the
-command line's default:
+command line's default, and compares the work too, by the gate's limits (below), where there is a counter:
 
 ```sh
 ci/regress.sh                       # the small parts, against the merge base with origin/master

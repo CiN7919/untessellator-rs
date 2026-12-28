@@ -676,3 +676,28 @@ fn slurp(p: &Path) -> String {
     let _ = File::open(p).and_then(|mut f| f.read_to_string(&mut s));
     s
 }
+
+/// The counts of a run of `set`, of its parts that painted, to target/<set>-work.tsv, for ci/regress.sh to compare with
+/// another commit's: a line each, "scaled" after one perf estimated. None counted (no counter here): no line.
+pub fn write_counts(set: &str, run: &BTreeMap<String, Spent>, painted: impl Fn(&str) -> bool) {
+    let mut s = String::from("part\tinstructions\n");
+    for (n, w) in run.iter().filter(|(n, _)| painted(n)) {
+        if let Some(i) = w.instructions {
+            s += &format!("{n}\t{i}{}\n", if w.scaled { "\tscaled" } else { "" });
+        }
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("target/{set}-work.tsv"));
+    std::fs::write(&path, s).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}
+
+/// The counts `write_counts` wrote.
+pub fn read_counts(text: &str) -> BTreeMap<String, Spent> {
+    text.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let (name, n) = (f.next()?, f.next()?.parse().ok()?);
+            Some((name.to_string(), Spent { instructions: Some(n), seconds: 0.0, scaled: f.next() == Some("scaled") }))
+        })
+        .collect()
+}

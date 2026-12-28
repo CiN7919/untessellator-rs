@@ -71,6 +71,8 @@ the regions' own tolerances, not `tol=` hints. Core comments explain geometry, n
 - The test parts have a baseline, `ci/baseline.tsv`. The other sets have none: `ci/regress.sh` compares them with the
   merge base (in the gate by the classic pipeline, by itself by NG). What is worse there is approved as below, and the
   commit says so with the trailer `Regress-accepted: <why>`; never write it without the user's approval.
+- The NG pipeline's work is compared by `ci/regress.sh` too, by the limits below; the trailer for a slowdown the user
+  approved is `Work-accepted: <why>`, never covered by the other.
 - Never edit the baseline by hand; never regenerate it to make a failure go away. Regenerate
   only for an intended improvement (`ci/check.sh --group all --update`), commit it with the change, and say which
   numbers moved and why.

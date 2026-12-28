@@ -407,6 +407,7 @@ fn extended_painted() {
     if parts.is_empty() {
         println!("no extended part in this run's groups{}", groups::label());
         std::fs::write(&report, "# no parts in this run's groups\n").unwrap();
+        work::write_counts("extended", &BTreeMap::new(), |_| true);
         return;
     }
     // "extended-game": every part plays the tolerance game, as the gallery's do; the records of "extended" are of parts
@@ -469,6 +470,7 @@ fn extended_painted() {
         let _ = writeln!(about, "# {n}\terror: {e}");
     }
     write_baseline(&report, &about, &rows);
+    work::write_counts("extended", &times, |_| true);
     println!("this run: {}", report.display());
     let exists = |n: &str| (files_of.contains_key(n) && !hints::skipped(&hints, n)) || (!private && n.starts_with("private/"));
     let (slow, notes) = work::compare("extended-game", &reference, &times, only.is_none());

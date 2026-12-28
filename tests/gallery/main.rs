@@ -640,6 +640,7 @@ fn run_set(set: &Set) {
     if parts.is_empty() {
         println!("no {} part in this run's groups{}", set.name, groups::label());
         std::fs::write(set.report(), "# no parts in this run's groups\n").unwrap();
+        work::write_counts(set.work, &BTreeMap::new(), |_| true);
         return;
     }
     let size: BTreeMap<String, u64> = parts.iter().map(|(t, n)| (n.clone(), *t)).collect();
@@ -740,6 +741,7 @@ fn run_set(set: &Set) {
     );
     let report = set.report();
     std::fs::write(&report, table(&results, &header)).unwrap();
+    work::write_counts(set.work, &times, |n| results.get(n).is_some_and(|r| r.is_ok()));
     // the parts to look at: not the original's faces, or with area doubtful, likely wrong or with no surface
     let review = review(&results);
     if !review.is_empty() {
