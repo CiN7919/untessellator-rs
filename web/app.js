@@ -11,6 +11,7 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { brepState, checkSaid, foundSaid } from './brep.js';
 import { editState, colourFacet, surfOf, splitGeometry } from './edit.js';
 import { navCube } from './navcube.js';
+import { panShift } from './pan.js';
 import { barrierState } from './barriers.js';
 import * as lines from './lines.js';
 import * as seam from './seam.js';
@@ -85,7 +86,7 @@ let started = false;
 new ResizeObserver(resize).observe(view);
 resize();
 // each frame: the navigation cube's turn stepped and the cube turned with the camera, then the scene drawn.
-// OrbitControls is not updated here: it only pans (its pan updates it), and its update would nudge a camera looking
+// OrbitControls is not updated here: it moves nothing by itself, and its update would nudge a camera looking
 // straight along its polar axis (world Y: the Front and Back views) a millionth off it
 let nav = null;
 renderer.setAnimationLoop(() => { started = true; nav?.tick(); draw(); });
@@ -134,15 +135,16 @@ addEventListener('keydown', (e) => {
 
 // ── navigation ──────────────────────────────────────────────────────────────
 // Orbit (free, trackball-like) about the point of the part under the cursor (the nearest one drawn there), or over
-// empty space about the part's middle (restPivot). OrbitControls keeps pan (the middle button; the left with Shift or
-// Ctrl); its own rotation, always about its target, is off. Camera and target turn together about the pivot, so the
-// target stays in front of the camera and the view does not jump.
+// empty space about the part's middle (restPivot). Camera and target turn together about the pivot, so the target stays
+// in front of the camera and the view does not jump. Pan (the middle button; the left with Shift or Ctrl; two fingers)
+// holds the point grabbed under the cursor. OrbitControls' own rotation, pan and zoom all go by its target, which these
+// leave at any depth: they are off, and it keeps the target only.
 // The buttons, the same in every state of the page: a right drag orbits always (a right click that does not move
 // still opens a state's menu), a middle drag pans, the wheel zooms; a left drag is the tool's where one takes it (the
 // Edit state's brush and erasers on the part), and orbits otherwise. With Space held (the pointer over the view) the
 // left button is the view's too, no tool taking it: for a trackpad, or a mouse of one button.
 controls.enableRotate = false;
-controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: null };
+controls.enablePan = false;
 let spaceNav = false;
 addEventListener('keydown', (e) => {
   if (e.code !== 'Space' || e.target.closest?.('input, textarea, select') || document.querySelector('dialog[open]')) return;
@@ -190,24 +192,71 @@ function restPivot() {
   }
   return pickAt(0, 0) ?? (depth > 0 ? camera.position.clone().addScaledVector(view, depth) : controls.target.clone());
 }
+// the point under the cursor, for the zoom and the pan: the part's, or over empty space the point under the cursor at the
+// part's middle depth (the plane facing the camera through its box's centre, halfway between its nearest and farthest
+// points along the view), so it stays under the cursor as a point of the part does; that plane behind the camera: the
+// target's depth instead
+function pointUnder(e) {
+  const at = pickPoint(e);
+  if (at) return at;
+  const view = camera.getWorldDirection(new THREE.Vector3());
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(view, partMid);
+  const hit = partMid.clone().sub(camera.position).dot(view) > 0 ? navRay.ray.intersectPlane(plane, new THREE.Vector3()) : null;
+  return hit ?? navRay.ray.origin.clone().addScaledVector(navRay.ray.direction, camera.position.distanceTo(controls.target));
+}
+// the pan under way: the pointer's place (two fingers': their middle) and the point grabbed there; the fingers down
+let pan = null;
+const fingers = new Map();
+const fingersMid = () => {
+  const [a, b] = [...fingers.values()];
+  return { clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 };
+};
+function startPan(e) {
+  pan = { x: e.clientX, y: e.clientY, at: pointUnder(e) };
+  renderer.domElement.classList.add('panning');
+}
+// camera and target moved together across the view, by as much as the point grabbed needs to follow the pointer (its
+// depth read anew each time: the wheel may zoom in the middle of a pan)
+function movePan(e) {
+  const view = camera.getWorldDirection(new THREE.Vector3()), depth = pan.at.clone().sub(camera.position).dot(view);
+  const [right, up] = panShift(e.clientX - pan.x, e.clientY - pan.y, depth > 0 ? depth : camera.position.distanceTo(controls.target),
+    camera.fov, renderer.domElement.clientHeight);
+  pan.x = e.clientX; pan.y = e.clientY;
+  const by = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).multiplyScalar(right)
+    .addScaledVector(new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1), up);
+  camera.position.add(by); controls.target.add(by);
+}
+function endPan() { pan = null; renderer.domElement.classList.remove('panning'); }
 renderer.domElement.addEventListener('pointerdown', (e) => {
   // a press on the view (orbit, pan, a pick, a stroke) ends the navigation cube's turn where it is
   nav?.stop();
-  // the middle button pans (OrbitControls): not the browser's scrolling by it
+  // a second finger: the two pan, and the first turns the view no more
+  if (e.pointerType === 'touch') {
+    fingers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+    if (fingers.size > 1) {
+      endOrbit(); endPan();
+      if (fingers.size === 2) startPan(fingersMid());
+      return;
+    }
+  }
+  // the middle button pans: not the browser's scrolling by it
   if (e.button === 1) e.preventDefault();
   // the Edit state's brush and erasers take a left press on the part (edit.js); the right button orbits always, the
   // left one where no tool took it and no Shift or Ctrl makes it pan
   if (edit?.press(e)) return;
-  if (!(e.button === 2 || (e.button === 0 && !(e.ctrlKey || e.metaKey || e.shiftKey)))) return;
+  if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+  // the drag followed outside the canvas too (a pointer the browser does not know cannot be captured: no matter)
+  try { renderer.domElement.setPointerCapture(e.pointerId); } catch { /* none */ }
+  if (e.button === 1 || (e.button === 0 && (e.ctrlKey || e.metaKey || e.shiftKey))) { startPan(e); return; }
   pressed = [e.clientX, e.clientY];
   const pivot = pickPoint(e) ?? restPivot();
   orbit = { x: e.clientX, y: e.clientY, pivot };
   pivotMark.position.copy(pivot);
   pivotMark.scale.setScalar(camera.position.distanceTo(pivot) * 0.006);
-  // the drag followed outside the canvas too (a pointer the browser does not know cannot be captured: no matter)
-  try { renderer.domElement.setPointerCapture(e.pointerId); } catch { /* none */ }
 });
 renderer.domElement.addEventListener('pointermove', (e) => {
+  if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+  if (pan) { movePan(fingers.size === 2 ? fingersMid() : e); return; }
   if (!orbit) return;
   const h = renderer.domElement.clientHeight || 1;
   const yaw = -2 * Math.PI * (e.clientX - orbit.x) / h, pitch = -2 * Math.PI * (e.clientY - orbit.y) / h;
@@ -228,8 +277,9 @@ function turnView(about, yaw, pitch) {
   camera.lookAt(controls.target);
 }
 const endOrbit = () => { orbit = null; pivotMark.visible = false; };
-renderer.domElement.addEventListener('pointerup', endOrbit);
-renderer.domElement.addEventListener('pointercancel', endOrbit);
+const endDrag = (e) => { fingers.delete(e.pointerId); endOrbit(); endPan(); };
+renderer.domElement.addEventListener('pointerup', endDrag);
+renderer.domElement.addEventListener('pointercancel', endDrag);
 // Zoom about the point of the part under the cursor (over empty space, the point under it at the part's
 // middle depth): camera and target move toward the point together, a wheel notch to their distance / ZOOM_STEP or back out to
 // x ZOOM_STEP, so the point stays under the cursor. OrbitControls' own zoom, about its target, is off. In, it never
@@ -249,16 +299,7 @@ renderer.domElement.addEventListener('wheel', (e) => {
   if (!delta) return;
   const f = Math.min(ZOOM_STEP, Math.max(1 / ZOOM_STEP, Math.pow(ZOOM_STEP, delta / ZOOM_NOTCH)));
   const on = f > 1 && zoomedOut?.x === e.clientX && zoomedOut.y === e.clientY && zoomedOut.camera.distanceTo(camera.position) <= 1e-6 * camera.position.distanceTo(zoomedOut.at);
-  let at = on ? zoomedOut.at : pickPoint(e);
-  if (!at) {
-    // over empty space: the point under the cursor at the part's middle depth (the plane facing the camera through
-    // its box's centre, halfway between its nearest and farthest points along the view), so it stays under the
-    // cursor as a point of the part does; that plane behind the camera or along the ray: the target's depth instead
-    const view = camera.getWorldDirection(new THREE.Vector3());
-    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(view, partMid);
-    const hit = partMid.clone().sub(camera.position).dot(view) > 0 ? navRay.ray.intersectPlane(plane, new THREE.Vector3()) : null;
-    at = hit ?? navRay.ray.origin.clone().addScaledVector(navRay.ray.direction, camera.position.distanceTo(controls.target));
-  }
+  const at = on ? zoomedOut.at : pointUnder(e);
   const dist = camera.position.distanceTo(at);
   let to = dist * f;
   if (f < 1) to = Math.max(to, partSize * ZOOM_CLOSEST);

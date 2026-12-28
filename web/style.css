@@ -77,6 +77,8 @@ button#paint.running { border-color: var(--error); color: var(--error); }
 .stage.over::after { content: 'Drop to open'; position: absolute; inset: 8px; border: 2px dashed var(--hi); border-radius: 10px; display: grid; place-items: center; color: var(--hi); font-size: 18px; background: rgba(47, 111, 224, .06); pointer-events: none; z-index: 5; }
 main { position: absolute; inset: 0; }
 main canvas { display: block; width: 100%; height: 100%; }
+/* while panning, over the cursor a tool sets on the canvas */
+main canvas.panning { cursor: grabbing !important; }
 /* the start: one card in the middle of the preview, before any file is open */
 .start { position: absolute; inset: 0; display: grid; place-items: center; z-index: 2; pointer-events: none; }
 .start[hidden] { display: none; }

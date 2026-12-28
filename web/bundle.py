@@ -34,6 +34,7 @@ for name, path in modules.items():
 sources['./brep.js'] = (web / 'brep.js').read_text(encoding='utf-8')
 sources['./edit.js'] = (web / 'edit.js').read_text(encoding='utf-8')
 sources['./navcube.js'] = (web / 'navcube.js').read_text(encoding='utf-8')
+sources['./pan.js'] = (web / 'pan.js').read_text(encoding='utf-8')
 sources['./barriers.js'] = (web / 'barriers.js').read_text(encoding='utf-8')
 sources['./seam.js'] = (web / 'seam.js').read_text(encoding='utf-8')
 sources['./curve.js'] = (web / 'curve.js').read_text(encoding='utf-8')
