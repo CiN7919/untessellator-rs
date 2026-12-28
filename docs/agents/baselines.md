@@ -49,13 +49,14 @@ the merge base with `origin/master` and by the working tree, and says which part
 ## The status file
 
 `status/gallery.tsv` is what a user gets of each gallery part from `untessellator --solid`, in the default (NG)
-pipeline. It has no measures, only words and whole numbers, so a line
+pipeline. It has no measures, only words, counts and one rounded share of the area, so a line
 that moves is a change a user sees.
 
 - Never edit it by hand: `ci/status.sh --group all --update`, committed with the change that moved it.
 - A part that goes to a worse `step` (clean, warning, invalid, error: best first) or loses `faces` is a regression.
   Fix it; as a trade-off it needs the user's approval, like a baseline's.
-- A new kind in `diag` with the same `step` is to be explained in the pull request.
+- More faces `given up` with the same `step` and `faces` is a loss too: say why in the pull request.
+- A new kind of defect in `comment` with the same `step` is to be explained in the pull request.
 
 ## Per-part hints
 

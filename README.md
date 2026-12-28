@@ -474,7 +474,7 @@ GALLERY_ONLY=00005663,p-00000378 ci/check.sh   # some gallery and private parts,
 
 [`status/gallery.tsv`](status/gallery.tsv) says, for each gallery part whose original faces are all analytic, whether
 `untessellator --solid` makes a valid STEP file of it in the default pipeline, how many of the original's faces that
-solid has whole, and what its checks warn of (`tests/gallery/status.rs`: the columns). `ci/status.sh`, a step of its
+solid has whole, how many faces the B-rep check gave up, and what its checks warn of (`tests/gallery/status.rs`: the columns). `ci/status.sh`, a step of its
 own beside the gate, fails when the file is not what the code gives:
 
 ```sh

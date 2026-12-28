@@ -1,6 +1,6 @@
 //! The gallery's status (status/gallery.tsv, tracked by git): for each part, whether what the command line makes of it
-//! with `--solid`, in its default pipeline, is a valid STEP file, and what its checks say. One line a part, in words
-//! and whole numbers, so that it changes only when what a user gets does. Run by ci/status.sh, which fails when the
+//! with `--solid`, in its default pipeline, is a valid STEP file, and what its checks say. One line a part, in words,
+//! counts and a rounded share, so that it changes only when what a user gets does. Run by ci/status.sh, which fails when the
 //! file is not what the code gives; `ci/status.sh --update` rewrites it.
 //!
 //! The columns:
@@ -9,8 +9,12 @@
 //! - `faces`: the original STEP's faces found whole in the solid, of all it has (as main.rs labels them: `faces`):
 //!   one face of the painting holds 90% of its area, counting only the facets the solid has on a surface. A solid of
 //!   bare facets is valid, and finds none. `-`: no solid, or an original with no design faces.
-//! - `diag`: the kinds of defect that fail the solid or warn of it, by the checks' names, and the reasons that are no
-//!   check's (`others`); for an error, its kind. What the checks only note is left out.
+//! - `comment`: what there is to say of it, `-` for nothing:
+//!   - `80 given up (0.23%)`: the faces on surfaces the B-rep check gave up (left as facets, for the file to be valid),
+//!     and their share of the mesh's area. Not told where giving some up did not repair the file (they are put back
+//!     then), nor are the faces the builder leaves as facets by itself.
+//!   - the kinds of defect that fail the solid or warn of it, by the checks' names, and the reasons that are no check's
+//!     (`others`); for an error, its kind. What the checks only note is left out.
 
 use super::*;
 use std::collections::BTreeSet;
@@ -18,25 +22,28 @@ use untessellator::step::{Omitted, StepJudge, Verdict};
 use untessellator::watch::{Error, Watch, default_quota};
 use untessellator::{brep, pipeline};
 
-const HEADER: &str = "part\tstep\tfaces\tdiag";
+const HEADER: &str = "part\tstep\tfaces\tcomment";
 
 #[derive(Clone, Debug, PartialEq)]
 struct Status {
     step: &'static str,
     faces: Option<(usize, usize)>,
+    /// Faces given up by the check, and their share of the area.
+    given: Option<(usize, f64)>,
     diag: BTreeSet<String>,
 }
 
 impl Status {
     fn failed(step: &'static str, why: &str) -> Status {
-        Status { step, faces: None, diag: BTreeSet::from([why.to_string()]) }
+        Status { step, faces: None, given: None, diag: BTreeSet::from([why.to_string()]) }
     }
 
     /// Its line's cells after the part's name.
     fn cells(&self) -> String {
         let faces = self.faces.map_or("-".to_string(), |(n, of)| format!("{n}/{of}"));
-        let diag: Vec<&str> = self.diag.iter().map(String::as_str).collect();
-        format!("{}\t{faces}\t{}", self.step, if diag.is_empty() { "-".to_string() } else { diag.join(",") })
+        let given = self.given.map(|(n, share)| format!("{n} given up ({:.2}%)", 100.0 * share));
+        let comment: Vec<String> = given.into_iter().chain(self.diag.iter().cloned()).collect();
+        format!("{}\t{faces}\t{}", self.step, if comment.is_empty() { "-".to_string() } else { comment.join(", ") })
     }
 }
 
@@ -109,8 +116,11 @@ fn status_of(dir: &Path, tol: Option<f64>) -> Result<Status, String> {
     };
     let judge = StepJudge::new("input");
     let judged = |b: &brep::Brep| judge.judge(b);
-    let (b, last) = match pipeline::solid_checked(&done.mesh, &done.painted, &done.bodies, (&judged, brep::CHECK_BUDGET), &watch) {
-        Ok((b, _, c)) => (b, if c.judged_whole { judge.take(c.checked.kept) } else { None }),
+    let (b, last, given) = match pipeline::solid_checked(&done.mesh, &done.painted, &done.bodies, (&judged, brep::CHECK_BUDGET), &watch) {
+        Ok((b, _, c)) => {
+            let given = (c.checked.kept && c.checked.given_up > 0).then(|| (c.checked.given_up, c.checked.share()));
+            (b, if c.judged_whole { judge.take(c.checked.kept) } else { None }, given)
+        }
         Err(e) => return Ok(Status::failed("error", kind_of(&e))),
     };
     let (verdict, omitted) = match last {
@@ -133,7 +143,7 @@ fn status_of(dir: &Path, tol: Option<f64>) -> Result<Status, String> {
         diag.insert("off-tolerance".to_string());
     }
     let truth = label(&done.mesh, &original)?;
-    Ok(Status { step, faces: whole(&done.mesh, &done.painted, &b, &truth), diag })
+    Ok(Status { step, faces: whole(&done.mesh, &done.painted, &b, &truth), given, diag })
 }
 
 fn file() -> PathBuf {
@@ -157,10 +167,11 @@ fn text(rows: &BTreeMap<String, String>) -> String {
         found += n.parse::<usize>().unwrap_or(0);
         of += m.parse::<usize>().unwrap_or(0);
     }
+    let given: Vec<usize> = rows.values().filter_map(|c| c.split('\t').nth(2)?.split_once(" given up (")?.0.parse().ok()).collect();
     let mut out = format!(
         "# What `untessellator --solid` makes of the gallery's parts (those whose original faces are all analytic).\n\
          # Written by ci/status.sh --update; the columns are explained in tests/gallery/status.rs.\n\
-         # {} parts: {} clean, {} warning, {} invalid, {} error, {} skipped; {found} of {of} original faces whole\n\
+         # {} parts: {} clean, {} warning, {} invalid, {} error, {} skipped; {found} of {of} original faces whole; {} given up, in {} parts\n\
          {HEADER}\n",
         rows.len(),
         steps("clean"),
@@ -168,6 +179,8 @@ fn text(rows: &BTreeMap<String, String>) -> String {
         steps("invalid"),
         steps("error"),
         steps("skipped"),
+        given.iter().sum::<usize>(),
+        given.len(),
     );
     for (n, c) in rows {
         let _ = writeln!(out, "{n}\t{c}");
@@ -209,7 +222,7 @@ fn status_file() {
                 while let Some((t, name)) = parts.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let hint = hints.get(name).copied().unwrap_or_default();
                     let r = if hint.skip {
-                        Ok(Status { step: "skipped", faces: None, diag: BTreeSet::new() })
+                        Ok(Status { step: "skipped", faces: None, given: None, diag: BTreeSet::new() })
                     } else {
                         {
                             let mut n = busy.lock().unwrap();
@@ -269,15 +282,18 @@ fn status_file() {
 
 #[test]
 fn the_file_reads_back() {
-    let status = Status { step: "warning", faces: Some((41, 42)), diag: BTreeSet::from(["loop-thin".to_string()]) };
+    let status = Status { step: "warning", faces: Some((41, 42)), given: Some((3, 0.00234)), diag: BTreeSet::from(["loop-thin".to_string()]) };
     let rows = BTreeMap::from([
         ("a".to_string(), status.cells()),
         ("b".to_string(), Status::failed("error", "refused").cells()),
-        ("c".to_string(), Status { step: "clean", faces: Some((6, 6)), diag: BTreeSet::new() }.cells()),
+        ("c".to_string(), Status { step: "clean", faces: Some((6, 6)), given: None, diag: BTreeSet::new() }.cells()),
     ]);
     let t = text(&rows);
-    assert!(t.contains("# 3 parts: 1 clean, 1 warning, 0 invalid, 1 error, 0 skipped; 47 of 48 original faces whole\n"), "{t}");
-    assert!(t.contains("\na\twarning\t41/42\tloop-thin\n") && t.contains("\nb\terror\t-\trefused\n"), "{t}");
+    assert!(
+        t.contains("# 3 parts: 1 clean, 1 warning, 0 invalid, 1 error, 0 skipped; 47 of 48 original faces whole; 3 given up, in 1 parts\n"),
+        "{t}"
+    );
+    assert!(t.contains("\na\twarning\t41/42\t3 given up (0.23%), loop-thin\n") && t.contains("\nb\terror\t-\trefused\n"), "{t}");
     assert!(t.ends_with("\nc\tclean\t6/6\t-\n"), "{t}");
     assert_eq!(read(&t), rows);
 }
