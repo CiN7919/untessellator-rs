@@ -382,13 +382,43 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
     row
 }
 
+/// Whether this run paints by the NG pipeline, the command line's default, not the classic one the baselines are of
+/// (GALLERY_FLOW=ng: ci/regress.sh, which compares with no baseline).
+fn ng() -> bool {
+    std::env::var("GALLERY_FLOW").is_ok_and(|f| f == "ng")
+}
+
+/// The mesh as the NG pipeline paints it, `tol` as `--tol`, within the memory quota and the work budget hints::paint
+/// keeps to: the mesh with its tolerances, the painting, the most memory held and the face tolerance.
+fn paint_ng(mesh: Mesh, tol: Option<f64>) -> Result<(Mesh, Painted, usize, untessellator::measurements::FaceTol), String> {
+    use untessellator::pipeline::{Flow, Options, untessellate};
+    use untessellator::watch::{Error, Watch, default_quota};
+    let triangles = mesh.count;
+    let budget = work::budget(triangles).map(work::Budget::start);
+    let spent = || budget.as_ref().is_some_and(|b| b.spent());
+    let watch = Watch::new(&spent, &|_| {}).with_quota(default_quota(triangles));
+    let options = Options { tol, settings: Default::default(), solid: false, flow: Flow::Ng, barriers: None, bodies: false };
+    let done = untessellate(mesh, &options, &watch).map_err(|e| match (&e, &budget) {
+        (Error::Cancelled, Some(b)) => b.why(triangles),
+        _ => e.to_string(),
+    })?;
+    Ok((done.mesh, done.painted, watch.peak(), done.settings.face_tol()))
+}
+
 fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<f64>) -> Result<Row, String> {
     let mut mesh = Mesh::new(stl::load(&step::mesh_path(dir).ok_or("no input.stl or input.ctm")?)?)?;
     let name = dir.file_name().unwrap().to_string_lossy();
     hints::apply(hints, &name, &mut mesh);
     let text = step::read_original(dir)?;
     let truth = label(&mesh, &step::parse(&text)?)?;
-    let (painted, memory, face_tol) = hints::paint(&mut mesh, recorded)?;
+    let (painted, memory, face_tol) = if ng() {
+        let tol = hints.get(name.as_ref()).and_then(|h| h.tol);
+        let (m, painted, memory, face_tol) = paint_ng(mesh, tol)?;
+        mesh = m;
+        (painted, memory, face_tol)
+    } else {
+        hints::paint(&mut mesh, recorded)?
+    };
     // the validator's bugs fail the part (validate.rs)
     let dev = untessellator::measurements::measure(&mesh, &painted, &untessellator::watch::Watch::none());
     let bugs: Vec<String> = untessellator::validate::validate(&mesh, &painted, &dev, &untessellator::watch::Watch::none())
@@ -658,6 +688,7 @@ fn run_set(set: &Set) {
     let size: BTreeMap<String, u64> = parts.iter().map(|(t, n)| (n.clone(), *t)).collect();
     let reference = work::Reference::load(set.work);
     let updating = std::env::var_os("UPDATE_BASELINE").is_some();
+    assert!(!ng() || (only.is_some() && !updating), "the baselines are the classic pipeline's: GALLERY_FLOW=ng is ci/regress.sh's");
     // regenerating the whole set: the old baseline is not compared with (it may have other columns); some of it: its
     // other rows are kept
     let base = if updating { BTreeMap::new() } else { read_baseline(&set.baseline()) };

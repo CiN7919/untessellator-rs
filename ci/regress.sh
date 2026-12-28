@@ -1,32 +1,38 @@
 #!/usr/bin/env bash
 # Is the working tree worse than the commit it comes from? The gallery and, where it is checked out, the private set,
-# painted by both (the classic pipeline, as ci/check.sh) and compared part by part with the gate's own limits
+# painted by both in the NG pipeline (the command line's default) and compared part by part with the gate's own limits
 # (tests/gallery/regress.rs): the parts worse, worst first, then the other changes. No tracked file is read as a
-# baseline or written. Runs beside the gate, which it does not replace yet.
+# baseline or written. Runs beside the gate, which is of the classic pipeline and which it does not replace yet.
 #
 #   ci/regress.sh                          the small parts, against the merge base with origin/master
 #   ci/regress.sh --group small,medium     these groups (small, medium, large, all: tests/common/groups.rs)
+#   ci/regress.sh --flow classic           the classic pipeline, as ci/check.sh
 #   ci/regress.sh --against v0.6.4         against another commit: many small losses may each pass on their own
 #   ci/regress.sh --accept "<why>"         record that the user accepts what is worse between these two contents: this
 #                                          run and later ones of the same two tell it and pass (say it in the pull request)
+#                                          A commit since the other one with a trailer `Regress-accepted: <why>`
+#                                          does the same wherever it is checked out (a CI runner)
 #   GALLERY_ONLY=00005663,p-0000 ci/regress.sh   the parts whose id contains one of these (every group unless --group)
 #   GALLERY_JOBS=4 ci/regress.sh           parts at once (default: every core)
 #
 # Results are kept outside every clone, in ${UNTESSELLATOR_CACHE:-~/.cache/untessellator}/regress/results/<key>/
-# <set>-<group>.tsv, by the content that decides them: the sources, the hints, the parts' commits and the toolchain. So
+# <set>-<group>.tsv (NG: <set>-<group>-ng.tsv), by the content that decides them: the sources, the hints, the parts' commits and the toolchain. So
 # commits of the same content, a rebase or a document edited, paint nothing again. Both sides paint the parts checked
-# out here, whatever submodule commits the other one names: the code is compared, not the parts.
+# out here, whatever submodule commits the other one names: the code is compared, not the parts. Each side is
+# scored by its own tests; a commit whose tests cannot score NG yet, by the working tree's laid over its sources.
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
 root=$PWD
 fail() { printf '\n\033[31mREGRESS FAILED: %s\033[0m\n' "$*" >&2; exit 1; }
 
-groups="" against="" accept=""
+groups="" against="" accept="" flow=ng
 while [[ $# -gt 0 ]]; do
   case $1 in
     --group) groups=${2:?--group needs small, medium, large or all}; shift ;;
     --group=*) groups=${1#--group=} ;;
+    --flow) flow=${2:?--flow needs ng or classic}; shift ;;
+    --flow=*) flow=${1#--flow=} ;;
     --against) against=${2:?--against needs a commit}; shift ;;
     --against=*) against=${1#--against=} ;;
     --accept) accept=${2:?--accept needs the reason}; shift ;;
@@ -35,6 +41,8 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+[[ $flow == ng || $flow == classic ]] || { echo "--flow: $flow is not ng or classic" >&2; exit 2; }
+suffix=""; if [[ $flow == ng ]]; then suffix=-ng; fi
 only=${GALLERY_ONLY:-}
 if [[ -z $groups ]]; then
   if [[ -n $only ]]; then groups=all; else groups=small; fi
@@ -73,8 +81,20 @@ work_paths='^(Cargo\.(toml|lock)|build\.rs|rust-toolchain(\.toml)?|\.cargo/.+|sr
 # shellcheck disable=SC2034 # none: the parts checked out are both sides'
 work_subs='^$'
 parts_at="gallery $(git -C gallery rev-parse HEAD) private $([[ -d $private ]] && git -C stls_collection_private rev-parse HEAD)"
-key() { { work_list "$1"; echo "$parts_at"; rustc -vV; } | sha256sum | cut -c1-24; }
+# the other commit's tests cannot score this flow: the working tree's are laid over its sources
+overlay=0
+if [[ $flow == ng ]] && ! git grep -q GALLERY_FLOW "$base" -- tests/gallery/main.rs; then overlay=1; fi
+content() { # <commit>|--tree
+  if [[ $overlay == 1 && $1 != --tree ]]; then
+    { work_list "$1" | grep -v '^[^ ]* tests/'; work_list --tree | grep '^[^ ]* tests/'; } | sort -k2
+  else
+    work_list "$1"
+  fi
+}
+# "2": the results' version; those before it may have been painted by another commit's build (built, below)
+key() { { echo 2; content "$1"; echo "$parts_at"; rustc -vV; } | sha256sum | cut -c1-24; }
 before=$(key "$base") after=$(key --tree)
+echo "the $flow pipeline"
 echo "before: $(git log -1 --format='%h %s' "$base") ($before)"
 echo "after:  the working tree ($after)"
 if [[ $before == "$after" ]]; then
@@ -98,11 +118,26 @@ sources() { # <commit> <key>
   if [[ ! -f $dir/.complete ]]; then
     mkdir -p "$dir"
     git archive "$1" | tar -x -C "$dir"
+    if [[ $overlay == 1 ]]; then
+      cp -r tests/gallery tests/common "$dir/tests/"
+      # the tests that score nothing here, which may use what the commit has not
+      local m; for m in planes regions regress seams solids status volumes; do : >"$dir/tests/gallery/$m.rs"; done
+    fi
     touch "$dir/.complete"
   fi
   if [[ -d $private ]]; then
     mkdir -p "$dir/stls_collection_private"
     ln -sfn "$root/$private" "$dir/$private"
+  fi
+}
+
+# The commits share a build folder, and cargo tells their packages apart by version alone and what is stale by the files'
+# times: a commit's sources, older than another's build, would be taken as built. So those built next are made new.
+built() { # <source folder>
+  if [[ $(cat "$cache/build/.sources" 2>/dev/null) != "$1" ]]; then
+    find "$1" -path "$1/target" -prune -o -type f -exec touch {} +
+    mkdir -p "$cache/build"
+    echo "$1" >"$cache/build/.sources"
   fi
 }
 
@@ -113,7 +148,7 @@ paint() { # <dir> <build> <set> <group> <out>
   mkdir -p "$1/target"
   touch "$mark"
   sleep 0.01
-  (cd "$1" && env GALLERY_ONLY="$only" GALLERY_CACHE="$root/target/gallery" CARGO_TARGET_DIR="$2" UNTESSELLATOR_GROUPS="$4" \
+  (cd "$1" && env GALLERY_ONLY="$only" GALLERY_FLOW="$flow" GALLERY_CACHE="$root/target/gallery" CARGO_TARGET_DIR="$2" UNTESSELLATOR_GROUPS="$4" \
     UNTESSELLATOR_FREEFORM=0 "$root/ci/guard.sh" 14400 cargo test --release --test gallery -- --ignored --exact \
     "$3_against_the_baseline" --nocapture) >"$log" 2>&1 || true
   if [[ $report -nt $mark ]]; then
@@ -130,13 +165,13 @@ results() { # <before|after> <key> <dir> <build>
   local set g kept
   for set in "${sets[@]}"; do
     for g in "${run_groups[@]}"; do
-      kept="$cache/results/$2/$set-$g.tsv"
+      kept="$cache/results/$2/$set-$g$suffix.tsv"
       if [[ -f $kept ]]; then
         echo "$1: $set ($g): kept from an earlier run"
         cp "$kept" "$run/$1/$set-$g.tsv"
         continue
       fi
-      [[ $1 == before ]] && sources "$base" "$2"
+      if [[ $1 == before ]]; then sources "$base" "$src"; built "$3"; fi
       echo "$1: $set ($g): painting"
       paint "$3" "$4" "$set" "$g" "$run/$1/$set-$g.tsv"
       # whole groups only are kept, and only of what was painted: the tree may have been edited meanwhile
@@ -146,13 +181,17 @@ results() { # <before|after> <key> <dir> <build>
     done
   done
 }
-results before "$before" "$cache/src/$before" "$cache/build"
+src=$before; if [[ $overlay == 1 ]]; then src+=-scored; fi
+results before "$before" "$cache/src/$src" "$cache/build"
 results after "$after" "$root" "${CARGO_TARGET_DIR:-$root/target}"
 
 # --- compared --------------------------------------------------------------------------------------------------------
-accepted="$cache/results/$after/accepted-$before.txt"
+accepted="$cache/results/$after/accepted-$before$suffix.txt"
 if [[ -n $accept ]]; then printf '%s\n' "$accept" >"$accepted"; fi
 why=""; if [[ -f $accepted ]]; then why=$(cat "$accepted"); fi
+if [[ -z $why ]]; then
+  why=$(git log --format='%(trailers:key=Regress-accepted,valueonly)' "$base..HEAD" | grep -v '^$' | paste -sd ';' || true)
+fi
 log="$run/compare.log"
 if env GALLERY_ONLY="$only" REGRESS_BEFORE="$run/before" REGRESS_AFTER="$run/after" REGRESS_ACCEPTED="$why" \
   cargo test --release --test gallery -- --ignored --exact regress::the_results_are_no_worse --nocapture >"$log" 2>&1; then

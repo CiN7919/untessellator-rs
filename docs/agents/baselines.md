@@ -31,12 +31,15 @@ deterministic, so a changed count always means changed behaviour. `perimeter` an
 
 ## Regressions with no baseline: `ci/regress.sh`
 
-It paints the gallery and the private set by the merge base and by the working tree, and compares the two with the
-gate's `compare`. It is on trial beside the gate: the gate and the baselines still decide. Where the two disagree on
-the same change, say so to the user: one of them is wrong.
+It paints the gallery and the private set by the merge base and by the working tree, in the NG pipeline (what a user
+gets), and compares the two with the gate's `compare`. The gate and its baselines are of the classic pipeline, so a
+change to NG alone moves nothing there: this is what sees it. A pull request must pass both; GitHub runs the gallery's
+small parts. `--flow classic` measures what the gate does: where those two disagree on the same change, say so to the
+user, as one of them is wrong.
 
 - What needs approval is the same. `--accept "<why>"` records on this machine that the user approved what is worse
-  between these two contents; only after they did, with the reason in the pull request too.
+  between these two contents. For GitHub, the commit that is worse carries the trailer `Regress-accepted: <why>`. Either
+  only after the user approved, with the parts and the reason in the pull request too.
 - `--against <the last release>` shows many small losses that each passed alone.
 - The test parts and the extended set are not in it: `ci/baseline.tsv` and `ci/extended-baseline.tsv` hold them, and
   the tolerances they are painted at.
