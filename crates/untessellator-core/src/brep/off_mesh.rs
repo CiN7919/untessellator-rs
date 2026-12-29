@@ -4,11 +4,12 @@
 //! from the nearest facet of the mesh.
 
 use super::super::geom::{V3, add, cross, dot, finite3, norm, scale, sub};
+use super::super::hashing::HashMap;
 use super::super::mesh::Mesh;
 use super::super::nurbs::{Nurbs, eval};
 use super::super::painting::SHORT_REACH;
 use super::super::surface::Surface;
-use super::super::watch::{Charge, Error, Watch, vec_bytes};
+use super::super::watch::{Charge, Error, Watch, map_bytes, vec_bytes};
 use super::{Brep, EdgeCurve, Face, FaceSurface, NONE, nearest_on_triangle};
 
 /// What of a solid is off its mesh.
@@ -124,6 +125,43 @@ impl Brep {
             });
             out.extend(worst);
             held.at(e, || vec_bytes(&out) + vec_bytes(&sides));
+        }
+        watch.check()?;
+        Ok(out)
+    }
+
+    /// The faces each of `off` bounds, in order ([`Brep::faces_at`] of them all, in one pass).
+    pub(super) fn faces_off(&self, off: &[OffMesh], watch: &Watch) -> Result<Vec<Vec<usize>>, Error> {
+        let mut out = vec![Vec::new(); off.len()];
+        if off.is_empty() {
+            return Ok(out);
+        }
+        let mut held = watch.charge("the faces off the mesh");
+        // the corners off it, and by each edge what of `off` it is or ends at
+        let mut corners: HashMap<usize, usize> = HashMap::default();
+        let mut by_edge: HashMap<usize, Vec<usize>> = HashMap::default();
+        for (i, o) in watch.watched(off.iter().enumerate()) {
+            match o.what {
+                Stray::Corner(v) => _ = corners.insert(v, i),
+                Stray::Edge(e) => by_edge.entry(e).or_default().push(i),
+            }
+        }
+        for (e, edge) in watch.watched(self.edges.iter().enumerate()) {
+            for v in [edge.start, edge.end] {
+                if let Some(&i) = corners.get(&v) {
+                    by_edge.entry(e).or_default().push(i);
+                }
+            }
+            held.at(e, || vec_bytes(&out) + map_bytes(&corners) + map_bytes(&by_edge));
+        }
+        for (f, face) in watch.watched(self.faces.iter().enumerate()) {
+            for (e, _) in watch.watched(face.loops.iter().flatten()) {
+                for &i in by_edge.get(e).into_iter().flatten() {
+                    if let Some(faces) = out.get_mut(i).filter(|x: &&mut Vec<usize>| x.last() != Some(&f)) {
+                        faces.push(f);
+                    }
+                }
+            }
         }
         watch.check()?;
         Ok(out)

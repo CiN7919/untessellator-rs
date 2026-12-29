@@ -451,6 +451,10 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
 /// stay) is kept. All or nothing: unless the judge ends finding it valid, the solid is the one first built, none of
 /// the check's give-ups kept.
 ///
+/// What is off the mesh ([`Brep::off_mesh`]) is blamed as well, whatever the judge says: a valid solid may not be the
+/// part. It is blamed first, and alone in its round, as faces carried off the mesh are what much else the judge finds
+/// comes of. Where giving up more does not bring a solid the judge finds valid onto the mesh, the first such is kept.
+///
 /// Before any face is given up, a solid not valid that has an edge whose ends lie within its tolerance is judged once
 /// more, the same solid stating a tolerance a little under the least such distance: the tolerance is the mesh's (how
 /// far its vertices may be off), and a model may have edges shorter than that, whose ends it would make one point.
@@ -766,6 +770,15 @@ fn faces_of(
     let mut held_check = watch.charge("the solid's check");
     // the solid as first built, with none of the check's give-ups: the one returned unless the check repairs it
     let mut first: Option<Brep> = None;
+    // the first solid the judge found valid, where some of it was still off the mesh, with the faces given up by then
+    // and their area: returned where giving up more does not bring it onto the mesh
+    let mut sound: Option<(Brep, usize, f64)> = None;
+    let mut first_sound = false;
+    // a round's solid was valid stating a finer tolerance: the later rounds' are asked so too
+    let mut fine_before = false;
+    let kept_bytes = |picked: &Vec<bool>, first: &Option<Brep>, sound: &Option<(Brep, usize, f64)>| {
+        vec_bytes(picked) + first.as_ref().map_or(0, brep_bytes) + sound.as_ref().map_or(0, |(b, ..)| brep_bytes(b))
+    };
     loop {
         let round = check.map(|c| {
             c.told.set(c.told.get() + 1);
@@ -881,6 +894,13 @@ fn faces_of(
             Ok(x) => x,
             Err(Error::Refused(why)) => {
                 // not repaired: the solid as first built, with none of the check's give-ups
+                if let (Some((b, given_up, area)), Some(check)) = (sound.take(), check) {
+                    if let Some(r) = round {
+                        r.done(|| format!("refused ({why}); the valid solid before kept"));
+                    }
+                    (check.judge)(&b);
+                    return Ok((b, Checked { given_up, area, ended: Ended::Refused, kept: true, ..checked }));
+                }
                 let Some(b) = first.take() else { return Err(Error::Refused(why)) };
                 if let Some(r) = round {
                     r.done(|| format!("refused ({why}); nothing kept"));
@@ -892,17 +912,30 @@ fn faces_of(
         };
         let (Some(check), Some(round)) = (check, round) else { return Ok((brep, checked)) };
         checked.rounds += 1;
-        let judged = (check.judge)(&brep);
+        let mut judged = (check.judge)(&brep);
+        watch.check()?;
+        // what is off the mesh is blamed too: a valid file may not be the part
+        let mut valid = judged.valid;
+        let off = brep.off_mesh(mesh, watch)?;
+        let on = |f: &usize| brep.faces.get(*f).is_some_and(Face::on_surface);
+        let strays: Vec<Blame> = watch
+            .watched(off.iter().zip(brep.faces_off(&off, watch)?))
+            .map(|(o, at)| Blame { kind: o.what.name().to_string(), place: o.at, at: at.into_iter().filter(on).collect(), near: Vec::new() })
+            .collect();
+        if held_check.set(kept_bytes(&picked, &first, &sound) + vec_bytes(&strays)) {
+            watch.check()?;
+        }
         watch.check()?;
         // the solid as first built refused, with edges shorter than its tolerance: the same, stating a finer one
-        if !judged.valid && checked.given_up == 0 && !check.apart.get() {
+        let mut refined = false;
+        if !valid && (checked.given_up == 0 || fine_before) && !check.apart.get() {
             let fine = finer(&brep, watch);
             watch.check()?;
             if let Some(fine) = fine {
                 let wide = std::mem::replace(&mut brep.tolerance, fine);
                 let again = (check.judge)(&brep);
                 watch.check()?;
-                if again.valid {
+                if again.valid && strays.is_empty() {
                     checked.ended = Ended::Clean;
                     checked.kept = true;
                     round.done(|| {
@@ -910,7 +943,23 @@ fn faces_of(
                     });
                     return Ok((brep, checked));
                 }
-                brep.tolerance = wide;
+                if again.valid {
+                    // valid so, but off the mesh: on from there
+                    (valid, refined, fine_before) = (true, true, true);
+                    judged = again;
+                } else {
+                    brep.tolerance = wide;
+                }
+            }
+        }
+        if !strays.is_empty() {
+            judged.valid = false;
+            judged.line = format!("{}; {} corners and edges off the mesh", judged.line, strays.len());
+            // first, and alone: faces carried off the mesh cross others and turn their edges back, which the checks
+            // blame on whatever is there; those left are blamed in the next round
+            let left = |b: &Blame| b.at.iter().any(|&f| cand_of.get(f).is_some_and(|&c| c != NONE && keep[c]));
+            if watch.watched(&strays).any(left) {
+                judged.blames = strays;
             }
         }
         // each blame's weakest face left on a surface, where it lies, else beside it; a face once a round, and a blame
@@ -945,7 +994,7 @@ fn faces_of(
             picked[c] = true;
             chosen.push((c, k));
         }
-        if held_check.set(vec_bytes(&picked) + vec_bytes(&chosen) + first.as_ref().map_or(0, brep_bytes)) {
+        if held_check.set(kept_bytes(&picked, &first, &sound) + vec_bytes(&chosen) + vec_bytes(&judged.blames)) {
             watch.check()?;
         }
         watch.check()?;
@@ -957,6 +1006,18 @@ fn faces_of(
         };
         if let Some(ended) = ended {
             checked.ended = ended;
+            if ended != Ended::Clean && !first_sound {
+                if let Some((b, given_up, area)) = sound.take() {
+                    round.done(|| format!("{}; {}; the valid solid before kept", judged.line, ended.says()));
+                    (check.judge)(&b);
+                    return Ok((b, Checked { given_up, area, kept: true, ..checked }));
+                }
+                if valid {
+                    checked.kept = refined || checked.given_up > 0;
+                    round.done(|| format!("{}; {}", judged.line, ended.says()));
+                    return Ok((brep, checked));
+                }
+            }
             // repaired, or nothing given up yet: the solid as this round built it
             let Some(first) = first.take().filter(|_| ended != Ended::Clean) else {
                 checked.kept = checked.given_up > 0;
@@ -982,12 +1043,18 @@ fn faces_of(
                 }
             }
         }
+        let before = (checked.given_up, checked.area);
         checked.given_up += chosen.len();
         checked.area = area;
-        if first.is_none() {
+        if sound.is_some() {
+            // the first valid one is kept already
+        } else if first.is_none() && !refined {
             first = Some(brep);
+            first_sound = valid;
+        } else if valid && !first_sound {
+            sound = Some((brep, before.0, before.1));
         }
-        if held_check.set(vec_bytes(&picked) + first.as_ref().map_or(0, brep_bytes)) {
+        if held_check.set(kept_bytes(&picked, &first, &sound)) {
             watch.check()?;
         }
     }

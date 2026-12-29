@@ -1,7 +1,7 @@
 //! Boxes gridded by lines given along each axis, as solids made in the tests (untessellator-shapes' gridded_box): lines closer than the solid's
-//! tolerance give facet vertices that close (brep.rs merges them).
+//! tolerance give facet vertices that close (brep.rs merges them). And a loft whose solids leave its mesh.
 
-use untessellator::{mesh::Mesh, painting};
+use untessellator::{mesh::Mesh, painting, watch::Watch};
 use untessellator_shapes::{gridded_box, lines};
 
 /// The mesh with no facet painted.
@@ -59,4 +59,41 @@ fn sides(mesh: &Mesh, top: bool) -> painting::Painted {
     }
     let unpainted = owner.iter().filter(|&&o| o < 0).count();
     painting::Painted { owner, groups, unpainted, ..Default::default() }
+}
+
+/// A circle of radius 15 drawn over 20 mm into a square of 18 turned by `turn`: `around` points to a ring and `up`
+/// rows of facets, the ends closed round their middles (the shape CiN7919 found solids leaving their mesh with).
+pub fn round_to_square(around: usize, up: usize, turn: f64) -> Mesh {
+    let mut positions: Vec<[f64; 3]> = Vec::new();
+    for row in 0..=up {
+        let s = row as f64 / up as f64;
+        for i in 0..around {
+            let a = std::f64::consts::TAU * i as f64 / around as f64;
+            let half = 9.0 / a.cos().abs().max(a.sin().abs());
+            let (round, square) = ([15.0 * a.cos(), 15.0 * a.sin()], [half * (a + turn).cos(), half * (a + turn).sin()]);
+            positions.push([round[0] + (square[0] - round[0]) * s, round[1] + (square[1] - round[1]) * s, 20.0 * s]);
+        }
+    }
+    let at = |row: usize, i: usize| (row * around + i % around) as u32;
+    let mut triangles = Vec::new();
+    for (row, i) in (0..up).flat_map(|row| (0..around).map(move |i| (row, i))) {
+        triangles.push([at(row, i), at(row, i + 1), at(row + 1, i + 1)]);
+        triangles.push([at(row, i), at(row + 1, i + 1), at(row + 1, i)]);
+    }
+    let (bottom, top) = (positions.len() as u32, positions.len() as u32 + 1);
+    positions.extend([[0.0; 3], [0.0, 0.0, 20.0]]);
+    for i in 0..around {
+        triangles.push([bottom, at(0, i + 1), at(0, i)]);
+        triangles.push([top, at(up, i), at(up, i + 1)]);
+    }
+    Mesh::new(triangles.iter().flatten().flat_map(|&i| positions[i as usize]).collect()).unwrap()
+}
+
+/// The loft painted at `rel` of its diagonal.
+pub fn painted_loft(around: usize, up: usize, turn: f64, rel: f64) -> (Mesh, painting::Painted) {
+    let mut m = round_to_square(around, up, turn);
+    m.set_tolerance(rel * m.diagonal).unwrap();
+    let regions = painting::surfaces(&m, &Watch::none()).unwrap();
+    let painted = painting::painted(&m, &regions, &Watch::none()).unwrap();
+    (m, painted)
 }

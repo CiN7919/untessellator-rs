@@ -55,7 +55,9 @@ A workspace (see README, Crates); keep each to its part:
   over) with `Reason::Check(kind)`, and lays out again, its welded facets, candidates and `snapped` kept. Sub-steps
   `8.1`.. are its rounds. Before any give-up, a refused solid with edges shorter than its tolerance is judged again
   stating a finer one, under the shortest (`finer`), and kept if valid (`Checked::kept`, nothing given up); not of
-  bodies built apart, put together at the widest of theirs. It ends clean, with nothing to give up, refused, stopped, or at the budget
+  bodies built apart, put together at the widest of theirs. What is off the mesh (`brep/off_mesh.rs`) is blamed by the
+  builder itself, whatever the judge says: first and alone in its round; a solid the judge finds valid that cannot be
+  brought onto the mesh is kept (the first such), and judged once more so that `StepJudge`'s last file is its. It ends clean, with nothing to give up, refused, stopped, or at the budget
   (`CHECK_BUDGET`, the given-up mesh area over the mesh's, per body built apart; the give-up that would pass it not
   made). All or nothing: unless clean, the solid returned is the first round's (`Checked::kept` false), byte for
   byte the unchecked build's; bodies built apart are built again unchecked unless all are clean. `brep::Checked`

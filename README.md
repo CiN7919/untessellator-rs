@@ -306,7 +306,10 @@ tolerance just under the shortest, and is kept so if valid. Otherwise the check 
 defects are blamed on (`step::blame`: the faces a defect names, else those at its edges and vertices), and builds it
 again, round by round (8.1, 8.2, ...). Each round gives up, for each blame, the weakest face there: doubtful first,
 then the least mesh area. It ends when the file is valid, when nothing blamed is left to give up, or when the next face
-would take the area given up past the budget (`brep::CHECK_BUDGET`, 15%; `--brep-check-budget <percent>`). All or
+would take the area given up past the budget (`brep::CHECK_BUDGET`, 15%; `--brep-check-budget <percent>`). The
+corners and edges off the mesh (`Brep::off_mesh`) are blamed too, though the file be valid with them: first, and alone in
+their round, as faces carried off the mesh cross others and turn their edges back. Where giving up more does not bring
+a valid solid onto the mesh, the first valid one is kept, with a warning of what is off. Otherwise all or
 nothing: unless it ends with the file valid, the solid is the one first built, as `--no-brep-check` gives it. The
 judge is the caller's (`brep::Check`; `step::StepJudge` writes, reads back, checks and blames), since the core writes
 no files.

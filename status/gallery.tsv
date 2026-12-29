@@ -1,6 +1,6 @@
 # What `untessellator --solid` makes of the gallery's parts (those whose original faces are all analytic).
 # Written by ci/status.sh --update; the columns are explained in tests/gallery/status.rs.
-# 288 parts: 269 clean, 7 warning, 4 invalid, 5 error, 3 skipped; 10521 of 10867 original faces whole; 117 given up, in 24 parts
+# 288 parts: 274 clean, 4 warning, 2 invalid, 5 error, 3 skipped; 10517 of 10867 original faces whole; 129 given up, in 26 parts
 part	step	faces	comment
 00000022_002	clean	6/6	-
 00000034_014	clean	42/42	-
@@ -101,7 +101,7 @@ part	step	faces	comment
 00003371_001	clean	10/10	-
 00003395_000	clean	145/162	9 given up (0.74%)
 00003399_001	clean	41/47	4 given up (1.34%)
-00003456_007	warning	66/77	3 given up (0.01%), edge-off-mesh
+00003456_007	clean	66/77	4 given up (0.12%)
 00003485_000	clean	56/56	-
 00003583_000	clean	33/33	-
 00003587_001	clean	39/39	-
@@ -156,7 +156,7 @@ part	step	faces	comment
 00005143_005	clean	10/10	-
 00005209_033	clean	45/45	-
 00005229_053	clean	7/7	-
-00005260_009	warning	130/146	10 given up (4.10%), corner-off-mesh, edge-off-mesh
+00005260_009	clean	131/146	11 given up (3.91%)
 00005315_007	clean	20/20	-
 00005380_021	clean	15/15	-
 00005403_007	clean	5/5	-
@@ -182,7 +182,7 @@ part	step	faces	comment
 00006058_042	clean	4/4	-
 00006066_003	clean	22/22	-
 00006111_000	clean	30/30	-
-00006118_002	invalid	136/146	edge-off, edge-off-mesh, edge-turns-back, faces-cross, loop-direction, loop-thin
+00006118_002	clean	134/146	3 given up (0.40%)
 00006241_002	clean	14/20	2 given up (2.20%)
 00006266_004	clean	50/54	3 given up (0.03%)
 00006268_006	clean	67/77	2 given up (0.02%)
@@ -251,7 +251,7 @@ part	step	faces	comment
 00008835_000	clean	6/6	-
 00008869_006	clean	84/84	-
 00008914_019	clean	4/4	-
-00008948_003	warning	67/68	1 given up (0.05%), edge-off-mesh
+00008948_003	clean	66/68	5 given up (0.45%)
 00008972_000	clean	54/54	-
 00008996_001	clean	256/256	-
 00009016_002	clean	11/11	-
@@ -283,7 +283,7 @@ p-00000715_004	clean	18/18	-
 p-00000954_000	clean	16/16	-
 p-00002618_000	clean	6/6	-
 p-00003357_004	clean	682/682	-
-p-00006118_002	invalid	136/146	edge-off, edge-off-mesh, edge-turns-back, faces-cross, loop-direction, loop-thin
+p-00006118_002	clean	134/146	3 given up (0.40%)
 p-00006553_005	clean	20/20	-
 p-00007162_002	clean	41/41	-
 p-00007195_000	clean	30/30	-

@@ -385,7 +385,16 @@ fn a_checked_solid_is_counted() {
         line: String::new(),
     };
     let check = brep::Check::new(&judge, 0.5, "8");
-    let run = |w: &Watch| brep::build_checked(&m, &painted, &check, w).map(|(b, c)| (b.facet_faces(), b.vertices.len(), c.rounds));
+    checked_is_counted("solid checked", &m, &painted, &check);
+    // a loft whose faces leave the mesh, given up for that
+    let (m, painted) = common::gridded::painted_loft(32, 12, 0.0, 2e-3);
+    let judge = |_: &brep::Brep| brep::Judged { valid: true, ..Default::default() };
+    checked_is_counted("solid brought onto its mesh", &m, &painted, &brep::Check::new(&judge, 0.5, "8"));
+}
+
+/// The solid of `painted` built with `check`, in more rounds than two: its ledger as a_checked_solid_is_counted says.
+fn checked_is_counted(what: &str, m: &Mesh, painted: &Painted, check: &brep::Check) {
+    let run = |w: &Watch| brep::build_checked(m, painted, check, w).map(|(b, c)| (b.facet_faces(), b.vertices.len(), c.rounds));
     let start = NOW.load(Relaxed);
     PEAK.store(start, Relaxed);
     let watch = Watch::none();
@@ -394,14 +403,14 @@ fn a_checked_solid_is_counted() {
     let real = PEAK.load(Relaxed) - start;
     let ledger = watch.peak();
     let ratio = real as f64 / ledger as f64;
-    println!("solid checked: heap {real} bytes, ledger {ledger}: {ratio:.2}");
-    assert!((0.5..=2.0).contains(&ratio), "solid checked: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+    println!("{what}: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+    assert!((0.5..=2.0).contains(&ratio), "{what}: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
     assert_eq!(run(&Watch::none().with_quota(ledger)).unwrap(), found);
     for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
         let quota = (ledger as f64 * share) as usize;
         match run(&Watch::none().with_quota(quota)) {
-            Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "solid checked: {used} held, quota {q}"),
-            other => panic!("solid checked: quota {quota} of a peak {ledger}: {other:?}"),
+            Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{what}: {used} held, quota {q}"),
+            other => panic!("{what}: quota {quota} of a peak {ledger}: {other:?}"),
         }
     }
 }

@@ -4545,3 +4545,60 @@ fn an_edge_of_surfaces_not_square_to_each_other_is_on_the_mesh() {
     assert_eq!((b.surface_faces(), b.facet_faces()), (3, 0));
     assert_eq!(b.off_mesh(&mesh, &Watch::none()).unwrap(), vec![]);
 }
+
+/// Solids whose edges leave the mesh, where a judge finds every file valid: the check gives up the faces there and ends
+/// with nothing off the mesh; with no area to give up it returns the solid as it was, byte for byte.
+#[test]
+fn the_check_gives_up_faces_that_leave_the_mesh() {
+    let none = Watch::none();
+    let judge = |_: &brep::Brep| brep::Judged { valid: true, blames: Vec::new(), line: "made".into() };
+    for (around, up, turn, rel) in [(32, 12, 0.0, 1e-3), (32, 4, 0.3, 5e-4), (16, 8, 0.3, 2e-3)] {
+        let (m, painted) = common::gridded::painted_loft(around, up, turn, rel);
+        let plain = brep::build(&m, &painted).unwrap();
+        let off = plain.off_mesh(&m, &none).unwrap();
+        assert!(!off.is_empty(), "{around} x {up}: nothing to repair");
+        let (b, c) = brep::build_checked(&m, &painted, &brep::Check::new(&judge, 0.15, "8"), &none).unwrap();
+        assert_eq!((c.ended, c.kept, b.off_mesh(&m, &none).unwrap()), (brep::Ended::Clean, true, vec![]), "{around} x {up}");
+        assert!(c.given_up > 0 && c.share() < 0.15, "{around} x {up}: {c:?}");
+        let why = |d: &&brep::Demotion| matches!(&d.reason, brep::Reason::Check(k) if brep::Stray::NAMES.contains(&k.as_str()));
+        assert_eq!(b.demotions.iter().filter(why).count(), c.given_up, "{around} x {up}");
+        let (b, c) = brep::build_checked(&m, &painted, &brep::Check::new(&judge, 0.0, "8"), &none).unwrap();
+        assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (1, 0, brep::Ended::Budget, false), "{around} x {up}");
+        assert_eq!(step::write(&b, "a"), step::write(&plain, "a"), "{around} x {up}");
+    }
+}
+
+/// A solid no valid file as first built, valid after the first give-ups but still off the mesh, and the next past the
+/// area: the valid one is kept, not the one first built, and it is the last the judge was given.
+#[test]
+fn the_first_valid_solid_is_kept_where_the_mesh_is_not_reached() {
+    let none = Watch::none();
+    let (m, painted) = common::gridded::painted_loft(32, 12, 0.0, 2e-3);
+    let given = std::cell::RefCell::new(Vec::new());
+    let judge = |b: &brep::Brep| {
+        given.borrow_mut().push(b.demoted);
+        brep::Judged { valid: given.borrow().len() > 1, blames: Vec::new(), line: "made".into() }
+    };
+    let (_, all) = brep::build_checked(&m, &painted, &brep::Check::new(&judge, 1.0, "8"), &none).unwrap();
+    assert_eq!((all.rounds, all.given_up, all.ended), (3, 2, brep::Ended::Clean));
+    given.borrow_mut().clear();
+    let (b, c) = brep::build_checked(&m, &painted, &brep::Check::new(&judge, 0.99 * all.share(), "8"), &none).unwrap();
+    assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (2, 1, brep::Ended::Budget, true));
+    assert!(c.area > 0.0 && c.area < all.area);
+    assert!(!b.off_mesh(&m, &none).unwrap().is_empty());
+    assert_eq!(given.borrow().last(), Some(&b.demoted));
+}
+
+/// A solid valid only stating a finer tolerance, with edges off the mesh: the finer tolerance alone does not end the
+/// check, and where the mesh is not reached the solid is kept stating it, with none given up.
+#[test]
+fn a_solid_stating_a_finer_tolerance_is_still_brought_onto_the_mesh() {
+    let none = Watch::none();
+    let (m, painted) = common::gridded::painted_loft(96, 8, 0.3, 1e-2);
+    let plain = brep::build(&m, &painted).unwrap();
+    let judge = |b: &brep::Brep| brep::Judged { valid: b.tolerance < plain.tolerance, blames: Vec::new(), line: "made".into() };
+    let (b, c) = brep::build_checked(&m, &painted, &brep::Check::new(&judge, 0.5, "8"), &none).unwrap();
+    assert!(c.rounds > 1, "ended at the finer tolerance: {c:?}");
+    assert_eq!((c.given_up, c.ended, c.kept, b.demoted), (0, brep::Ended::NothingToGiveUp, true, plain.demoted));
+    assert!(b.tolerance < plain.tolerance && !b.off_mesh(&m, &none).unwrap().is_empty());
+}
