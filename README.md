@@ -29,7 +29,9 @@ let solid = untessellator_core::brep::build(&mesh, &painted)?; // and untessella
 ```
 
 `untessellator_core::reconstruct(positions, triangles, tolerance)` does all of it for a mesh given as points and
-triangles (`reconstruct_watched` with a watch).
+triangles (`reconstruct_watched` with a watch), as the command line does with `--tol`, `--bodies` and `--solid`: the NG
+flow, then the solid checked as it is built. It gives a solid a body, each with its own tolerance, its triangles and
+what the check found (`brep::Checked`: valid, and on its mesh, where it ended `Clean`).
 
 ## Use
 

@@ -28,7 +28,7 @@ fn cylinder(radius: f64, height: f64, n: u32) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) 
 fn a_tessellated_cylinder_is_fitted_a_cylinder_and_two_planes() {
     let (radius, height) = (10.0, 20.0);
     let (positions, triangles) = cylinder(radius, height, 64);
-    let made = reconstruct(&positions, &triangles, 0.01).unwrap();
+    let made = the_one(reconstruct(&positions, &triangles, 0.01).unwrap());
     let faces = &made.brep.faces;
     let cylinder_radius: Vec<f64> = faces
         .iter()
@@ -41,6 +41,113 @@ fn a_tessellated_cylinder_is_fitted_a_cylinder_and_two_planes() {
     assert_eq!((cylinder_radius.len(), planes, faces.len()), (1, 2, 3));
     assert!((cylinder_radius[0] - radius).abs() < 1e-3, "radius {}", cylinder_radius[0]);
     assert_eq!((made.brep.surface_faces(), made.brep.facet_faces(), made.brep.bodies), (3, 0, 1));
+    assert_eq!((made.checked.ended, made.checked.given_up), (brep::Ended::Clean, 0));
+    assert!(made.triangles.iter().copied().eq(0..triangles.len()));
+}
+
+/// The one solid of a mesh of one body.
+fn the_one(mut made: Vec<Reconstruction>) -> Reconstruction {
+    assert_eq!(made.len(), 1);
+    made.remove(0)
+}
+
+/// A cube of side `s` at `o` as points and triangles facing out, or into it (`inward`: a cavity's shell).
+fn cube(o: [f64; 3], s: f64, inward: bool) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+    let positions = (0..8u32).map(|i| [0, 1, 2].map(|k| o[k] + s * f64::from((i >> k) & 1))).collect();
+    let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+    let triangles = quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+    (positions, triangles.map(|[a, b, c]| if inward { [a, c, b] } else { [a, b, c] }).collect())
+}
+
+/// Meshes put into one, a triangle of each in turn while it has any; with each, its triangles' numbers in the whole.
+fn together(meshes: &[(Vec<[f64; 3]>, Vec<[u32; 3]>)]) -> (Vec<[f64; 3]>, Vec<[u32; 3]>, Vec<Vec<usize>>) {
+    let (mut positions, mut triangles, mut of) = (Vec::new(), Vec::new(), vec![Vec::new(); meshes.len()]);
+    let mut first = Vec::new();
+    for (p, _) in meshes {
+        first.push(positions.len() as u32);
+        positions.extend_from_slice(p);
+    }
+    for t in 0..meshes.iter().map(|m| m.1.len()).max().unwrap() {
+        for (k, (_, tris)) in meshes.iter().enumerate() {
+            if let Some(tri) = tris.get(t) {
+                of[k].push(triangles.len());
+                triangles.push(tri.map(|i| i + first[k]));
+            }
+        }
+    }
+    (positions, triangles, of)
+}
+
+/// A mesh of several bodies becomes a solid a body, each the very one it becomes alone: a coarse cylinder, one a tenth
+/// its size too small for the tolerance given, painted at the most it takes, and a cube with a cavity, one body of two
+/// shells. Each names its own triangles, though the mesh has them mixed.
+#[test]
+fn each_body_becomes_the_solid_it_is_alone() {
+    let hollow = together(&[cube([0.0; 3], 30.0, false), cube([10.0; 3], 10.0, true)]);
+    let moved = |(p, t): (Vec<[f64; 3]>, Vec<[u32; 3]>), x: f64| (p.iter().map(|q| [q[0] + x, q[1], q[2]]).collect(), t);
+    let bodies = [cylinder(10.0, 20.0, 64), moved(cylinder(1.0, 2.0, 48), 50.0), moved((hollow.0, hollow.1), 100.0)];
+    let (positions, triangles, of) = together(&bodies);
+    let made = reconstruct(&positions, &triangles, 0.05).unwrap();
+    assert_eq!(made.len(), 3);
+    for (k, (one, (p, t))) in made.iter().zip(&bodies).enumerate() {
+        let alone = the_one(reconstruct(p, t, 0.05).unwrap());
+        assert_eq!(one.triangles, of[k], "body {k}");
+        assert_eq!((one.tolerance, one.checked), (alone.tolerance, alone.checked), "body {k}");
+        let (b, a) = (&one.brep, &alone.brep);
+        assert_eq!((b.bodies, &b.shells, b.tolerance, b.mesh_volume), (1, &a.shells, a.tolerance, a.mesh_volume), "body {k}");
+        assert_eq!((&b.vertices, &b.facet_face, &b.demotions), (&a.vertices, &a.facet_face, &a.demotions), "body {k}");
+        let faces = |b: &brep::Brep| b.faces.iter().map(|f| (f.fit, f.same_sense, f.loops.clone(), f.body, f.shell)).collect::<Vec<_>>();
+        assert_eq!(faces(b), faces(a), "body {k}");
+    }
+    assert_eq!((made[0].tolerance, made[2].brep.shells.len()), (0.05, 2));
+    let most = measurements::MAX_TOL * 12.0f64.sqrt();
+    assert!((made[1].tolerance - most).abs() < 1e-9 && most < 0.05, "{}", made[1].tolerance);
+    assert!((made[2].brep.mesh_volume - 26000.0).abs() < 1e-6);
+}
+
+/// A body whose facets alone are no solid (a corner of one facet off the others' by more than so small a mesh pairs
+/// vertices within, and less than the whole does): the mesh is built whole, and taken apart, a solid a body all the
+/// same, each with its own shells, faces, edges, vertices, triangles and volume.
+#[test]
+fn a_body_refused_alone_is_taken_out_of_the_whole() {
+    let bodies = [cube([0.0; 3], 1000.0, false), cube([250.0; 3], 500.0, true), cube([2000.0, 0.0, 0.0], 1.0, false)];
+    let cracked = |d: f64| {
+        let mut small = bodies[2].clone();
+        let c = small.1[0][0] as usize;
+        small.0.push([small.0[c][0] + d, small.0[c][1], small.0[c][2]]);
+        small.1[0][0] = 8;
+        small
+    };
+    // one of the two ways the corner is paired with the others by the whole mesh
+    let made = [5e-4, -5e-4].into_iter().find_map(|d| {
+        assert!(reconstruct(&cracked(d).0, &cracked(d).1, 0.05).is_err_and(|e| e.contains("not closed")));
+        let (positions, triangles, of) = together(&[bodies[0].clone(), bodies[1].clone(), cracked(d)]);
+        reconstruct(&positions, &triangles, 0.05).ok().map(|made| (made, of))
+    });
+    let (made, of) = made.unwrap();
+    let mut hollow = [of[0].clone(), of[1].clone()].concat();
+    hollow.sort_unstable();
+    assert_eq!(made.iter().map(|m| &m.triangles).collect::<Vec<_>>(), [&hollow, &of[2]]);
+    for (one, (shells, volume)) in made.iter().zip([(vec![false, true], 1e9 - 1.25e8), (vec![false], 1.0)]) {
+        let b = &one.brep;
+        assert_eq!((b.bodies, b.shells.iter().map(|s| (s.body, s.void)).collect::<Vec<_>>()), (1, shells.iter().map(|v| (0, *v)).collect()));
+        assert!((b.mesh_volume / volume - 1.0).abs() < 2e-3, "{} against {volume}", b.mesh_volume);
+        assert_eq!((b.vertices.len(), b.facet_face.len()), (8 * shells.len(), one.triangles.len()));
+        assert_eq!(b.vertices.len() + b.faces.len(), b.edges.len() + 2 * shells.len(), "Euler's count");
+        assert!(b.faces.iter().all(|f| f.body == 0 && f.shell < shells.len()));
+        // every edge used once each way, by the faces of its own solid
+        let mut used = vec![[0, 0]; b.edges.len()];
+        for &(e, forward) in b.faces.iter().flat_map(|f| f.loops.iter().flatten()) {
+            used[e][usize::from(forward)] += 1;
+        }
+        assert!(used.iter().all(|u| *u == [1, 1]), "{used:?}");
+        // each triangle's face lies on it
+        for (&t, &f) in one.triangles.iter().zip(&b.facet_face) {
+            let surface = b.faces[f].fit.unwrap();
+            let (positions, triangles, _) = together(&[bodies[0].clone(), bodies[1].clone(), bodies[2].clone()]);
+            assert!(triangles[t].iter().all(|&i| surface.distance(positions[i as usize]).abs() < 1e-3), "triangle {t}");
+        }
+    }
 }
 
 #[test]

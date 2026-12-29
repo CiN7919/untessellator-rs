@@ -33,8 +33,10 @@ fn unwatched_it_is_reconstruct() {
         let (p, t, tol) = part(name);
         let plain = reconstruct(&p, &t, tol).unwrap();
         let watched = reconstruct_watched(&p, &t, tol, &Watch::none()).unwrap();
+        assert_eq!((plain.len(), watched.len()), (1, 1), "{name}");
+        let (plain, watched) = (&plain[0], &watched[0]);
         assert_eq!(step::write(&plain.brep, name), step::write(&watched.brep, name), "{name}");
-        assert_eq!(plain.tolerance, watched.tolerance, "{name}");
+        assert_eq!((plain.tolerance, plain.checked), (watched.tolerance, watched.checked), "{name}");
     }
 }
 
@@ -102,6 +104,50 @@ fn progress_never_goes_backwards() {
             let last = told.iter().rfind(|x| x.0 == s);
             assert!(last.is_some_and(|&(_, done, total)| done == total), "{name}: {s:?} not told done: {last:?}");
         }
+    }
+}
+
+/// Of several bodies (three countersunk plates, one of them a tenth the size): stopped at any ask it is cancelled,
+/// soon; its progress only goes forward, the building to done; and each body's step is told as it ends.
+#[test]
+fn of_several_bodies_it_stops_when_told_and_tells_each() {
+    let (one, _, tol) = part("countersunk-plate");
+    let placed = |s: f64, x: f64| one.iter().map(move |p| [s * p[0] + x, s * p[1], s * p[2]]);
+    let p: Vec<[f64; 3]> = placed(1.0, 0.0).chain(placed(0.1, 200.0)).chain(placed(1.0, 400.0)).collect();
+    let t: Vec<[u32; 3]> = (0..p.len() as u32 / 3).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect();
+    let (asks, told, steps) = (AtomicUsize::new(0), Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+    let count = || {
+        asks.fetch_add(1, Ordering::Relaxed);
+        false
+    };
+    let tell = |p: Progress| match p {
+        Progress::Done { stage, done, total } => told.lock().unwrap().push((stage, done, total)),
+        Progress::Step(s) => steps.lock().unwrap().push(s.number.to_string()),
+        _ => {}
+    };
+    assert_eq!(reconstruct_watched(&p, &t, tol, &Watch::new(&count, &tell)).unwrap().len(), 3);
+    let (told, steps) = (told.into_inner().unwrap(), steps.into_inner().unwrap());
+    assert!(told.windows(2).all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1)), "{told:?}");
+    assert_eq!(told.last(), Some(&(Stage::Building, 12, 12)));
+    for step in ["0", "0.1", "0.2", "0.3", "7", "8.1", "8.2", "8.3", "8"] {
+        assert_eq!(steps.iter().filter(|s| *s == step).count(), 1, "step {step} of {steps:?}");
+    }
+    let total = asks.load(Ordering::Relaxed);
+    let mut n = 1;
+    while n <= total {
+        let (asked, when) = (AtomicUsize::new(0), Mutex::new(None));
+        let stop = || {
+            let yes = asked.fetch_add(1, Ordering::Relaxed) + 1 >= n;
+            if yes {
+                when.lock().unwrap().get_or_insert_with(Instant::now);
+            }
+            yes
+        };
+        let got = reconstruct_watched(&p, &t, tol, &Watch::new(&stop, &|_| {}));
+        assert_eq!(got.err(), Some(Error::Cancelled), "stopped at ask {n} of {total}");
+        let after = when.lock().unwrap().map_or(Duration::ZERO, |w| w.elapsed());
+        assert!(after <= STOPS_WITHIN, "stopped at ask {n} of {total}: returned {after:?} after");
+        n = n * 2 + 1;
     }
 }
 
