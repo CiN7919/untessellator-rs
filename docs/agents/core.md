@@ -31,7 +31,8 @@ A workspace (see README, Crates); keep each to its part:
 - `pipeline::Flow` picks how the regions are read: `Classic` (the core's default, the gate's and the tests'; the CLI's `--classic`) or `Ng`
   (experimental; the CLI's and the web page's default):
   `painting::surfaces_ng` (`painting/loop_ng.rs`), the facets grouped by likeness (`painting/likeness_ng.rs`), then one NG walk from each facet no
-  region has, the best group's first; no game, planes or passes. Its walks step across no edge the caller shut
+  region has, the best group's first, each region taking back facets of its own from a looser one (`painting/retake_ng.rs`)
+  and claiming some on its border (`painting/claim_ng.rs`); no game, planes or passes. Its walks step across no edge the caller shut
   (`painting::Barriers`, `painting/barrier_ng.rs`, given by `pipeline::Options::barriers`; the classic flow reads none).
 - `pipeline::Options::bodies` (off by default; the CLI's `--bodies`): a solid of several bodies (`brep::bodies`,
   asked only of a mesh not in one piece, `brep::in_one_piece`) is painted body by body, each body's facets a mesh of

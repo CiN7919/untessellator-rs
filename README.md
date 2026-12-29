@@ -158,9 +158,11 @@ numbered as the CLI's log numbers them:
    roughness of its outline.
 2. **The seeds** (4.2): the facets from the best group down, in each the most curved first.
 3. **The walks** (4.3). From each facet no region has yet the NG walk (`painting::ExplorerNg`,
-   `painting/explore_ng.rs`) grows a candidate surface of each kind at once, and the best is a region. Then facets on
+   `painting/explore_ng.rs`) grows a candidate surface of each kind at once, and the best is a region. A region
+   that fits its surface many times closer than one beside it takes back the facets of its own that one has, and what
+   is left of a region that lost half its facets or more is walked again (`painting/retake_ng.rs`). Then facets on
    its border go to the region beside them whose surface curves more, where they are clearly that one's
-   (`painting/claim_ng.rs`; not with `--overlap`).
+   (`painting/claim_ng.rs`). Neither with `--overlap`.
 4. **The cleanup** (4.4; `painting/cover_ng.rs`): a region whose every facet another holds is dropped.
 
 There is no plane detection and there are no passes: no regions are merged, and none is fitted again after its walk. The

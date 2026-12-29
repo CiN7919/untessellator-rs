@@ -35,6 +35,7 @@ mod outline_ng;
 #[cfg(test)]
 mod patch_tests;
 mod proof_ng;
+mod retake_ng;
 mod spread_ng;
 pub use barrier_ng::Barriers;
 pub use claim_ng::{Claim, claims, told};

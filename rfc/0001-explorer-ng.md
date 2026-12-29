@@ -441,6 +441,15 @@ explore(seed):
   little nearer (it moved where neither surface suited it); the border's length in place of its roughness (half strips
   went, their diagonal as long as their side: 63 turns to 92 on a gear). Manual painting on the page claims alike, by the
   same function, and tries the facets beside its region that nobody has clicked, which the flow comes to walk from.
+- **Retaking** (2026-12-29, `painting/retake_ng.rs`, always on but with overlap). The seeds are the most curved facets
+  first, and some lie where a round meets its neighbour: such a walk may win a loose surface across both, and the walk that
+  finds the true one later stops at it. So as each region is added, one whose farthest corner lies ten times nearer its
+  surface than another's does takes back from that one the facets it reaches smoothly that lie on its own as closely,
+  whichever of the two came last; a region that lost half its facets or more is opened again and walked anew, a facet
+  once at most. Measured on the gallery: whole 11071 to 11150 (no part fewer), turns 3939.5 to 3710.8, border vertices off
+  554 to 251, instructions +0.5%. Tried: overlap in its place (more faces whole, but many parts lose some); what is left never opened
+  (small faces lost with it); opened for a tenth lost (two more faces whole, instructions past +2% on some sets); a plane
+  taking from a plane too (a nearly flat face fell into its steps, all lower than the tolerance).
 - **The flow** (2026-12-16): `painting::surfaces_ng`, the NG pipeline's loop, walks from each facet no region has, the most
   curved first; what wins is a region as it stands. A region's tolerance is capped at `SHORT_REACH` × the mesh's, as the
   classic flow's, so facets a walk held by a wider limit count as off their surface.

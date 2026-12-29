@@ -1,13 +1,13 @@
 # What `untessellator --solid` makes of the gallery's parts (those whose original faces are all analytic).
 # Written by ci/status.sh --update; the columns are explained in tests/gallery/status.rs.
-# 288 parts: 272 clean, 4 warning, 4 invalid, 5 error, 3 skipped; 10413 of 10867 original faces whole; 167 given up, in 32 parts
+# 288 parts: 272 clean, 4 warning, 4 invalid, 5 error, 3 skipped; 10521 of 10867 original faces whole; 117 given up, in 24 parts
 part	step	faces	comment
 00000022_002	clean	6/6	-
 00000034_014	clean	42/42	-
 00000079_020	clean	19/19	-
 00000088_000	clean	52/61	2 given up (0.05%)
 00000132_000	clean	4/4	-
-00000157_000	clean	18/21	-
+00000157_000	clean	21/21	-
 00000257_002	clean	4/4	-
 00000270_015	clean	40/40	-
 00000378_011	clean	86/86	-
@@ -23,12 +23,12 @@ part	step	faces	comment
 00000715_004	clean	18/18	-
 00000725_001	clean	3/3	-
 00000825_001	clean	6/6	-
-00000829_000	clean	25/26	-
+00000829_000	clean	26/26	-
 00000842_002	clean	8/8	-
 00000843_003	clean	7/7	-
 00000848_008	clean	20/20	-
 00000880_020	clean	37/37	-
-00000890_001	clean	36/38	-
+00000890_001	clean	38/38	-
 00000894_003	clean	20/20	-
 00000909_002	error	-	refused
 00000929_000	clean	12/12	-
@@ -36,9 +36,9 @@ part	step	faces	comment
 00000954_000	clean	16/16	-
 00000994_001	clean	9/9	-
 00001002_004	error	-	refused
-00001127_000	clean	62/66	1 given up (0.79%)
+00001127_000	clean	66/66	-
 00001129_001	clean	89/95	2 given up (0.01%)
-00001161_002	clean	28/31	2 given up (0.43%)
+00001161_002	clean	30/31	-
 00001168_001	clean	8/9	-
 00001170_001	clean	9/9	-
 00001173_004	clean	26/26	-
@@ -53,14 +53,14 @@ part	step	faces	comment
 00001664_000	clean	6/6	-
 00001696_005	clean	6/6	-
 00001722_000	clean	6/6	-
-00001745_008	clean	64/68	-
+00001745_008	clean	68/68	-
 00001885_011	clean	7/7	-
-00001906_002	clean	18/20	2 given up (0.47%)
+00001906_002	clean	20/20	-
 00001929_000	clean	39/39	-
 00002056_000	clean	15/15	-
 00002110_000	clean	28/28	-
 00002136_006	clean	26/26	-
-00002138_008	clean	3/5	2 given up (0.06%)
+00002138_008	clean	3/5	1 given up (0.02%)
 00002169_004	clean	14/14	-
 00002220_000	clean	8/8	-
 00002221_001	clean	8/8	-
@@ -88,10 +88,10 @@ part	step	faces	comment
 00002891_000	clean	18/18	-
 00002906_002	clean	14/14	-
 00002966_010	clean	3/3	-
-00002967_000	clean	30/31	-
-00003012_000	clean	44/48	-
+00002967_000	clean	31/31	-
+00003012_000	clean	48/48	-
 00003043_030	skipped	-	-
-00003073_002	clean	40/44	-
+00003073_002	clean	44/44	-
 00003189_003	clean	67/67	-
 00003209_014	clean	10/10	-
 00003221_002	clean	30/30	-
@@ -99,17 +99,17 @@ part	step	faces	comment
 00003357_004	clean	682/682	-
 00003361_008	clean	4/4	-
 00003371_001	clean	10/10	-
-00003395_000	clean	144/162	10 given up (0.75%)
+00003395_000	clean	145/162	9 given up (0.74%)
 00003399_001	clean	41/47	4 given up (1.34%)
-00003456_007	clean	63/77	8 given up (0.34%)
+00003456_007	clean	66/77	3 given up (0.01%)
 00003485_000	clean	56/56	-
 00003583_000	clean	33/33	-
-00003587_001	clean	36/39	3 given up (0.06%)
+00003587_001	clean	39/39	-
 00003717_000	clean	10/10	-
 00003772_008	clean	18/18	-
 00003811_001	clean	7/7	-
-00003819_009	clean	13/26	33 given up (1.46%)
-00003838_001	clean	40/63	6 given up (1.33%)
+00003819_009	clean	24/26	32 given up (0.32%)
+00003838_001	clean	41/63	1 given up (0.06%)
 00003840_000	clean	164/175	7 given up (4.15%)
 00003858_003	clean	5/5	-
 00003964_001	clean	27/27	-
@@ -123,10 +123,10 @@ part	step	faces	comment
 00004361_022	clean	24/24	-
 00004366_027	clean	32/32	-
 00004399_000	clean	12/12	-
-00004411_009	clean	64/66	-
+00004411_009	clean	66/66	-
 00004433_000	clean	7/7	-
 00004473_001	clean	15/15	-
-00004480_001	clean	21/22	1 given up (0.58%)
+00004480_001	clean	22/22	-
 00004495_003	clean	4/4	-
 00004497_000	clean	20/20	-
 00004505_000	clean	22/22	-
@@ -137,7 +137,7 @@ part	step	faces	comment
 00004607_001	clean	6/6	-
 00004622_003	clean	23/23	-
 00004644_003	clean	18/18	-
-00004684_000	clean	29/31	2 given up (0.08%)
+00004684_000	clean	30/31	1 given up (0.03%)
 00004691_005	clean	56/56	-
 00004747_000	clean	10/10	-
 00004757_003	clean	24/24	-
@@ -152,15 +152,15 @@ part	step	faces	comment
 00004999_063	clean	25/25	-
 00005057_009	clean	11/11	-
 00005108_001	clean	6/6	-
-00005134_007	clean	97/105	4 given up (0.10%)
+00005134_007	clean	96/105	5 given up (0.67%)
 00005143_005	clean	10/10	-
-00005209_033	clean	42/45	-
+00005209_033	clean	45/45	-
 00005229_053	clean	7/7	-
-00005260_009	clean	111/146	12 given up (4.19%)
+00005260_009	clean	130/146	10 given up (4.10%)
 00005315_007	clean	20/20	-
 00005380_021	clean	15/15	-
 00005403_007	clean	5/5	-
-00005406_001	clean	131/166	6 given up (0.60%)
+00005406_001	clean	138/166	3 given up (0.34%)
 00005457_011	clean	40/40	-
 00005493_012	error	-	refused
 00005496_001	clean	11/11	-
@@ -169,11 +169,11 @@ part	step	faces	comment
 00005649_003	clean	6/6	-
 00005654_008	clean	6/6	-
 00005655_009	clean	7/7	-
-00005663_000	clean	285/296	8 given up (0.21%)
+00005663_000	clean	296/296	-
 00005703_001	clean	20/20	-
 00005733_000	clean	4/4	-
 00005763_001	clean	24/24	-
-00005828_013	clean	112/116	5 given up (0.02%)
+00005828_013	clean	113/116	5 given up (0.02%)
 00005897_000	clean	10/10	-
 00005905_005	clean	35/35	-
 00005962_012	clean	6/6	-
@@ -181,11 +181,11 @@ part	step	faces	comment
 00006035_019	clean	98/98	-
 00006058_042	clean	4/4	-
 00006066_003	clean	22/22	-
-00006111_000	clean	29/30	-
+00006111_000	clean	30/30	-
 00006118_002	invalid	136/146	edge-off, edge-turns-back, faces-cross, loop-direction, loop-thin
 00006241_002	clean	14/20	2 given up (2.20%)
 00006266_004	clean	50/54	3 given up (0.03%)
-00006268_006	clean	65/77	9 given up (0.30%)
+00006268_006	clean	67/77	2 given up (0.02%)
 00006322_002	clean	43/43	-
 00006416_007	clean	6/6	-
 00006465_011	clean	8/8	-
@@ -200,11 +200,11 @@ part	step	faces	comment
 00006734_000	clean	211/211	-
 00006774_036	clean	22/34	12 given up (0.13%)
 00006788_000	clean	16/16	-
-00006820_000	clean	19/21	3 given up (3.34%)
+00006820_000	clean	20/21	1 given up (3.27%)
 00006879_006	clean	26/26	-
 00006897_024	clean	19/19	-
 00006954_000	clean	11/11	-
-00007005_007	clean	100/103	-
+00007005_007	clean	102/103	-
 00007028_013	clean	198/198	-
 00007106_000	clean	20/20	-
 00007162_002	clean	41/41	-
@@ -230,7 +230,7 @@ part	step	faces	comment
 00007917_001	invalid	51/53	edge-turns-back, gap-past-edge
 00007952_001	clean	29/29	-
 00008022_013	clean	13/13	-
-00008046_007	warning	-	6 given up (0.54%), edges-overlap, loop-thin
+00008046_007	warning	-	5 given up (0.47%), edges-overlap, loop-thin
 00008160_000	clean	34/34	-
 00008167_006	clean	4/4	-
 00008178_017	clean	225/225	-
@@ -249,29 +249,29 @@ part	step	faces	comment
 00008736_002	clean	17/17	-
 00008827_000	clean	31/31	-
 00008835_000	clean	6/6	-
-00008869_006	clean	81/84	-
+00008869_006	clean	84/84	-
 00008914_019	clean	4/4	-
-00008948_003	clean	66/68	2 given up (0.10%)
+00008948_003	clean	67/68	1 given up (0.05%)
 00008972_000	clean	54/54	-
 00008996_001	clean	256/256	-
 00009016_002	clean	11/11	-
 00009041_006	clean	27/27	-
-00009079_017	clean	76/82	-
-00009232_000	clean	68/69	-
+00009079_017	clean	78/82	-
+00009232_000	clean	69/69	-
 00009245_011	clean	4/4	-
 00009253_004	clean	6/6	-
 00009270_005	clean	8/8	-
 00009274_009	clean	32/32	-
-00009276_011	clean	31/32	2 given up (0.92%)
+00009276_011	clean	32/32	-
 00009378_008	clean	11/11	-
 00009535_002	clean	14/14	-
 00009579_000	clean	11/11	-
 00009699_003	clean	6/6	-
 00009722_000	clean	10/10	-
 00009738_015	clean	21/21	-
-00009784_000	clean	67/68	-
+00009784_000	clean	68/68	-
 00009801_000	clean	17/17	-
-00009841_002	clean	7/10	2 given up (0.32%)
+00009841_002	clean	10/10	-
 00009891_026	clean	19/19	-
 00009898_033	clean	53/53	-
 00009942_077	clean	21/21	-

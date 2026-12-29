@@ -5,7 +5,8 @@
 //! again after. The regions may overlap if asked ([`ExplorerNg::overlap`]): a walk is still seeded only where nothing is painted,
 //! but takes what its surface holds, painted or not. Once a walk's region is added, facets on its border
 //! go to the region beside them whose surface curves more, where it is clearly theirs (claim_ng.rs; not where the regions
-//! may overlap: there a walk takes them itself). No walk steps across an edge the caller shut
+//! may overlap: there a walk takes them itself). Before that, a region that fits its surface many times
+//! closer than one beside it takes back the facets of its own that one has, and what is left of it is walked again (retake_ng.rs). No walk steps across an edge the caller shut
 //! ([`ExplorerNg::barriers`], barrier_ng.rs). Last, a region another holds every facet of is dropped (cover_ng.rs). The painting gives a facet of several to one of them (painting::painted).
 //!
 //! The loop may start from facets painted already ([`surfaces_ng_over`]): no seed is taken on them, and no region it
@@ -14,6 +15,7 @@
 use super::claim_ng::claims;
 use super::cover_ng::uncovered;
 use super::likeness_ng::best_first;
+use super::retake_ng::retake;
 use super::*;
 
 /// What `owner` says of a facet painted before the loop began (surfaces_ng_over): above every region's
@@ -23,7 +25,12 @@ const HELD: usize = usize::MAX - 1;
 /// The tolerance region `v` holds its facets within, as the classic flow's regions': a little past its farthest corner. The
 /// measurement counts a facet farther off than this as off its surface, however wide the walk's own limit was.
 pub fn region_tol(v: &Region, mesh: &Mesh, watch: &Watch) -> f64 {
-    clamped(WIDEN_MARGIN * worst_distance(&v.support, mesh, &v.surface, f64::INFINITY, watch), mesh.exact(), SHORT_REACH * mesh.exact())
+    tol_of(worst_distance(&v.support, mesh, &v.surface, f64::INFINITY, watch), mesh)
+}
+
+/// The tolerance of a region whose farthest corner lies `worst` off its surface (region_tol).
+fn tol_of(worst: f64, mesh: &Mesh) -> f64 {
+    clamped(WIDEN_MARGIN * worst, mesh.exact(), SHORT_REACH * mesh.exact())
 }
 
 /// The regions of `mesh` as `explorer` walks them, the largest first, every facet but the degenerate ones in one (at least,
@@ -75,7 +82,7 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
 
     let step = watch.begin("4.3", "the loop: a walk from each facet no region has");
     let mut charge = watch.charge("the NG loop: each facet's region");
-    charge.set(mesh.count * std::mem::size_of::<usize>());
+    charge.set(mesh.count * (std::mem::size_of::<usize>() + 1));
     watch.check()?;
     // the region each facet is painted by first: no seed is taken on it, and the walks stop at it unless they overlap
     let mut owner = vec![usize::MAX; mesh.count];
@@ -98,52 +105,74 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
     let (mut done, mut held) = (0, 0);
     // the facets that went to a region beside theirs
     let mut claimed = 0;
+    // how closely each region fits, as its walk won it, and the facets that went back to one fitting closer
+    let (mut fits, mut retaken): (Vec<f64>, usize) = (Vec::new(), 0);
+    // the facets opened again once, what a region had left; none where the walks overlap
+    let mut opened = vec![false; if explorer.overlap { 0 } else { mesh.count }];
+    let mut again = true;
+    let mut shown = 0;
     watch.record_coarse(|| Event::FillBegun);
-    for &seed in watch.watched(&order) {
-        if owner.get(seed) != Some(&usize::MAX) {
-            continue;
-        }
-        watch.progress(Stage::Painting, done, seeds);
-        let Explored { surface, facets, .. } = explorer.explore(seed, mesh, &owner, face_tol, mesh.exact(), watch);
-        // a walk stopped: its result is none
-        watch.check()?;
-        let region = regions.len();
-        // a facet painted before the loop is in no region, even where the walks overlap
-        let mut support: Vec<usize> =
-            watch.watched(facets).filter(|&t| owner.get(t).is_some_and(|&o| o != HELD && (explorer.overlap || o == usize::MAX))).collect();
-        // a walk holds its seed; were one not to, the seed on its own plane, so the loop ends
-        let surface = if support.contains(&seed) {
-            surface
-        } else {
-            support = vec![seed];
-            Surface::Plane { origin: mesh.centroids[seed], normal: mesh.normals[seed] }
-        };
-        support.sort_unstable();
-        for &t in watch.watched(&support) {
-            if owner[t] == usize::MAX {
-                owner[t] = region;
-                done += 1;
+    // over the seeds again while a walk opened any again
+    while std::mem::take(&mut again) {
+        for &seed in watch.watched(&order) {
+            if owner.get(seed) != Some(&usize::MAX) {
+                continue;
             }
+            // facets opened again are told as painted: it only goes forward
+            shown = shown.max(done);
+            watch.progress(Stage::Painting, shown, seeds);
+            let Explored { surface, facets, .. } = explorer.explore(seed, mesh, &owner, face_tol, mesh.exact(), watch);
+            // a walk stopped: its result is none
+            watch.check()?;
+            let region = regions.len();
+            // a facet painted before the loop is in no region, even where the walks overlap
+            let mut support: Vec<usize> =
+                watch.watched(facets).filter(|&t| owner.get(t).is_some_and(|&o| o != HELD && (explorer.overlap || o == usize::MAX))).collect();
+            // a walk holds its seed; were one not to, the seed on its own plane, so the loop ends
+            let surface = if support.contains(&seed) {
+                surface
+            } else {
+                support = vec![seed];
+                Surface::Plane { origin: mesh.centroids[seed], normal: mesh.normals[seed] }
+            };
+            support.sort_unstable();
+            for &t in watch.watched(&support) {
+                if owner[t] == usize::MAX {
+                    owner[t] = region;
+                    done += 1;
+                }
+            }
+            held += support.len();
+            let mut v = Region { surface, support, tol: 0.0, kept: false, cloud: Vec::new() };
+            let worst = worst_distance(&v.support, mesh, &v.surface, f64::INFINITY, watch);
+            v.tol = tol_of(worst, mesh);
+            watch.record_coarse(|| Event::RegionAdded { region, kind: v.surface.kind(), facets: v.support.clone() });
+            surfaced(watch, Some(region), &v, mesh);
+            // nearer than the mesh's rounding nothing is known
+            fits.push(worst.max(mesh.rounding));
+            regions.push(v);
+            if !explorer.overlap {
+                let back = retake(region, &mut regions, &fits, &mut owner, &mut opened, explorer.barriers, mesh, face_tol, watch)?;
+                retaken += back.went;
+                done -= back.opened;
+                again |= back.opened > 0;
+                claimed += claims(region, &mut regions, &mut owner, explorer.barriers, mesh, watch)?.len();
+            }
+            // the ledger: the facets' regions and the regions' facets
+            charge.set(
+                mesh.count
+                    + (mesh.count + held) * std::mem::size_of::<usize>()
+                    + regions.len() * (std::mem::size_of::<Region>() + std::mem::size_of::<f64>()),
+            );
+            watch.check()?;
         }
-        held += support.len();
-        let mut v = Region { surface, support, tol: 0.0, kept: false, cloud: Vec::new() };
-        v.tol = region_tol(&v, mesh, watch);
-        watch.record_coarse(|| Event::RegionAdded { region, kind: v.surface.kind(), facets: v.support.clone() });
-        surfaced(watch, Some(region), &v, mesh);
-        regions.push(v);
-        if !explorer.overlap {
-            claimed += claims(region, &mut regions, &mut owner, explorer.barriers, mesh, watch)?.len();
-        }
-        // the ledger: the facets' regions and the regions' facets
-        charge.set((mesh.count + held) * std::mem::size_of::<usize>() + regions.len() * std::mem::size_of::<Region>());
-        watch.check()?;
     }
     watch.check()?;
     watch.progress(Stage::Painting, seeds, seeds);
     let held_before = before.map_or(String::new(), |_| format!(" over the {seeds} facets not painted before"));
     // those the claims left nothing of
     regions.retain(|v| !v.support.is_empty());
-    let held_before = format!("{held_before}, {claimed} facets claimed by a region beside theirs");
+    let held_before = format!("{held_before}, {retaken} facets retaken by a region that fits closer, {claimed} claimed by one beside theirs");
     step.done(|| match explorer.barriers {
         Some(b) => {
             format!("{} regions{held_before}; {} barrier edge{} shut to the walks", regions.len(), b.edges(), if b.edges() == 1 { "" } else { "s" })
