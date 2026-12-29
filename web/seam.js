@@ -71,6 +71,7 @@ export const REASONS = {
   self: 'met itself',
   none: 'no edge continues the line',
   ambiguous: 'two ways on',
+  leap: 'the edges are of another length from here on',
   guard: 'length guard (a bug: as long as the mesh has edges)',
 };
 
@@ -790,9 +791,13 @@ function byHarmonics(M, line, edges, pool, opts) {
     const info = { K: b0.K, n: b0.n, res: b0.res, look };
     const floor = HARM_SETTLED * b0.tol;
     if (b0.K < b1.K || Math.max(b0.res, floor) <= HARM_MARGIN * Math.max(b1.res, floor)) return { c: b0.c, info };
-    return null;
+    break;
   }
-  return null;
+  // the count does not say: the way whose harmonics are lowest, when it has LOW_LOOK edges ahead to show them (`low`: false on
+  // request, not)
+  if (opts?.low === false || tail.length > 2 || look < LOW_LOOK) return null;
+  const low = ways.map((x) => ({ c: x.c, w: wiggle(runOf(M, x.l.slice(0, tail.length + 1 + look)).P) })).sort((a, b) => a.w - b.w);
+  return low[0].w < LOW_MARGIN * low[1].w ? { c: low[0].c, info: { K: -1, n: tail.length + 1 + look, res: low[0].w, look } } : null;
 }
 
 // the line's fold: the mean of its last FOLD_COUNT known folds (-1: none known)
@@ -807,7 +812,8 @@ function lineFold(M, edges) {
 // with the reason. Exported for the tests (`cands` the candidates weighed, `by` what settled it).
 // Harmonics: a first step (two vertices, no curve known: every way within its limit is open) with two ways or more
 // goes to the one whose way ahead needs fewest harmonics with the line, when one clearly does (`by: 'harmonics'`,
-// `harm`: its count K, window n, residual res, the edges ahead look); else, and at every later step, as without
+// `harm`: its count K, window n, residual res, the edges ahead look), or whose harmonics are clearly the lowest (`by: 'low
+// harmonics'`: K -1, `res` how much it wiggles; `opts.low: false`, not); else, and at every later step, as without
 // harmonics. `opts`: { harmonic: false } chooses without them; `harmonicB`: where they weigh in, 'first' (the
 // default), 'after' (also near ties the fold does not settle) or 'before' (also every near tie, before the fold);
 // `harmonicA: true` measures the deviations at an end with no line or circle known from the harmonic curve's way on
@@ -848,7 +854,7 @@ export function choose(M, line, edges, opts) {
   const pool = fit.first ? cands.filter((c) => c.dev <= limit) : near;
   const harmonics = () => {
     const h = byHarmonics(M, line, edges, pool, opts);
-    return h ? { e: h.c.e, w: h.c.w, cands, by: 'harmonics', harm: h.info } : null;
+    return h ? { e: h.c.e, w: h.c.w, cands, by: h.info.K < 0 ? 'low harmonics' : 'harmonics', harm: h.info } : null;
   };
   // where harmonics weigh in: 'before' the fold, 'after' it (a first step's ways within its limit but not near ties:
   // before), 'first' as 'after' but on first steps alone
@@ -894,6 +900,47 @@ function extend(M, line, edges, stopAt, mark, opts) {
     line.push(c.w); edges.push(c.e);
     W.line[c.w] = mark;
   }
+}
+
+// ── how high a line's harmonics are ─────────────────────────────────────────
+// A run of points off its own chord, as sines along it of 1 to LOW_MAX half waves (least squares at the points): each one's
+// amplitude over the run's length. The count of harmonics says how many a curve needs, not how strong the high ones are; a
+// border's curve is slow, whatever its size, and leaving it is quick. So `wiggle` weighs each by its number's cube.
+export const LOW_MAX = 10;
+// a first step goes by it over this many edges ahead at least, to a way wiggling less than this times the next
+export const LOW_LOOK = 3, LOW_MARGIN = 0.9;
+export function spectrum(P) {
+  const n = P.length, s = [0];
+  for (let i = 1; i < n; i++) s.push(s[i - 1] + Math.hypot(...sub(P[i], P[i - 1])));
+  const L = s[n - 1], K = Math.min(LOW_MAX, n - 2);
+  if (K < 1 || !(L > 0)) return [];
+  const A = new Float64Array(K * K), B = [0, 1, 2].map(() => new Float64Array(K)), chord = sub(P[n - 1], P[0]);
+  for (let i = 1; i < n - 1; i++) {
+    const u = s[i] / L, w = (s[i + 1] - s[i - 1]) / (2 * L), off = sub(P[i], P[0]).map((x, k) => (x - u * chord[k]) / L);
+    const b = Array.from({ length: K }, (_, k) => Math.sin((k + 1) * Math.PI * u));
+    for (let j = 0; j < K; j++) {
+      for (let k = 0; k < K; k++) A[j * K + k] += w * b[j] * b[k];
+      for (let k = 0; k < 3; k++) B[k][j] += w * b[j] * off[k];
+    }
+  }
+  // points unevenly apart may leave some of the waves untold: those stay small
+  for (let j = 0; j < K; j++) A[j * K + j] += 1e-4;
+  const C = B.map((y) => solveDense(Float64Array.from(A), y, K));
+  return C.every(Boolean) ? Array.from({ length: K }, (_, j) => Math.hypot(C[0][j], C[1][j], C[2][j])) : [];
+}
+export const wiggle = (P) => Math.hypot(...spectrum(P).map((x, k) => (k + 1) ** 3 * x));
+// ── where a border ends ─────────────────────────────────────────────────────
+// A mesher cuts one border's curve evenly and the next one's by its own measure, so a line that runs on smoothly past its border's
+// end most often shows it by the length of its edges. The line's edge, from edge `from` on, LEAP times as long or as short as
+// the LEAP_RUN before it, themselves alike (within LEAP_EVEN); the edges there are if nowhere.
+export const LEAP = 4, LEAP_RUN = 3, LEAP_EVEN = 1.5;
+function leap(M, line, edges, from, times) {
+  const L = edges.map((_, i) => dist(M, line[i], line[i + 1]));
+  for (let i = from + LEAP_RUN; i < L.length; i++) {
+    const run = L.slice(i - LEAP_RUN, i), lo = Math.min(...run), hi = Math.max(...run);
+    if (hi <= LEAP_EVEN * lo && (L[i] >= times * hi || L[i] <= lo / times)) return i;
+  }
+  return L.length;
 }
 
 // ── routing ─────────────────────────────────────────────────────────────────
@@ -1086,6 +1133,16 @@ export function solve(M, model, opts) {
       flip();
       back = stopFirst ? 'stop' : extend(M, line, edges, stopAt, own, opts);
       shift = line.length - n;
+      flip();
+    }
+    // each tracked end taken back to where the edges' length leaps, but for a line that closed on itself (`leap`: 0 on request, not)
+    const times = opts?.leap ?? LEAP;
+    if (times && fwd !== 'closed' && back !== 'closed') {
+      const trim = (base) => { const n = leap(M, line, edges, base, times); if (n >= edges.length) return false; edges.length = n; line.length = n + 1; return true; };
+      if (!stopLast && trim(bases[bases.length - 1] + shift)) fwd = 'leap';
+      flip();
+      const n = edges.length;
+      if (!stopFirst && trim(n - 1 - (bases[0] + shift))) { back = 'leap'; shift -= n - edges.length; }
       flip();
     }
     // (shift: the backward end's edges come before the first base edge)

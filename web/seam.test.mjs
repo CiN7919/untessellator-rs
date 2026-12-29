@@ -2,7 +2,7 @@
 // Synthetic curves and meshes only, built here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readMesh, solve, choose, harmonicCount, edgeBetween, HARM_TOL } from './seam.js';
+import { readMesh, solve, choose, harmonicCount, spectrum, wiggle, edgeBetween, HARM_TOL } from './seam.js';
 
 // a reproducible stream of numbers in [0, 1)
 const random = (seed) => () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -71,10 +71,10 @@ test('a kinked or zigzag path is not describable', () => {
 
 // Two strips of facets meeting along curve c, sampled at n irregular places: one leaves the curve across it (along its
 // bending), the other folded `fold` degrees from going on straight across, each two rows of facets `w` wide. Returns { pos (float32, nine a facet), at
-// (the curve's i-th point) }. `sliver`: a vertex put next to the curve between its points i and i + 1 (a thin facet
+// (the curve's i-th point) }. `even`: at even places. `sliver`: a vertex put next to the curve between its points i and i + 1 (a thin facet
 // there, which makes a near tie).
-function strips(c, n, { w = 1, fold = 20, seed = 5, sliver = -1, rows = 2 } = {}) {
-  const t = places(n, seed), C = t.map(c), D = 1e-4;
+function strips(c, n, { w = 1, fold = 20, seed = 5, sliver = -1, rows = 2, even = false } = {}) {
+  const t = even ? Array.from({ length: n }, (_, i) => i / (n - 1)) : places(n, seed), C = t.map(c), D = 1e-4;
   const side = (i, a) => {
     // (the curves are defined a little past their ends)
     const tan = unit(sub(c(t[i] + D), c(t[i] - D)));
@@ -174,4 +174,30 @@ test('a first step goes the way of fewest harmonics, and says so', () => {
     // is the one of no harmonics
     if (c === line) assert.equal(on.by, 'harmonics');
   }
+});
+
+test('a line ends where its edges are suddenly of another length', () => {
+  // one straight line, its second half cut in edges ten times as long; from either half, and from the other way round
+  const cut = (t) => line(t < 0.5 ? t / 5.5 : 1 / 11 + (t - 0.5) * (20 / 11)), mesh = { even: true, rows: 3 };
+  assert.deepEqual(track(cut, 21, 4, undefined, mesh), whole(11));
+  assert.deepEqual(track(cut, 21, 15, undefined, mesh), whole(11).map((i) => i + 10));
+  assert.deepEqual(track((t) => cut(1 - t), 21, 4, undefined, mesh), whole(11));
+  assert.deepEqual(track(cut, 21, 4, { leap: 0 }, mesh), whole(21));
+  // twice as long is no leap
+  assert.deepEqual(track((t) => line(t < 0.5 ? t / 1.5 : 1 / 3 + (t - 0.5) * (4 / 3)), 21, 4, undefined, mesh), whole(21));
+});
+test('a line goes on past a leap from a base edge beyond it', () => {
+  const cut = (t) => line(t < 0.5 ? t / 5.5 : 1 / 11 + (t - 0.5) * (20 / 11));
+  const { pos, C } = strips(cut, 21, { even: true, rows: 3 }), M = readMesh(pos), vs = C.map((p) => vertexAt(M, p));
+  const bases = [4, 12].map((i) => ({ e: edgeBetween(M, vs[i], vs[i + 1]), stop: false }));
+  const idx = solve(M, { lines: [{ id: 1, bases }] })[0].verts.map((v) => vs.indexOf(v));
+  assert.deepEqual(idx[0] > idx[idx.length - 1] ? idx.reverse() : idx, whole(21));
+});
+test('a wave is told by its number and its height, and a quick one costs more than a slow one', () => {
+  const wave = (k, h) => Array.from({ length: 33 }, (_, i) => [10 * i / 32, 10 * h * Math.sin((k * Math.PI * i) / 32), 0]);
+  const a = spectrum(wave(3, 0.01));
+  assert.ok(Math.abs(a[2] - 0.01) < 5e-4, JSON.stringify(a));
+  a.forEach((x, k) => k === 2 || assert.ok(x < 5e-4, JSON.stringify(a)));
+  assert.ok(wiggle(wave(1, 0.1)) < wiggle(wave(6, 0.01)));
+  assert.equal(wiggle([[0, 0, 0], [1, 0, 0]]), 0);
 });

@@ -344,7 +344,7 @@ function runPart(set, id, dir, solve, seam, opts, fixes) {
           const f = seam.fitEnd ? seam.fitEnd(M, pick.line) : null;
           fit = !f ? '' : f.open ? 'open' : f.joined ? 'joined' : f.c ? 'circle' : f.first ? 'first' : 'line';
           // the way on measured from the harmonic curve (a tracker with harmonics): its count
-          if (pick.c?.harm && pick.c.by !== 'harmonics') fit = `harmonic ${pick.c.harm.K}`;
+          if (pick.c?.harm && pick.c.by !== 'harmonics' && pick.c.by !== 'low harmonics') fit = `harmonic ${pick.c.harm.K}`;
           replay = pick.name;
           const c = pick.c;
           if (!c) by = 'crease';

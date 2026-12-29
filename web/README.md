@@ -400,10 +400,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     is tracked first, the other then fitted to its vertices. Otherwise a first step knows no curve: of the edges within
     its wider limit, each is followed a few edges ahead and the one whose way makes with the base edge a curve of
     fewest harmonics (a straight line none, a circle, an ellipse or a helix one, a curve two surfaces meet in two or
-    three) is taken when one clearly does; else the nearest, as before. The curve may change at a vertex with its tangent kept (a line into an arc, an arc into a line or into
+    three) is taken when one clearly does, or the one whose harmonics are clearly the lowest (a slow curve, however large,
+    over a small quick wiggle); else the nearest, as before. The curve may change at a vertex with its tangent kept (a line into an arc, an arc into a line or into
     another arc), whatever the lengths of the edges either side: an edge anywhere between the curve's tangent and its
     own chord continues it, and one vertex past the change the new arc is the circle with the old piece's tangent
-    through it. Each end stops at a crease, at a vertex of its own line (met itself; its other end: a loop), where no
+    through it. Each end stops where the edges, alike until
+    there, are suddenly several times longer or shorter (another border's, most often: a click past it goes on), at a crease, at a vertex of its own line (met itself; its other end: a loop), where no
     edge continues the curve, or where two do alike; its row and the dashboard say which. Another seam stops nothing:
     lines cross and may share edges. One seam is active at a time (yellow, its base edges white over it), the others
     drawn quieter without theirs: the seam Add seam is drawing, a row, or a click on a line when none is active makes
