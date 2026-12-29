@@ -1,7 +1,8 @@
-//! The gallery's status (status/gallery.tsv, tracked by git): for each part, whether what the command line makes of it
-//! with `--solid`, in its default pipeline, is a valid STEP file, and what its checks say. One line a part, in words,
-//! counts and a rounded share, so that it changes only when what a user gets does. Run by ci/status.sh, which fails when the
-//! file is not what the code gives; `ci/status.sh --update` rewrites it.
+//! The status of the gallery and of the annotated set (status/gallery.tsv, status/annotated.tsv, tracked by git): for
+//! each part, whether what the command line makes of it with `--solid`, in its default pipeline, is a
+//! valid STEP file, and what its checks say. One line a part, in words, counts and a rounded share, so that it changes
+//! only when what a user gets does. Run by ci/status.sh, which fails when a file is not what the code gives;
+//! `ci/status.sh --update` rewrites them.
 //!
 //! The columns:
 //! - `step`: `clean` (written, nothing to warn of), `warning` (written; a modeller may refuse a face), `invalid` (no
@@ -146,8 +147,9 @@ fn status_of(dir: &Path, tol: Option<f64>) -> Result<Status, String> {
     Ok(Status { step, faces: whole(&done.mesh, &done.painted, &b, &truth), given, diag })
 }
 
-fn file() -> PathBuf {
-    root().join("status/gallery.tsv")
+/// A set's file, from the repository's root.
+fn file(set: &Set) -> String {
+    format!("status/{}.tsv", set.work)
 }
 
 /// The file's lines by part, each its cells after the name; empty when there is no file.
@@ -159,8 +161,8 @@ fn read(text: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The file's text: what it is, its totals, and a line a part.
-fn text(rows: &BTreeMap<String, String>) -> String {
+/// The file's text: what it is (`whose` parts), its totals, and a line a part.
+fn text(whose: &str, rows: &BTreeMap<String, String>) -> String {
     let steps = |s: &str| rows.values().filter(|c| c.split('\t').next() == Some(s)).count();
     let (mut found, mut of) = (0usize, 0usize);
     for (n, m) in rows.values().filter_map(|c| c.split('\t').nth(1)?.split_once('/')) {
@@ -169,7 +171,7 @@ fn text(rows: &BTreeMap<String, String>) -> String {
     }
     let given: Vec<usize> = rows.values().filter_map(|c| c.split('\t').nth(2)?.split_once(" given up (")?.0.parse().ok()).collect();
     let mut out = format!(
-        "# What `untessellator --solid` makes of the gallery's parts (those whose original faces are all analytic).\n\
+        "# What `untessellator --solid` makes of the {whose}'s parts (those whose original faces are all analytic).\n\
          # Written by ci/status.sh --update; the columns are explained in tests/gallery/status.rs.\n\
          # {} parts: {} clean, {} warning, {} invalid, {} error, {} skipped; {found} of {of} original faces whole; {} given up, in {} parts\n\
          {HEADER}\n",
@@ -188,18 +190,29 @@ fn text(rows: &BTreeMap<String, String>) -> String {
     out
 }
 
-/// Runs the parts this run takes (GALLERY_ONLY, the size groups, the analytic filter) and compares their lines with
-/// the file's; with UPDATE_STATUS, writes them there instead (never from a GALLERY_ONLY run), the others' kept.
 #[test]
 #[ignore = "slow: run ci/status.sh"]
-fn status_file() {
+fn gallery_status() {
+    status_file(&GALLERY);
+}
+
+#[test]
+#[ignore = "slow: run ci/status.sh"]
+fn annotated_status() {
+    status_file(&ANNOTATED);
+}
+
+/// Runs the parts of `set` this run takes (GALLERY_ONLY, the size groups, the analytic filter) and compares their lines with
+/// the file's; with UPDATE_STATUS, writes them there instead (never from a GALLERY_ONLY run), the others' kept.
+fn status_file(set: &Set) {
+    let (dir, file) = (set.dir(), file(set));
     let hints = hints::read(&root().join("ci/hints.tsv"));
     let only = std::env::var("GALLERY_ONLY").ok();
     let updating = std::env::var_os("UPDATE_STATUS").is_some();
     assert!(!(updating && only.is_some()), "not writing the status from a GALLERY_ONLY run");
     // every part the file holds, with its triangles, largest first: a large part does not start last
-    let mut all: Vec<(u64, String)> = std::fs::read_dir(cache())
-        .unwrap_or_else(|e| panic!("{}: {e} (run ci/status.sh)", cache().display()))
+    let mut all: Vec<(u64, String)> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e} (run ci/status.sh)", dir.display()))
         .filter_map(|d| d.ok())
         .filter_map(|d| step::mesh_path(&d.path()).map(|m| (d, m)))
         .filter(|(d, _)| analytic(&d.path()))
@@ -208,7 +221,11 @@ fn status_file() {
     all.sort_by(|a, b| b.cmp(a));
     let parts: Vec<&(u64, String)> =
         all.iter().filter(|(t, n)| groups::takes(*t) && only.as_ref().is_none_or(|o| o.split(',').any(|o| n.contains(o)))).collect();
-    assert!(!parts.is_empty(), "no parts to run in {}", cache().display());
+    if parts.is_empty() && only.is_some() {
+        println!("{}: no part of this run", set.name);
+        return;
+    }
+    assert!(!parts.is_empty(), "no parts to run in {}", dir.display());
 
     let jobs = std::env::var("GALLERY_JOBS").ok().and_then(|v| v.parse().ok());
     let workers = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get())).clamp(1, parts.len());
@@ -232,7 +249,7 @@ fn status_file() {
                             *n += t;
                         }
                         let watchdog = work::Watchdog::start(name, work::unbudgeted(None));
-                        let r = status_of(&cache().join(name), hint.tol);
+                        let r = status_of(&dir.join(name), hint.tol);
                         drop(watchdog);
                         *busy.lock().unwrap() -= t;
                         freed.notify_all();
@@ -251,9 +268,9 @@ fn status_file() {
     assert!(unread.is_empty(), "parts not run:\n  {}", unread.join("\n  "));
     let ours: BTreeMap<String, String> = results.into_iter().filter_map(|(n, r)| Some((n, r.ok()?.cells()))).collect();
 
-    let old = std::fs::read_to_string(file()).unwrap_or_default();
+    let old = std::fs::read_to_string(root().join(&file)).unwrap_or_default();
     let was = read(&old);
-    // the file as it should be: this run's lines, and the other parts' as they are, of parts still in the gallery
+    // the file as it should be: this run's lines, and the other parts' as they are, of parts still in the set
     let mut now: BTreeMap<String, String> = was.clone();
     now.retain(|n, _| all.iter().any(|(_, a)| a == n));
     now.extend(ours);
@@ -265,19 +282,19 @@ fn status_file() {
             moved.push(format!("{n}: {} -> {}", say(a), say(b)));
         }
     }
-    let new = text(&now);
+    let new = text(set.name, &now);
     println!("\n{}", new.lines().nth(2).unwrap_or_default().trim_start_matches("# "));
     if !moved.is_empty() {
         println!("{} moved:\n  {}", moved.len(), moved.join("\n  "));
     }
     if updating {
         std::fs::create_dir_all(root().join("status")).unwrap();
-        std::fs::write(file(), new).unwrap();
-        println!("wrote {}", file().display());
+        std::fs::write(root().join(&file), new).unwrap();
+        println!("wrote {file}");
         return;
     }
-    assert!(moved.is_empty(), "status/gallery.tsv is not what the code gives ({} parts, above): ci/status.sh --update", moved.len());
-    assert!(only.is_some() || old == new, "status/gallery.tsv: its header or order was changed: ci/status.sh --update");
+    assert!(moved.is_empty(), "{file} is not what the code gives ({} parts, above): ci/status.sh --update", moved.len());
+    assert!(only.is_some() || old == new, "{file}: its header or order was changed: ci/status.sh --update");
 }
 
 #[test]
@@ -288,7 +305,7 @@ fn the_file_reads_back() {
         ("b".to_string(), Status::failed("error", "refused").cells()),
         ("c".to_string(), Status { step: "clean", faces: Some((6, 6)), given: None, diag: BTreeSet::new() }.cells()),
     ]);
-    let t = text(&rows);
+    let t = text("gallery", &rows);
     assert!(
         t.contains("# 3 parts: 1 clean, 1 warning, 0 invalid, 1 error, 0 skipped; 47 of 48 original faces whole; 3 given up, in 1 parts\n"),
         "{t}"

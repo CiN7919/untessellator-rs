@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The gallery's status file, status/gallery.tsv: whether each part comes out of `untessellator --solid` (the default
-# pipeline) as a valid STEP file, and what its checks say (the columns: tests/gallery/status.rs). Fails when the file
+# The status files of the gallery and the annotated set, status/gallery.tsv and status/annotated.tsv: whether each part comes out of `untessellator --solid` (the default
+# pipeline) as a valid STEP file, and what its checks say (the columns: tests/gallery/status.rs). Fails when a file
 # is not what the code gives.
 #
 #   ci/status.sh                         the small parts: what a CI runner checks
@@ -27,5 +27,11 @@ if [[ -z $groups ]]; then
 fi
 
 ci/gallery-extract.sh
-env UNTESSELLATOR_GROUPS="$groups" UNTESSELLATOR_FREEFORM=0 "${update[@]}" RUSTFLAGS="-D warnings" \
-  ci/guard.sh 14400 cargo test --release --test gallery -- --ignored --exact status::status_file --nocapture
+[[ -d stls_collection/annotated ]] || git submodule update --init stls_collection
+# both, whatever the first says; one after the other, as each takes every core
+failed=0
+for set in gallery annotated; do
+  env UNTESSELLATOR_GROUPS="$groups" UNTESSELLATOR_FREEFORM=0 "${update[@]}" RUSTFLAGS="-D warnings" \
+    ci/guard.sh 14400 cargo test --release --test gallery -- --ignored --exact "status::${set}_status" --nocapture || failed=1
+done
+exit $failed

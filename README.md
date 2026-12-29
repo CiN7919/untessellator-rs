@@ -476,15 +476,16 @@ ci/check.sh --planes full           # the plane check over every part (simple: a
 GALLERY_ONLY=00005663,00000378 ci/check.sh   # some gallery and annotated parts, after a build, nothing else
 ```
 
-[`status/gallery.tsv`](status/gallery.tsv) says, for each gallery part whose original faces are all analytic, whether
+[`status/gallery.tsv`](status/gallery.tsv) and [`status/annotated.tsv`](status/annotated.tsv) say, for each part of the
+gallery and of the annotated set whose original faces are all analytic, whether
 `untessellator --solid` makes a valid STEP file of it in the default pipeline, how many of the original's faces that
 solid has whole, how many faces the B-rep check gave up, and what its checks warn of (`tests/gallery/status.rs`: the columns). `ci/status.sh`, a step of its
-own beside the gate, fails when the file is not what the code gives:
+own beside the gate, fails when a file is not what the code gives:
 
 ```sh
 ci/status.sh                        # the small parts: what a CI runner checks
 ci/status.sh --group all            # every part
-ci/status.sh --group all --update   # rewrite the file
+ci/status.sh --group all --update   # rewrite the files
 ```
 
 `ci/regress.sh` compares the working tree with the commit it comes from, with no baseline kept in git: the gallery, the

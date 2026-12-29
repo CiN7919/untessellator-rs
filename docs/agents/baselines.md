@@ -46,13 +46,13 @@ the merge base with `origin/master` and by the working tree, and says which part
 - A run is over the parts checked out, on both sides: after a submodule moved there is nothing new parts are compared
   with, and they are told as new.
 
-## The status file
+## The status files
 
-`status/gallery.tsv` is what a user gets of each gallery part from `untessellator --solid`, in the default (NG)
-pipeline. It has no measures, only words, counts and one rounded share of the area, so a line
+`status/gallery.tsv` and `status/annotated.tsv` are what a user gets of each gallery and annotated part from
+`untessellator --solid`, in the default (NG) pipeline. They have no measures, only words, counts and one rounded share of the area, so a line
 that moves is a change a user sees.
 
-- Never edit it by hand: `ci/status.sh --group all --update`, committed with the change that moved it.
+- Never edit them by hand: `ci/status.sh --group all --update`, committed with the change that moved them.
 - A part that goes to a worse `step` (clean, warning, invalid, error: best first) or loses `faces` is a regression.
   Fix it; as a trade-off it needs the user's approval, like a baseline's.
 - More faces `given up` with the same `step` and `faces` is a loss too: say why in the pull request.

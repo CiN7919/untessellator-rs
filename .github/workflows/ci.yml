@@ -20,7 +20,7 @@ jobs:
       - run: rustup component add rustfmt clippy
       - run: rustup target add wasm32-unknown-unknown wasm32-wasip1
       - run: ci/check.sh
-      # the small parts of status/gallery.tsv are what the code gives
+      # the small parts of status/gallery.tsv and status/annotated.tsv are what the code gives
       - run: ci/status.sh
       # the gallery's small parts, painted by the NG pipeline, no worse than the merge base's
       - run: ci/regress.sh
