@@ -307,10 +307,11 @@ fn the_located_faults_are_counted() {
         let painted = paint(false, &m, &Watch::none()).unwrap();
         let open = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()[9..].to_vec()).unwrap();
         let solid = brep::build(&m, &painted).unwrap();
-        let runs: [(&str, &dyn Fn(&Watch) -> Result<usize, Error>); 6] = [
+        let runs: [(&str, &dyn Fn(&Watch) -> Result<usize, Error>); 7] = [
             ("conflicts located", &|w| brep::conflicts_located(&m, &painted, FaceTol::Chord, w).map(|(c, l)| c.border + l.vertices.len())),
             ("defects located", &|w| brep::defects_located(&open, w).map(|d| d.open.len())),
             ("solid's faults", &|w| solid.faults(w).map(|f| f.len())),
+            ("solid off its mesh", &|w| solid.off_mesh(&m, w).map(|o| o.len())),
             ("solid built", &|w| brep::build_watched(&m, &painted, w).map(|b| b.faces.len())),
             ("bodies told", &|w| brep::bodies_watched(&m, w).map(|b| b.count)),
             ("pieces told", &|w| brep::bodies_watched(&open, w).map(|b| b.count)),

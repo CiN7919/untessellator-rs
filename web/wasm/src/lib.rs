@@ -1376,7 +1376,9 @@ pub fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> 
             (w, verdict)
         }
     };
-    let found = found_json(&verdict, &records, &b, painted);
+    // a valid solid may still not be the part: its corners and edges off the mesh (none told where stopped)
+    let off = b.off_mesh(mesh, &watch).unwrap_or_default();
+    let found = found_json((&verdict, &off), &records, &b, painted);
     let c = done.checked;
     let curves = b.curve_counts();
     let line = format!(
@@ -1477,9 +1479,10 @@ const FOUND: usize = 200;
 /// that in words, and `at` the largest [`FOUND`] of them: each one's `text` (its records, place, size and note), its
 /// point `p` and the solid's `faces` it concerns. Edges tangent along them and faces with no seam are left out: a sound
 /// solid has them. An edge past the file's tolerance from a surface the checks do not measure is of the kind
-/// "edge-gap", from the measure. `foundFaces`: by its index, each face named: its `group` of the painting (null for
+/// "edge-gap", from the measure. The solid's corners and edges `off` its mesh are of the kinds "corner-off-mesh" and
+/// "edge-off-mesh", warnings, last. `foundFaces`: by its index, each face named: its `group` of the painting (null for
 /// none), whether it lies on a `surface`, and its `edges` (as `solid_edges` numbers them).
-fn found_json(v: &step::Verdict, records: &step::Records, b: &brep::Brep, painted: &painting::Painted) -> String {
+fn found_json((v, off): (&step::Verdict, &[brep::OffMesh]), records: &step::Records, b: &brep::Brep, painted: &painting::Painted) -> String {
     let mut named = std::collections::BTreeSet::new();
     let mut item = |text: &str, p: [f64; 3], faces: &[usize]| {
         named.extend(faces.iter().copied());
@@ -1527,6 +1530,22 @@ fn found_json(v: &step::Verdict, records: &step::Records, b: &brep::Brep, painte
             })
             .collect();
         kinds.push(kind(k.name(), (k.fails(), k.warns()), of.len(), &k.says(of.len()), &at));
+    }
+    for (name, says) in brep::Stray::NAMES.into_iter().zip(["corner", "edge"]) {
+        let mut of: Vec<&brep::OffMesh> = off.iter().filter(|o| o.what.name() == name).collect();
+        if of.is_empty() {
+            continue;
+        }
+        of.sort_by(|x, y| y.gap.total_cmp(&x.gap));
+        let at: Vec<String> =
+            of.iter().take(FOUND).map(|o| item(&o.says(), o.at, &b.faces_at(o.what, &untessellator_core::watch::Watch::none()))).collect();
+        kinds.push(kind(
+            name,
+            (false, true),
+            of.len(),
+            &format!("{} {says}{} of the solid off the mesh", of.len(), if of.len() == 1 { "" } else { "s" }),
+            &at,
+        ));
     }
     let mut group = std::collections::BTreeMap::new();
     for (t, f) in b.facet_face.iter().enumerate().filter(|(_, f)| named.contains(f)) {

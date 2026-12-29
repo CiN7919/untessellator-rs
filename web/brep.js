@@ -417,7 +417,7 @@ export function brepState(d) {
           const edges = new Set(its.flatMap((x) => x.faces.flatMap((f) => of[f]?.edges ?? [])));
           const seg = [...edges].flatMap((e) => segs.get(e) ?? []);
           return [...(seg.length ? throughLines(seg, col, 3) : []), ...dots(its.map((x) => x.at), col)];
-        }, { title: `${c.fails ? 'Makes the file no valid solid' : c.warns ? 'A warning: the file is a valid solid with it, but a modeller may refuse the face' : 'Noted: the file is a valid solid with it'}. The faces concerned outlined, a dot where it is; the largest first${c.all > items.length ? `, the first ${items.length} of ${c.all}` : ''}. The numbers are the STEP file's records`, count: c.all, shape: 'line', level: c.fails ? 'error' : c.warns ? 'warn' : 'info' });
+        }, { title: `${c.fails ? 'Makes the file no valid solid' : c.warns ? /-off-mesh$/.test(c.name) ? 'A warning: the file is a valid solid, but it leaves the mesh there' : 'A warning: the file is a valid solid with it, but a modeller may refuse the face' : 'Noted: the file is a valid solid with it'}. The faces concerned outlined, a dot where it is; the largest first${c.all > items.length ? `, the first ${items.length} of ${c.all}` : ''}. The numbers are the STEP file's records`, count: c.all, shape: 'line', level: c.fails ? 'error' : c.warns ? 'warn' : 'info' });
       }
       const loose = pieces(Z.loose);
       row('solid', 'none', 'facets with no surface', C.none,

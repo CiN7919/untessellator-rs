@@ -610,6 +610,23 @@ fn run(
                     eprintln!("  at {own} of the {} places where faces pass through each other the mesh passes through itself", through.len());
                 }
             }
+            // a valid solid may still not be the part: its corners and edges off the mesh
+            match b.off_mesh(&mesh, &watch) {
+                Ok(off) => {
+                    for (name, what) in untessellator::brep::Stray::NAMES.into_iter().zip(["corner", "edge"]) {
+                        let of = || off.iter().filter(|o| o.what.name() == name);
+                        if let Some(far) = of().max_by(|x, y| x.gap.total_cmp(&y.gap)) {
+                            let n = of().count();
+                            eprintln!(
+                                "warning: {name}: {n} {what}{} of the solid off the mesh; the farthest {}",
+                                if n == 1 { "" } else { "s" },
+                                far.says()
+                            );
+                        }
+                    }
+                }
+                Err(e) => eprintln!("off the mesh: not measured ({e})"),
+            }
         }
         if allow_invalid && !blockers.is_empty() {
             eprintln!("warning: {stem}.step is no valid solid: {}; written as --allow-invalid asks", blockers.join("; "));

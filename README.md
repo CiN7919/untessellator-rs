@@ -286,6 +286,12 @@ places where faces pass through each other the mesh passes through itself (`step
 judges by another tolerance (1e-7 mm: what a modeller that holds the file to its own exactness finds before it mends
 anything).
 
+A valid solid may still not be the part: surfaces that hardly slope from each other meet far from the boundary the mesh
+has. So the solid is also measured against its mesh (`Brep::off_mesh`), its corners and points along its edges' curves,
+and what is off is a warning, the file written all the same: `corner-off-mesh` (a corner more than 2.5 tolerances from
+the nearest facet) and `edge-off-mesh` (an edge farther than that and what its faces' surfaces stand off the facets
+there, as a coarse mesh's edges are chords of a curved face; a surface that itself bulges off its facets is not told).
+
 The verdict (`step::judge`, the command line's and the web page's both) holds the file back when it is no valid
 solid: it does not read back, or reads back with no body; a body is not closed; a vertex or an edge lies off its
 curve or face past the file's tolerance; the writer had to leave part of the solid out (`step::Omitted`); or the
@@ -400,7 +406,7 @@ Not in the studio, in the core:
 | `certainty.rs` | how likely a surface is what its facets are of, a level by kind (RFC 0003) |
 | `nurbs.rs` | a B-spline surface (`Nurbs`: clamped, non-rational): its points and derivatives, the nearest point, its lines and grid to draw; the B-spline basis |
 | `patch.rs`, `patch/` | faces made by hand: the space a seam or crease closes (`space`) and a B-spline surface fitted to it (`fit`), with guides (`fit_guided`; `guides.rs`, `cut.rs`, `walls.rs`, `found.rs`), or a linear extrusion (`fit_extruded`; `extruded.rs`); `fill.rs`, `pinch.rs` and `even.rs` deal with holes, pinched borders and uneven nets |
-| `brep.rs`, `brep/` | the painted part as a B-rep solid: the builder, facet vertices merged (`merge.rs`), the model checked (`faults.rs`) |
+| `brep.rs`, `brep/` | the painted part as a B-rep solid: the builder, facet vertices merged (`merge.rs`), the model checked (`faults.rs`), and measured against its mesh (`off_mesh.rs`) |
 | `validate.rs` | bugs and warnings besides deviation (`untessellator-validate`) |
 | `watch.rs` | stopping, progress and the memory ledger |
 | `steps.rs` | the painting's decisions recorded for the web page's debugger (the `steps` feature) |

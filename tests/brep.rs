@@ -4447,3 +4447,59 @@ fn a_solid_not_valid_with_nothing_blamed_is_not_kept() {
     assert_eq!((c.rounds, c.given_up, c.ended, c.kept, b.demoted), (2, 1, brep::Ended::NothingToGiveUp, false, 0));
     assert_eq!(step::write(&b, "a"), plain);
 }
+
+/// A prism of `n` sides round a circle of 10, 20 high, its ends fans: a coarse cylinder.
+fn prism(n: usize) -> (Vec<V3>, Vec<[u32; 3]>) {
+    let ring = |z: f64| (0..n).map(move |i| (std::f64::consts::TAU * i as f64 / n as f64).sin_cos()).map(move |(s, c)| [10.0 * c, 10.0 * s, z]);
+    let mut positions: Vec<V3> = ring(0.0).chain(ring(20.0)).collect();
+    positions.extend([[0.0; 3], [0.0, 0.0, 20.0]]);
+    let at = |row: usize, i: usize| (row * n + i % n) as u32;
+    let (bottom, top) = (2 * n as u32, 2 * n as u32 + 1);
+    let sides = (0..n).flat_map(|i| {
+        [[at(0, i), at(0, i + 1), at(1, i + 1)], [at(0, i), at(1, i + 1), at(1, i)], [bottom, at(0, i + 1), at(0, i)], [top, at(1, i), at(1, i + 1)]]
+    });
+    (positions, sides.collect())
+}
+
+fn mesh_of(positions: &[V3], triangles: &[[u32; 3]]) -> Mesh {
+    Mesh::new(triangles.iter().flatten().flat_map(|&i| positions[i as usize]).collect()).unwrap()
+}
+
+/// `Brep::off_mesh`: nothing of the exact parts is off their meshes, nor of a coarse cylinder, whose rims bulge many
+/// tolerances past the mesh's chords; a corner moved off is told, with how far, and so is a rim whose circle is made
+/// larger, each with its faces.
+#[test]
+fn a_solids_corners_and_edges_off_its_mesh_are_told() {
+    let none = Watch::none();
+    for name in EXACT {
+        let (mesh, painted) = painted(name);
+        assert_eq!(brep::build(&mesh, &painted).unwrap().off_mesh(&mesh, &none).unwrap(), vec![], "{name}");
+    }
+    let (positions, triangles) = prism(24);
+    let mesh = mesh_of(&positions, &triangles);
+    let mut b = untessellator::reconstruct(&positions, &triangles, 1e-3).unwrap().brep;
+    assert_eq!((b.surface_faces(), b.facet_faces()), (3, 0));
+    let sagitta = 10.0 * (1.0 - (std::f64::consts::PI / 24.0).cos());
+    assert!(sagitta > 20.0 * b.tolerance, "the chords are no coarser than the tolerance");
+    assert_eq!(b.off_mesh(&mesh, &none).unwrap(), vec![]);
+
+    let rim = b.edges.iter().position(|e| matches!(e.curve, brep::EdgeCurve::Circle { .. })).unwrap();
+    if let brep::EdgeCurve::Circle { radius, .. } = &mut b.edges[rim].curve {
+        *radius += 0.5;
+    }
+    let off = b.off_mesh(&mesh, &none).unwrap();
+    assert_eq!(off.iter().map(|o| o.what).collect::<Vec<_>>(), [brep::Stray::Edge(rim)]);
+    assert!(off[0].gap > 0.5 && off[0].gap < 0.5 + 1.1 * sagitta, "{off:?}");
+    assert_eq!(b.faces_at(off[0].what, &none).len(), 2);
+
+    let (mesh, painted) = painted("SampleBracket");
+    let mut b = brep::build(&mesh, &painted).unwrap();
+    // out past the corner of the mesh's box nearest it: that far from every facet
+    let far = |p: V3| dot(p, [1.0, 1.0, 1.0]);
+    let v = (0..b.vertices.len()).max_by(|&x, &y| far(b.vertices[x]).total_cmp(&far(b.vertices[y]))).unwrap();
+    b.vertices[v] = add(b.vertices[v], scale([1.0, 1.0, 1.0], 100.0 * b.tolerance));
+    let off = b.off_mesh(&mesh, &none).unwrap();
+    let corner = off.iter().find(|o| o.what == brep::Stray::Corner(v)).unwrap();
+    assert!(corner.gap > 99.0 * b.tolerance && corner.gap < 174.0 * b.tolerance, "{corner:?}");
+    assert!(b.faces_at(corner.what, &none).len() >= 3);
+}

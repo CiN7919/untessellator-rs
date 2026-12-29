@@ -18,7 +18,9 @@ use super::watch::{ASK_EVERY, Charge, Error, Stage, Watch, map_bytes, vec_bytes}
 
 mod faults;
 mod merge;
+mod off_mesh;
 pub use faults::Fault;
+pub use off_mesh::{OffMesh, Stray};
 
 /// The solid: its bodies' faces, their edges and those edges' end vertices, every curve and surface with its
 /// placement (as STEP gives them: a frame's reference direction square to its axis).

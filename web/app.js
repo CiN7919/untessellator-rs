@@ -1012,7 +1012,7 @@ function stepAsk(built) {
       : `The B-rep check gave up ${c.givenUp} faces, ${(100 * c.area).toFixed(2)}% of the area, to make it so; the checks found at them:`;
     // and, where the B-rep check gave faces up and went back (or could give none up), that it did and why
     const tried = checkSaid(i) && !c?.kept ? [checkSaid(i)] : [];
-    const lines = bad ? [...i.blockers, ...foundSaid(i), ...tried] : [...(c.kinds ?? []), ...foundSaid(i).map((t) => `still a warning, a modeller may refuse it: ${t}`)];
+    const lines = bad ? [...i.blockers, ...foundSaid(i), ...tried] : [...(c.kinds ?? []), ...foundSaid(i).map((t) => `still a warning: ${t}`)];
     $('stepAskWhy').replaceChildren(...lines.map((t) => Object.assign(document.createElement('li'), { textContent: t })));
     const back = i.readBack != null ? `read back: ${i.readBack}` : `not read back: ${i.readBackError ?? 'no reason given'}`;
     $('stepAskChecks').textContent = `${back}\n\nchecks: ${i.checks ?? 'not run (not read back)'}`;

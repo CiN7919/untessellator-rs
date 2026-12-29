@@ -5,7 +5,7 @@
 //! `ci/status.sh --update` rewrites them.
 //!
 //! The columns:
-//! - `step`: `clean` (written, nothing to warn of), `warning` (written; a modeller may refuse a face), `invalid` (no
+//! - `step`: `clean` (written, nothing to warn of), `warning` (written; a modeller may refuse a face, or the solid leaves the mesh), `invalid` (no
 //!   valid solid: the command line does not write it), `error` (no solid was built), `skipped` (ci/hints.tsv).
 //! - `faces`: the original STEP's faces found whole in the solid, of all it has (as main.rs labels them: `faces`):
 //!   one face of the painting holds 90% of its area, counting only the facets the solid has on a surface. A solid of
@@ -15,7 +15,8 @@
 //!     and their share of the mesh's area. Not told where giving some up did not repair the file (they are put back
 //!     then), nor are the faces the builder leaves as facets by itself.
 //!   - the kinds of defect that fail the solid or warn of it, by the checks' names, and the reasons that are no check's
-//!     (`others`); for an error, its kind. What the checks only note is left out.
+//!     (`others`, and `corner-off-mesh`, `edge-off-mesh`: Brep::off_mesh); for an error, its kind. What the checks only
+//!     note is left out.
 
 use super::*;
 use std::collections::BTreeSet;
@@ -134,6 +135,11 @@ fn status_of(dir: &Path, tol: Option<f64>) -> Result<Status, String> {
     let mut diag = others(&verdict, &omitted);
     let kinds = verdict.checks.as_ref().map(|c| c.counts()).unwrap_or_default();
     diag.extend(kinds.keys().filter(|k| k.fails() || k.warns()).map(|k| k.name().to_string()));
+    // the solid's corners and edges off the mesh: a warning, as the file is valid with them
+    match b.off_mesh(&done.mesh, &watch) {
+        Ok(off) => diag.extend(off.iter().map(|o| o.what.name().to_string())),
+        Err(e) => return Ok(Status::failed("error", kind_of(&e))),
+    }
     let step = match (verdict.valid(), diag.is_empty()) {
         (true, true) => "clean",
         (true, false) => "warning",

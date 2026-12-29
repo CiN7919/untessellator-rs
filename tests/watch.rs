@@ -287,6 +287,9 @@ fn the_located_faults_stop_when_told() {
         let b = brep::build(&m, &painted).unwrap();
         assert_eq!(b.faults(&Watch::none()).unwrap(), vec![], "{name}");
         stops_at_any_ask(name, 2, &|w| b.faults(w));
+        // nor is it off its mesh
+        assert_eq!(b.off_mesh(&m, &Watch::none()).unwrap(), vec![], "{name}");
+        stops_at_any_ask(name, 2, &|w| b.off_mesh(&m, w));
         // the part with its first facet left out: open
         let open = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()[9..].to_vec()).unwrap();
         assert_eq!(brep::defects_located(&open, &Watch::none()).unwrap().open.len(), 3, "{name}");
