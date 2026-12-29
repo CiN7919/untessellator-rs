@@ -19,6 +19,7 @@
 //! target/<set>-report.tsv. Whether that is worse than the commit it comes from is ci/regress.sh's to say (regress.rs),
 //! which ci/check.sh runs on it.
 
+mod borders;
 #[path = "../common/groups.rs"]
 mod groups;
 #[path = "../common/hints.rs"]

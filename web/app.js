@@ -2025,6 +2025,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (edit?.on || barriers?.on) return;
   if (manual.on && lab.view === 'manual') { manualClick(e); return; }
   if (lab.view === 'borders') { bordersClick(e); return; }
+  if (lab.view === 'waves') { wavesClick(e); return; }
   if (lab.view === 'regions') { regionsClick(e); return; }
   // any other experiment's view (planes, likeness, the debugger): the painting behind it is not picked in
   if (lab.view || manual.on) return;
@@ -2162,7 +2163,7 @@ try { labShown(!!localStorage.getItem('untessellator-lab')); } catch { labShown(
 $('labToggle').addEventListener('click', () => { labShown($('lab').hidden); paintButton(); });
 // the experiments report in the status strip too, their messages named by them
 const labStatus = (text, kind = '') => status(text, kind);
-const LAB_BUTTONS = ['labPlanes', 'labLikeness', 'labLikeBorders', 'labBorders', 'labRegions', 'labManual'];
+const LAB_BUTTONS = ['labPlanes', 'labLikeness', 'labLikeBorders', 'labBorders', 'labWaves', 'labRegions', 'labManual'];
 // the experiment's button pressed (none: null)
 function labPressed(id) {
   lab.button = id;
@@ -2193,6 +2194,9 @@ function labOpened() {
   $('labLikeBorders').disabled = false;
   $('labManual').disabled = false;
   $('labBorders').disabled = false;
+  $('labWaves').disabled = false;
+  wav.file = null;
+  wav.picked = -1;
   $('labRegions').disabled = false;
   brd.file = null;
   brd.picked = -1;
@@ -2799,6 +2803,100 @@ function bordersPanel() {
     ${picked}`);
   $('brdHideInside').addEventListener('change', (e) => { brd.hideInside = e.target.checked; if (brd.picked >= 0 && !borderShown(brd.picked)) brd.picked = -1; bordersLines(); bordersPanel(); });
   $('brdLong').addEventListener('change', (e) => { brd.long = e.target.checked; if (brd.picked >= 0 && !borderShown(brd.picked)) brd.picked = -1; bordersLines(); bordersPanel(); });
+}
+
+// ── Waves (experimental): the mesh's borders read by fronts spreading from every facet (waves.rs), each edge in the colour
+// of its class; a click shows the fronts that reached the edge from either side
+const WAVE_CLASSES = [
+  { label: 'Fronts pass', color: '#a3a3a3', width: 1.2 },
+  { label: 'Crease (over 30°)', color: '#d62728', width: 3.5 },
+  { label: 'Fronts stopped', color: '#1f6fd1', width: 4 },
+  { label: 'Untold', color: '#e08a00', width: 2.6 },
+];
+const WAVE = 15;
+const wav = { file: null, out: null, picked: -1, hideInside: true, drawn: [] };
+$('labWaves').addEventListener('click', async () => {
+  if (!S.bytes) return;
+  if (lab.view === 'waves') { labClear(); return; }
+  if (wav.file !== S.file || !wav.out) {
+    const file = S.file;
+    $('labWaves').disabled = true;
+    labStatus(`Sending fronts over ${file.name}…`, 'busy');
+    let out;
+    try { out = await labRun('waves', {}); } catch (err) { out = { error: err.message ?? String(err) }; }
+    $('labWaves').disabled = false;
+    if (out.error) { labStatus(`Waves failed: ${out.error}`, 'error'); return; }
+    wav.out = { edges: new Float32Array(out.edges), info: out.info, secs: out.secs };
+    wav.file = file;
+    wav.picked = -1;
+  }
+  if (!labMesh(null, 'Waves')) return;
+  lab.view = 'waves';
+  labPressed('labWaves');
+  wavesLines();
+  wavesPanel();
+  labStatus(`Waves: ${wav.out.info.fronts} fronts, in ${wav.out.secs.toFixed(2)} s.`);
+});
+const waveShown = (i) => !(wav.hideInside && wav.out.edges[WAVE * i + 6] === 0);
+function wavesLines() {
+  for (const o of wav.drawn) { labRoot.remove(o); wideLines.delete(o.userData.wide); o.geometry.dispose(); o.material.dispose(); }
+  wav.drawn = [];
+  const { edges } = wav.out, per = WAVE_CLASSES.map(() => []);
+  for (let i = 0; i < edges.length / WAVE; i++) if (waveShown(i)) per[edges[WAVE * i + 6]].push(i);
+  const add = (list, color, width, order) => {
+    if (!list.length) return;
+    const pos = new Float32Array(6 * list.length);
+    list.forEach((i, k) => pos.set(edges.subarray(WAVE * i, WAVE * i + 6), 6 * k));
+    const l = wideSegments(pos, new THREE.Color(color), width, order);
+    labRoot.add(l);
+    wav.drawn.push(l);
+  };
+  [0, 3, 1, 2].forEach((k, o) => add(per[k], WAVE_CLASSES[k].color, WAVE_CLASSES[k].width, 3 + o));
+  if (wav.picked >= 0) { add([wav.picked], '#111111', 8, 8); add([wav.picked], '#ffe14d', 5, 9); }
+}
+// a click on the mesh: the edge shown nearest the point clicked
+function wavesClick(e) {
+  const mesh = labRoot.children[0];
+  if (!mesh || !wav.out) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ptr, camera);
+  const hit = ray.intersectObject(mesh, false)[0];
+  wav.picked = -1;
+  if (hit) {
+    const { edges } = wav.out, seg = new THREE.Line3(), q = new THREE.Vector3();
+    let near = Infinity;
+    for (let i = 0; i < edges.length / WAVE; i++) {
+      if (!waveShown(i)) continue;
+      seg.start.fromArray(edges, WAVE * i); seg.end.fromArray(edges, WAVE * i + 3);
+      const d = seg.closestPointToPoint(hit.point, true, q).distanceToSquared(hit.point);
+      if (d < near) { near = d; wav.picked = i; }
+    }
+  }
+  wavesLines();
+  wavesPanel();
+}
+function wavesPanel() {
+  const { info, edges } = wav.out;
+  const legend = WAVE_CLASSES.map((k, i) => `${swatch(k.color)}<span>${k.label}</span><span>${info.classes[i].edges} edges, ${fmt(info.classes[i].length)} long</span>`).join('');
+  let picked = '<div class="small">Click on the part: the edge nearest the point is picked.</div>';
+  if (wav.picked >= 0) {
+    const [cls, bend, a0, s0, a1, s1, score, angle, off] = edges.subarray(WAVE * wav.picked + 6, WAVE * (wav.picked + 1));
+    const side = (a, s) => (a > 0 ? `${s.toFixed(1)} of ${a.toFixed(1)} stopped (${(100 * s / a).toFixed(0)}%)` : 'none that knew anything');
+    picked = `<div class="small" style="margin-top:8px"><b>Edge ${wav.picked + 1}</b>: ${swatch(WAVE_CLASSES[cls].color)} ${WAVE_CLASSES[cls].label}<br>
+      Bend: ${bend.toFixed(3)}°<br>
+      Fronts from one side: ${side(a0, s0)}<br>
+      From the other: ${side(a1, s1)}<br>
+      Angle the two sides' curvatures leave unexplained: ${Number.isNaN(angle) ? 'not known' : `${angle.toFixed(2)}° ± ${off.toFixed(2)}°`}<br>
+      Score along its chain: ${Number.isNaN(score) ? 'none' : score.toFixed(2)}</div>`;
+  }
+  labPanel('Waves', `<div class="small">A short front spreads from every facet, carrying the curvature it has met, and stops where the
+    surface no longer bends as it did. An edge where the better informed side's fronts are stopped is a border: mostly a tangent join.
+    ${info.fronts} fronts, in ${wav.out.secs.toFixed(2)} s.</div>
+    <div class="key">${legend}</div>
+    <label class="small"><input type="checkbox" id="wavHideInside"${wav.hideInside ? ' checked' : ''}> Hide the edges the fronts pass</label>
+    ${picked}`);
+  $('wavHideInside').addEventListener('change', (e) => { wav.hideInside = e.target.checked; if (wav.picked >= 0 && !waveShown(wav.picked)) wav.picked = -1; wavesLines(); wavesPanel(); });
 }
 
 // ── Regions (experimental): the regions between the mesh's borders, read before any painting by merging groups of facets

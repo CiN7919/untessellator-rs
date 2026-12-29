@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use untessellator::measurements::FaceTol;
 use untessellator::watch::{Error, Progress, Stage, Watch};
-use untessellator::{borders, brep, merged, mesh::Mesh, painting, reconstruct, reconstruct_watched, step, stl};
+use untessellator::{borders, brep, merged, mesh::Mesh, painting, reconstruct, reconstruct_watched, step, stl, waves};
 
 /// A closed part as reconstruct's input, with its tolerance (1e-5 x its diagonal).
 fn part(name: &str) -> (Vec<[f64; 3]>, Vec<[u32; 3]>, f64) {
@@ -459,6 +459,41 @@ fn the_merged_regions_stop_when_told() {
                 yes
             };
             let got = merged::regions(&m, &Watch::new(&stop, &|_| {}));
+            assert_eq!(got.err(), Some(Error::Cancelled), "{name}: stopped at ask {n} of {total}");
+            let after = when.lock().unwrap().map_or(Duration::ZERO, |w| w.elapsed());
+            assert!(after <= STOPS_WITHIN, "{name}: stopped at ask {n} of {total}: returned {after:?} after");
+        }
+    }
+}
+
+/// The borders read by fronts (waves::find, experimental): stopped at any ask they are cancelled, soon; unstopped
+/// they come out the same.
+#[test]
+fn the_fronts_stop_when_told() {
+    for name in PARTS {
+        let m = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap();
+        let asks = AtomicUsize::new(0);
+        let count = || {
+            asks.fetch_add(1, Ordering::Relaxed);
+            false
+        };
+        let plain = waves::find(&m, &Watch::none()).unwrap();
+        let counted = waves::find(&m, &Watch::new(&count, &|_| {})).unwrap();
+        assert_eq!(plain, counted, "{name}");
+        let total = asks.load(Ordering::Relaxed);
+        assert!(total > 10, "{name}: only {total} asks");
+        for k in 0..24 {
+            let n = 1 + k * (total - 1) / 23;
+            let asked = AtomicUsize::new(0);
+            let when: Mutex<Option<Instant>> = Mutex::new(None);
+            let stop = || {
+                let yes = asked.fetch_add(1, Ordering::Relaxed) + 1 >= n;
+                if yes {
+                    when.lock().unwrap().get_or_insert_with(Instant::now);
+                }
+                yes
+            };
+            let got = waves::find(&m, &Watch::new(&stop, &|_| {}));
             assert_eq!(got.err(), Some(Error::Cancelled), "{name}: stopped at ask {n} of {total}");
             let after = when.lock().unwrap().map_or(Duration::ZERO, |w| w.elapsed());
             assert!(after <= STOPS_WITHIN, "{name}: stopped at ask {n} of {total}: returned {after:?} after");

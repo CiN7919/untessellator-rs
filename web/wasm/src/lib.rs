@@ -138,7 +138,7 @@ pub mod patches;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use untessellator_core::pipeline::{self, BodyPainted, Flow, Options, Untessellated};
 use untessellator_core::watch::{Progress, Watch};
-use untessellator_core::{bends, borders, brep, merged, mesh::Mesh, painting, plane_detection};
+use untessellator_core::{bends, borders, brep, merged, mesh::Mesh, painting, plane_detection, waves};
 use untessellator_export::{ctm, report, step, stl};
 use untessellator_shapes::catalogue;
 
@@ -227,6 +227,7 @@ struct State {
     like_outlines: Vec<u8>,
     border_lines: Vec<u8>,
     border_chains: Vec<u8>,
+    wave_edges: Vec<u8>,
     region_owner: Vec<u8>,
     region_stats: Vec<u8>,
     region_lines: Vec<u8>,
@@ -288,6 +289,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     like_outlines: Vec::new(),
     border_lines: Vec::new(),
     border_chains: Vec::new(),
+    wave_edges: Vec::new(),
     region_owner: Vec::new(),
     region_stats: Vec::new(),
     region_lines: Vec::new(),
@@ -690,6 +692,28 @@ pub extern "C" fn borders() -> u32 {
     }
 }
 
+/// Experimental: the input's borders read by fronts ([`waves_of`]): 0 when read (wave_edges and info set), 1 on an error
+/// (info: {"error": ...}).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn waves() -> u32 {
+    let data = std::mem::take(&mut state().input);
+    let out = mesh_of(&data).and_then(|mesh| waves_of(&mesh));
+    let mut st = state();
+    match out {
+        Ok((edges, info)) => {
+            st.wave_edges = edges.iter().flat_map(|x| x.to_le_bytes()).collect();
+            st.info = info.into_bytes();
+            0
+        }
+        Err(e) => {
+            st.wave_edges = Vec::new();
+            st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
+            1
+        }
+    }
+}
+
 /// Experimental: the regions between the input's borders ([`regions_of`]): 0 when read (region_owner, region_stats,
 /// region_lines and info set), 1 on an error (info: {"error": ...}).
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
@@ -779,6 +803,7 @@ getters! {
     like_outlines_ptr, like_outlines_len, like_outlines;
     border_lines_ptr, border_lines_len, border_lines;
     border_chains_ptr, border_chains_len, border_chains;
+    wave_edges_ptr, wave_edges_len, wave_edges;
     region_owner_ptr, region_owner_len, region_owner;
     region_stats_ptr, region_stats_len, region_stats;
     region_lines_ptr, region_lines_len, region_lines;
@@ -908,6 +933,32 @@ pub fn borders_of(mesh: &Mesh, clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Resu
         classes.join(",")
     );
     Ok((lines, chains, info))
+}
+
+/// The borders of `mesh` read by fronts (untessellator_core::waves::find), for the page: fifteen f32 an edge (its two
+/// ends; its class: 0 inside, 1 a crease, 2 the fronts stopped, 3 untold; its bend; the fronts' weight arriving and
+/// stopped on one side, then on the other; its score, NaN where nothing told; the angle neither side explains and how far
+/// it may be off, NaN where not known) and the info (JSON: the facets, the fronts, the edges and length of each class).
+pub fn waves_of(mesh: &Mesh) -> Result<(Vec<f32>, String), String> {
+    let found = waves::find(mesh, &Watch::none()).map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(15 * found.edges.len());
+    let mut tally = [(0usize, 0.0f64); 4];
+    for e in &found.edges {
+        let class = match e.class {
+            waves::Class::Inside => 0,
+            waves::Class::Crease => 1,
+            waves::Class::Stopped => 2,
+            waves::Class::Untold => 3,
+        };
+        out.extend(e.ends.iter().flatten().map(|&x| x as f32));
+        out.extend([class as f32, e.bend as f32]);
+        out.extend([e.arrived[0], e.stopped[0], e.arrived[1], e.stopped[1], e.score.unwrap_or(f64::NAN)].map(|x| x as f32));
+        out.extend(e.angle.unwrap_or([f64::NAN; 2]).map(|x| x as f32));
+        tally[class].0 += 1;
+        tally[class].1 += e.length;
+    }
+    let classes: Vec<String> = tally.iter().map(|(n, length)| format!("{{\"edges\":{n},\"length\":{length:.6}}}")).collect();
+    Ok((out, format!("{{\"facets\":{},\"fronts\":{},\"classes\":[{}]}}", mesh.count, found.fronts, classes.join(","))))
 }
 
 /// The regions of `mesh` read by merging (untessellator_core::merged::regions), for the page: each facet's region (numbered

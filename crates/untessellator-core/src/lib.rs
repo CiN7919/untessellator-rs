@@ -46,6 +46,7 @@ pub mod steps;
 pub mod surface;
 pub mod validate;
 pub mod watch;
+pub mod waves;
 
 /// What [`reconstruct`] made of a mesh: the part as faces on fitted surfaces, with their edges and
 /// vertices, and the tolerance the surfaces were fitted to.

@@ -9,7 +9,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use untessellator::measurements::FaceTol;
 use untessellator::watch::{Error, Watch, default_quota};
-use untessellator::{borders, brep, merged, mesh::Mesh, painting, painting::Painted, pipeline, stl};
+use untessellator::{borders, brep, merged, mesh::Mesh, painting, painting::Painted, pipeline, stl, waves};
 
 /// The heap now and at its peak (since last reset), as allocated through this binary.
 struct Counting;
@@ -438,6 +438,34 @@ fn the_merged_regions_are_counted() {
             match merged::regions(&m, &Watch::none().with_quota(quota)) {
                 Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{name}: {used} held, quota {q}"),
                 other => panic!("{name} merged regions: quota {quota} of a peak {ledger}: {:?}", other.map(|r| r.count)),
+            }
+        }
+    }
+}
+
+/// The borders read by fronts (waves::find, experimental): the ledger follows the heap, and below its peak they stop
+/// over the quota.
+#[test]
+fn the_fronts_are_counted() {
+    let _alone = alone();
+    for name in PARTS {
+        let start = NOW.load(Relaxed);
+        let m = mesh(name);
+        PEAK.store(NOW.load(Relaxed), Relaxed);
+        let watch = Watch::none();
+        let found = waves::find(&m, &watch).unwrap();
+        let real = PEAK.load(Relaxed) - start;
+        let ledger = watch.peak();
+        let ratio = real as f64 / ledger as f64;
+        println!("{name} fronts: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+        assert!((0.5..=2.0).contains(&ratio), "{name} fronts: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+        let same = waves::find(&m, &Watch::none().with_quota(ledger)).unwrap();
+        assert_eq!(same, found, "{name}");
+        for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+            let quota = (ledger as f64 * share) as usize;
+            match waves::find(&m, &Watch::none().with_quota(quota)) {
+                Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{name}: {used} held, quota {q}"),
+                other => panic!("{name} fronts: quota {quota} of a peak {ledger}: {:?}", other.map(|r| r.fronts)),
             }
         }
     }

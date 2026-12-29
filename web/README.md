@@ -516,6 +516,13 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     each class's chains and length. Painting is neither run nor changed. The module's `borders()` (`border_lines_ptr`/
     `border_lines_len`: six f32 an edge, the chains' edges one chain's after the other; `border_chains_ptr`/
     `border_chains_len`: nine f32 a chain).
+  - **Waves**: the mesh's borders read by fronts (`waves.rs`, experimental; no flow uses it): a short front spreads from
+    every facet, carrying the curvature it has met, and stops where the surface no longer bends as it did. Each edge in
+    the colour of its class (crease past 30° red, fronts stopped blue, untold orange, fronts pass grey, hidden unless
+    asked for); a click picks the nearest edge shown, and the panel gives its bend, how many of the fronts from either
+    side were stopped, the angle the two sides' curvatures leave unexplained and its score; a key with each class's edges
+    and length. Painting is neither run nor changed. The module's `waves()` (`wave_edges_ptr`/`wave_edges_len`: fifteen
+    f32 an edge).
   - **Regions**: the regions between the mesh's borders, read before any painting by merging groups of facets
     (`merged.rs`, experimental; no flow uses it): each region in its own colour, its borders over it (creases past 30°
     black, borders at or under it magenta, creases ending inside a region yellow); a click picks the region under the

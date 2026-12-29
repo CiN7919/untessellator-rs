@@ -414,7 +414,7 @@ Not in the studio, in the core:
 | `watch.rs` | stopping, progress and the memory ledger |
 | `steps.rs` | the painting's decisions recorded for the web page's debugger (the `steps` feature) |
 | `hashing.rs` | the hash maps and sets on a fixed hasher made for the core's keys (std's default one is barred by `clippy.toml`) |
-| `borders.rs`, `merged.rs` | experimental, no flow uses them: the borders a mesh shows, read before any painting, and the regions between them, read by merging groups of facets |
+| `borders.rs`, `merged.rs`, `waves.rs` | experimental, no flow uses them: the borders a mesh shows, read before any painting; the regions between them, read by merging groups of facets; and the borders again, read by fronts spreading over the mesh with the curvature they have met |
 
 Not in the studio, in untessellator-export (`crates/untessellator-export/src/`) and the root:
 

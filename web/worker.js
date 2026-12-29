@@ -252,6 +252,22 @@ async function bordersWith(module, bytes) {
   return { lines: take(w.border_lines_ptr(), w.border_lines_len()).buffer, chains: take(w.border_chains_ptr(), w.border_chains_len()).buffer, info, secs };
 }
 
+// experimental: the mesh's borders read by fronts (untessellator_core::waves), on an instance of `module`: { edges
+// (fifteen f32 an edge, see waves_of in web/wasm/src/lib.rs), info, secs } or { error }
+async function wavesWith(module, bytes) {
+  const env = { now: () => performance.now() / 1000, tell: () => {} };
+  const w = (await WebAssembly.instantiate(module, { env })).exports;
+  const at = w.input(bytes.length);
+  new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
+  const t0 = performance.now();
+  const failed = w.waves();
+  const secs = (performance.now() - t0) / 1000;
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  if (failed) return { error: info.error ?? 'the borders could not be read' };
+  return { edges: take(w.wave_edges_ptr(), w.wave_edges_len()).buffer, info, secs };
+}
+
 // experimental: the regions between the mesh's borders, read by merging (untessellator_core::merged), on an instance of
 // `module`: { owner (u32 a facet), stats (two f32 a region: facets, area), lines (seven f32 an edge drawn: its ends, its
 // kind), info, secs } or { error }
@@ -513,6 +529,7 @@ async function labWith(kind, module, bytes, a) {
   if (kind === 'generate') { const out = await generateWith(module, a); return [out, out.stl ? [out.stl] : []]; }
   if (kind === 'steps') { const out = await stepsWith(bytes, a); return [out, [out.steps, out.lists, out.times].filter(Boolean)]; }
   if (kind === 'likeness') { const out = await likenessWith(module, bytes); return [out, [out.likeness, out.owner, out.outlines].filter(Boolean)]; }
+  if (kind === 'waves') { const out = await wavesWith(module, bytes); return [out, [out.edges].filter(Boolean)]; }
   if (kind === 'borders') { const out = await bordersWith(module, bytes); return [out, [out.lines, out.chains].filter(Boolean)]; }
   if (kind === 'regions') { const out = await regionsWith(module, bytes); return [out, [out.owner, out.stats, out.lines].filter(Boolean)]; }
   const out = await planesWith(module, bytes, a.tol);
