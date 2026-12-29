@@ -889,14 +889,17 @@ pub const SHAPES: &[Shape] = &[
             mm("radius", "Middle radius", 14.0),
             mm("height", "Height", 60.0),
             mm("wave", "Wave", 5.0),
-            plain("waves", "Waves up its height", 1.25, 0.01, 100.0),
-            columns(48.0),
-            count("rows", "Rows", 40.0),
+            // (much less than a quarter of a wave is a cone)
+            plain("waves", "Waves up its height", 1.25, 0.25, 100.0),
+            Param { min: 3.0, ..columns(48.0) },
+            Param { min: 4.0, ..count("rows", "Rows", 40.0) },
         ],
         facets: |v| 2.0 * v[4] * (v[5] + 2.0),
         make: |v| {
             let [radius, height, wave, waves, cols, rows] = *v else { return Err(odd()) };
             need(wave < radius, "the wave reaches the axis: wave less, or make it wider")?;
+            // (fewer can all fall where the sine is 0, and the side is straight)
+            need(rows >= 4.0 * waves, "too few rows for its waves: make it of four rows a wave or more")?;
             let side = steps(0.0, 1.0, n(rows)).into_iter().map(|t| (radius + wave * (TAU * waves * t).sin(), height * t));
             let profile: Vec<_> = std::iter::once((0.0, 0.0)).chain(side).chain([(0.0, height)]).collect();
             Ok(super::revolved(&profile, &steps(0.0, 360.0, n(cols))))
@@ -922,7 +925,10 @@ fn ends(s: &mut Soup, q: [[f64; 2]; 4], height: f64) {
 fn bored(s: &mut Soup, rim: &[[f64; 2]], bore: f64, height: f64) -> Result<(), String> {
     let inner = |p: [f64; 2]| p.map(|x| x * bore / p[0].hypot(p[1]));
     for (&p, &q) in rim.iter().zip(rim.iter().cycle().skip(1)) {
-        let off_axis = (p[0] * q[1] - p[1] * q[0]) / (q[0] - p[0]).hypot(q[1] - p[1]);
+        // the edge's own nearest point to the axis: where the edge is steep, the line it lies on passes much closer
+        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+        let along = (-(p[0] * dx + p[1] * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        let off_axis = (p[0] + along * dx).hypot(p[1] + along * dy);
         need(off_axis > 1.01 * bore, "the bore is as wide as the part: make it smaller")?;
         ends(s, [inner(p), p, q, inner(q)], height);
         wall(s, [inner(q), inner(p)], height);
@@ -1169,7 +1175,11 @@ mod tests {
                 // its root circle outside its base circle: no radial wall below the flanks
                 ("gear", 0, with(&[("teeth", 60.0)])),
                 ("cam", 0, with(&[])),
+                // its rise and its fall steeper than the bore is wide: their edges' lines pass within the bore
+                ("cam", 0, with(&[("rise", 5.0), ("fall", 5.0)])),
                 ("vase", 0, with(&[])),
+                // as few columns, and as few rows a wave, as it may have
+                ("vase", 0, with(&[("columns", 3.0), ("waves", 10.0)])),
             ]
         };
         for (id, rim, set) in whole(&[]) {
@@ -1268,7 +1278,16 @@ mod tests {
             ("gear", &[("bore", 16.0)], "bore"),
             ("cam", &[("fall", 250.0)], "a turn"),
             ("cam", &[("bore", 21.0)], "bore"),
+            // (between its base circle and the chords of it)
+            ("cam", &[("rise", 5.0), ("bore", 19.9)], "bore"),
             ("vase", &[("wave", 14.0)], "axis"),
+            // (every row where the sine is 0: a cylinder)
+            ("vase", &[("waves", 20.0)], "rows"),
+            ("vase", &[("waves", 10.1)], "rows"),
+            // (a cone, or so near one that no tolerance tells)
+            ("vase", &[("waves", 0.5), ("rows", 1.0)], "Rows"),
+            ("vase", &[("waves", 0.01)], "Waves"),
+            ("vase", &[("columns", 2.0)], "Columns"),
             ("tube", &[("angle", 180.0), ("cone", 3.0), ("minor", 9.0), ("major", 10.0), ("noise", 20_000.0)], "Noise"),
         ] {
             let said = of(id, set).expect_err(id);
@@ -1341,10 +1360,35 @@ mod tests {
         }
         assert!(lows > 10 && tops > 5, "{lows} {tops}");
 
+        // however steep the rise and the fall: half the integral of r^2 over the turn, less the bore, times the height
+        for (rise, fall) in [(80.0, 100.0), (10.0, 100.0), (80.0, 5.0), (5.0, 5.0)] {
+            let cam = volume(&of("cam", &[("rise", rise), ("fall", fall)]).unwrap());
+            let (low, high) = (20.0f64.powi(2), 29.0f64.powi(2));
+            let slope = low + 20.0 * 9.0 + 9.0f64.powi(2) * (1.0 / 3.0 + 5.0 / (8.0 * PI * PI));
+            let turns = (rise + fall) * slope + 50.0 * high + (310.0 - rise - fall) * low;
+            let whole = 12.0 * (0.5 * turns.to_radians() - PI * 7.0f64.powi(2));
+            // (chords of 5 degrees at most: 1 - 0.0873^2 / 6 of a circle's area)
+            assert!((0.998..1.0002).contains(&(cam / whole)), "{rise} {fall}: {cam} of {whole}");
+        }
+
         // whole waves: the volume is pi h (r^2 + w^2 / 2)
         let vase = volume(&of("vase", &[("waves", 2.0), ("columns", 400.0), ("rows", 400.0)]).unwrap());
         let whole = PI * 60.0 * (14.0f64.powi(2) + 0.5 * 5.0f64.powi(2));
         assert!((vase / whole - 1.0).abs() < 2e-4, "{vase} of {whole}");
+        // with as few rows as it may have, the side still reaches the wave's crests, and bends within a quarter of a wave
+        let radii = |set: &[(&str, f64)]| -> Vec<f64> {
+            let vase = of("vase", set).unwrap();
+            let mut at: Vec<(f64, f64)> = vase.tris().iter().flatten().map(|p| (p[2], p[0].hypot(p[1]))).filter(|p| p.1 > 1.0).collect();
+            at.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            at.dedup_by(|a, b| a.0 == b.0);
+            at.into_iter().map(|p| p.1).collect()
+        };
+        for (set, first) in
+            [([("waves", 10.0), ("rows", 40.0)], [14.0, 19.0, 14.0, 9.0]), ([("waves", 0.25), ("rows", 4.0)], [14.0, 15.9134, 17.5355, 18.6194])]
+        {
+            let r = radii(&set);
+            assert!(r.len() == set[1].1 as usize + 1 && r.iter().zip(first).all(|(a, b)| (a - b).abs() < 1e-3), "{set:?}: {r:?}");
+        }
     }
 
     /// The hole moved off the middle, whole or a bite of a side, a corner or a whole side: the face covers the square but
