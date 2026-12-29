@@ -11,6 +11,8 @@ use super::{
     Profile, Soup, cone, cylinder, cylinder_fan_capped, exact_key, field, gridded_box, plane, sphere, steps, topped_box, torus, uneven_cylinder,
 };
 
+use std::f64::consts::{PI, TAU};
+
 /// The most facets a shape is made of: an STL of 25 MB.
 pub const MOST_FACETS: f64 = 500_000.0;
 
@@ -837,7 +839,173 @@ pub const SHAPES: &[Shape] = &[
             solid(faces::cut_out(&tris, below), 0.0)
         },
     },
+    Shape {
+        id: "gear",
+        name: "Spur gear",
+        group: Group::Curved,
+        what: "A bored gear with involute teeth: every flank is an extruded curve, neither a plane nor a cylinder.",
+        params: &[
+            Param { max: 1000.0, ..mm("module", "Module", 2.0) },
+            Param { min: 5.0, max: 400.0, ..count("teeth", "Teeth", 18.0) },
+            deg("press", "Pressure angle", 20.0, 10.0, 35.0),
+            mm("height", "Height", 8.0),
+            mm("bore", "Bore radius", 5.0),
+            count("steps", "Steps up a flank", 10.0),
+        ],
+        facets: |v| v[1] * (8.0 * v[5] + 48.0),
+        make: |v| {
+            let [module, teeth, press, height, bore, flank] = *v else { return Err(odd()) };
+            gear(module, teeth, press, height, bore, n(flank))
+        },
+    },
+    Shape {
+        id: "cam",
+        name: "Cam plate",
+        group: Group::Curved,
+        what: "A bored plate cam: a rise, a dwell, a fall and the base circle, all tangent to each other.",
+        params: &[
+            mm("radius", "Base circle's radius", 20.0),
+            mm("lift", "Lift", 9.0),
+            deg("rise", "Rise", 80.0, 5.0, 300.0),
+            deg("dwell", "Dwell", 50.0, 1.0, 300.0),
+            deg("fall", "Fall", 100.0, 5.0, 300.0),
+            mm("height", "Height", 12.0),
+            mm("bore", "Bore radius", 7.0),
+            Param { min: 4.0, ..count("steps", "Steps along the rise and the fall", 28.0) },
+        ],
+        facets: |v| 8.0 * (2.0 * v[7] + 150.0),
+        make: |v| {
+            let [radius, lift, rise, dwell, fall, height, bore, chords] = *v else { return Err(odd()) };
+            need(rise + dwell + fall < 359.0, "the rise, the dwell and the fall take more than a turn: make one shorter")?;
+            cam(radius, lift, [rise, dwell, fall], height, bore, n(chords))
+        },
+    },
+    Shape {
+        id: "vase",
+        name: "Turned vase",
+        group: Group::Curved,
+        what: "A solid turned about its axis, its side a wave: no cylinder, cone, sphere or torus.",
+        params: &[
+            mm("radius", "Middle radius", 14.0),
+            mm("height", "Height", 60.0),
+            mm("wave", "Wave", 5.0),
+            plain("waves", "Waves up its height", 1.25, 0.01, 100.0),
+            columns(48.0),
+            count("rows", "Rows", 40.0),
+        ],
+        facets: |v| 2.0 * v[4] * (v[5] + 2.0),
+        make: |v| {
+            let [radius, height, wave, waves, cols, rows] = *v else { return Err(odd()) };
+            need(wave < radius, "the wave reaches the axis: wave less, or make it wider")?;
+            let side = steps(0.0, 1.0, n(rows)).into_iter().map(|t| (radius + wave * (TAU * waves * t).sin(), height * t));
+            let profile: Vec<_> = std::iter::once((0.0, 0.0)).chain(side).chain([(0.0, height)]).collect();
+            Ok(super::revolved(&profile, &steps(0.0, 360.0, n(cols))))
+        },
+    },
 ];
+
+/// The wall over the outline's edge a-b, from z = 0 up to `height`; it faces right of a-b.
+fn wall(s: &mut Soup, [a, b]: [[f64; 2]; 2], height: f64) {
+    let at = |p: [f64; 2], z: f64| [p[0], p[1], z];
+    s.quad(at(a, 0.0), at(b, 0.0), at(b, height), at(a, height));
+}
+
+/// The four-sided piece `q`, anticlockwise from above, of both ends: at `height`, and at z = 0 turned over.
+fn ends(s: &mut Soup, q: [[f64; 2]; 4], height: f64) {
+    let at = |p: [f64; 2], z: f64| [p[0], p[1], z];
+    let [a, b, c, d] = q;
+    s.quad(at(a, height), at(b, height), at(c, height), at(d, height));
+    s.quad(at(d, 0.0), at(c, 0.0), at(b, 0.0), at(a, 0.0));
+}
+
+/// Both ends between `rim`, anticlockwise round the axis, and a bore about it, and the bore's wall.
+fn bored(s: &mut Soup, rim: &[[f64; 2]], bore: f64, height: f64) -> Result<(), String> {
+    let inner = |p: [f64; 2]| p.map(|x| x * bore / p[0].hypot(p[1]));
+    for (&p, &q) in rim.iter().zip(rim.iter().cycle().skip(1)) {
+        let off_axis = (p[0] * q[1] - p[1] * q[0]) / (q[0] - p[0]).hypot(q[1] - p[1]);
+        need(off_axis > 1.01 * bore, "the bore is as wide as the part: make it smaller")?;
+        ends(s, [inner(p), p, q, inner(q)], height);
+        wall(s, [inner(q), inner(p)], height);
+    }
+    Ok(())
+}
+
+/// A spur gear about z: involute flanks from the base circle (or the root circle, where that is the larger one) to the
+/// tip, a radial wall below them, the tip and the root in three chords each.
+fn gear(module: f64, teeth: f64, press: f64, height: f64, bore: f64, flank: usize) -> Result<Soup, String> {
+    let pitch = 0.5 * module * teeth;
+    let base = pitch * press.to_radians().cos();
+    let (root, tip) = (pitch - 1.25 * module, pitch + module);
+    // the involute by its roll angle's tangent t: at base * sqrt(1 + t^2) from the axis, turned by t - atan t
+    let roll = |r: f64| ((r / base).powi(2) - 1.0).max(0.0).sqrt();
+    let turned = |t: f64| t - t.atan();
+    // half a tooth's angle at the base circle: at the pitch circle a tooth is as wide as a gap
+    let half = 0.5 * PI / teeth + turned(press.to_radians().tan());
+    let mut side: Vec<(f64, f64)> = steps(roll(root), roll(tip), flank).into_iter().map(|t| (base * t.hypot(1.0), half - turned(t))).collect();
+    if root < base {
+        side.insert(0, (root, half));
+    }
+    let (foot, point) = (half - turned(roll(root)), half - turned(roll(tip)));
+    need(point > 1e-6, "the teeth come to a point below their tip: fewer degrees of pressure angle, or more teeth")?;
+    need(foot < 0.999 * PI / teeth, "the teeth meet at their feet: fewer degrees of pressure angle")?;
+    let at = |r: f64, a: f64| [r * a.cos(), r * a.sin()];
+    let mut s = Soup::default();
+    let mut rim = Vec::new();
+    for k in 0..n(teeth) {
+        let middle = TAU * k as f64 / teeth;
+        let pair = |&(r, a): &(f64, f64)| (at(r, middle - a), at(r, middle + a));
+        for w in side.windows(2) {
+            let ((a, d), (b, c)) = (pair(&w[0]), pair(&w[1]));
+            wall(&mut s, [a, b], height);
+            wall(&mut s, [c, d], height);
+            ends(&mut s, [a, b, c, d], height);
+        }
+        let (a, d) = pair(&side[side.len() - 1]);
+        let top = [a, at(tip, middle - point / 3.0), at(tip, middle + point / 3.0), d];
+        top.windows(2).for_each(|w| wall(&mut s, [w[0], w[1]], height));
+        ends(&mut s, top, height);
+        let (a, d) = pair(&side[0]);
+        let gap = TAU / teeth - 2.0 * foot;
+        rim.extend([a, d, at(root, middle + foot + gap / 3.0), at(root, middle + foot + 2.0 * gap / 3.0)]);
+    }
+    for (i, (&p, &q)) in rim.iter().zip(rim.iter().cycle().skip(1)).enumerate() {
+        // (the first of each four is a tooth's foot, within the part)
+        if i % 4 != 0 {
+            wall(&mut s, [p, q], height);
+        }
+    }
+    bored(&mut s, &rim, bore, height)?;
+    Ok(s)
+}
+
+/// A plate cam about z, `turns` the degrees of its rise, dwell and fall: the rise and the fall cycloidal, so that they
+/// leave and meet the circles without a jump of the curvature.
+fn cam(radius: f64, lift: f64, turns: [f64; 3], height: f64, bore: f64, chords: usize) -> Result<Soup, String> {
+    let share = |t: f64| t - (TAU * t).sin() / TAU;
+    let round = |deg: f64| 1 + (deg / 5.0) as usize;
+    let [rise, dwell, fall] = turns;
+    let rest = 360.0 - rise - dwell - fall;
+    let mut rim = Vec::new();
+    let mut from = 0.0;
+    let mut along = |turn: f64, chords: usize, up: &dyn Fn(f64) -> f64| {
+        for i in 0..chords {
+            let t = i as f64 / chords as f64;
+            let (r, a) = (radius + lift * up(t), (from + turn * t).to_radians());
+            rim.push([r * a.cos(), r * a.sin()]);
+        }
+        from += turn;
+    };
+    along(rise, chords, &share);
+    along(dwell, round(dwell), &|_| 1.0);
+    along(fall, chords, &|t| 1.0 - share(t));
+    along(rest, round(rest), &|_| 0.0);
+    let mut s = Soup::default();
+    for (&p, &q) in rim.iter().zip(rim.iter().cycle().skip(1)) {
+        wall(&mut s, [p, q], height);
+    }
+    bored(&mut s, &rim, bore, height)?;
+    Ok(s)
+}
 
 /// `values` those `params` take: as many, each a number within its range, a whole one where it must be.
 fn checked(params: &[Param], values: &[f64]) -> Result<(), String> {
@@ -997,6 +1165,11 @@ mod tests {
                 ("uneven", 24, with(&[("columns", 12.0)])),
                 ("capped", 48, with(&[])),
                 ("waved-box", 0, with(&[])),
+                ("gear", 0, with(&[])),
+                // its root circle outside its base circle: no radial wall below the flanks
+                ("gear", 0, with(&[("teeth", 60.0)])),
+                ("cam", 0, with(&[])),
+                ("vase", 0, with(&[])),
             ]
         };
         for (id, rim, set) in whole(&[]) {
@@ -1091,6 +1264,11 @@ mod tests {
             ("bent-strip", &[("cut", 1.0), ("width", 5.0)], "wide"),
             ("bent-strip", &[("cut", 2.0), ("hole", 8.0)], "bite"),
             ("bent-strip", &[("cut", 3.0)], "Cut"),
+            ("gear", &[("teeth", 8.0), ("press", 35.0)], "point"),
+            ("gear", &[("bore", 16.0)], "bore"),
+            ("cam", &[("fall", 250.0)], "a turn"),
+            ("cam", &[("bore", 21.0)], "bore"),
+            ("vase", &[("wave", 14.0)], "axis"),
             ("tube", &[("angle", 180.0), ("cone", 3.0), ("minor", 9.0), ("major", 10.0), ("noise", 20_000.0)], "Noise"),
         ] {
             let said = of(id, set).expect_err(id);
@@ -1098,6 +1276,75 @@ mod tests {
         }
         assert!(made(SHAPES.len(), &[]).is_err());
         assert!(made(0, &[1.0]).is_err());
+    }
+
+    /// What the parts' own definitions say of them, not the formulas they are made from.
+    #[test]
+    fn a_gear_a_cam_and_a_vase_are_what_they_are_called() {
+        // six times the volume between a facet and the origin, summed: positive where the facets face outward
+        let volume = |s: &Soup| {
+            let six =
+                |[a, b, c]: &[P3; 3]| a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+            s.tris().iter().map(six).sum::<f64>() / 6.0
+        };
+        // each wall's lower edge outside the bore, in the order the outline runs
+        let edges = |s: &Soup, bore: f64| -> Vec<[[f64; 2]; 2]> {
+            let flat = |p: P3| [p[0], p[1]];
+            let low = |t: &[P3; 3]| t[0][2] == 0.0 && t[1][2] == 0.0 && t[2][2] > 0.0 && t[0][0].hypot(t[0][1]) > 1.01 * bore;
+            s.tris().iter().filter(|t| low(t)).map(|t| [flat(t[0]), flat(t[1])]).collect()
+        };
+
+        // 18 teeth of module 2: the pitch circle's radius is 18, the base circle's 18 cos 20
+        let gear = of("gear", &[("steps", 300.0)]).unwrap();
+        assert!(volume(&gear) > 0.0);
+        let base = 18.0 * 20.0f64.to_radians().cos();
+        let (mut flanks, mut crossed) = (0, 0);
+        for [p, q] in edges(&gear, 5.0) {
+            let (l, middle) = ((q[0] - p[0]).hypot(q[1] - p[1]), [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])]);
+            let (r0, r1) = (p[0].hypot(p[1]), q[0].hypot(q[1]));
+            if r0.min(r1) < base + 0.05 || (r0 - r1).abs() < 0.5 * l {
+                continue; // the root, the radial wall, the tip
+            }
+            // an involute's normal touches its base circle
+            let off_axis = ((q[0] - p[0]) * middle[0] + (q[1] - p[1]) * middle[1]).abs() / l;
+            assert!((off_axis - base).abs() < 2e-3, "{off_axis} of {base} at {middle:?}");
+            flanks += 1;
+            // at the pitch circle a tooth is as wide as a gap: a quarter of a tooth's turn off its middle
+            if (r0 - 18.0) * (r1 - 18.0) <= 0.0 {
+                let turn = middle[1].atan2(middle[0]).to_degrees().rem_euclid(20.0);
+                assert!((turn - 5.0).abs().min((turn - 15.0).abs()) < 0.05, "{turn}");
+                crossed += 1;
+            }
+        }
+        assert!(flanks > 36 * 250 && (36..=72).contains(&crossed), "{flanks} {crossed}");
+
+        // a base circle of 20 and a lift of 9: up over 80 degrees, 50 at the top, down over 100
+        let cam = of("cam", &[("steps", 80.0)]).unwrap();
+        assert!(volume(&cam) > 0.0);
+        let outline = edges(&cam, 7.0);
+        let (mut lows, mut tops) = (0, 0);
+        for &[p, q] in &outline {
+            let (a, r, next) = (p[1].atan2(p[0]).to_degrees().rem_euclid(360.0), p[0].hypot(p[1]), q[0].hypot(q[1]));
+            let near = |x: f64| (r - x).abs() < 1e-5;
+            match a {
+                a if (80.0..=130.0).contains(&a) => assert!(near(29.0), "{a} {r}"),
+                a if a >= 230.0 => assert!(near(20.0), "{a} {r}"),
+                a if a < 80.0 => assert!(next > r - 1e-5, "{a}"),
+                a => assert!(next < r + 1e-5, "{a}"),
+            }
+            // half the lift at the middle of the rise and of the fall
+            if (a - 40.0).abs() < 1e-4 || (a - 180.0).abs() < 1e-4 {
+                assert!(near(24.5), "{a} {r}");
+            }
+            lows += usize::from(near(20.0));
+            tops += usize::from(near(29.0));
+        }
+        assert!(lows > 10 && tops > 5, "{lows} {tops}");
+
+        // whole waves: the volume is pi h (r^2 + w^2 / 2)
+        let vase = volume(&of("vase", &[("waves", 2.0), ("columns", 400.0), ("rows", 400.0)]).unwrap());
+        let whole = PI * 60.0 * (14.0f64.powi(2) + 0.5 * 5.0f64.powi(2));
+        assert!((vase / whole - 1.0).abs() < 2e-4, "{vase} of {whole}");
     }
 
     /// The hole moved off the middle, whole or a bite of a side, a corner or a whole side: the face covers the square but
