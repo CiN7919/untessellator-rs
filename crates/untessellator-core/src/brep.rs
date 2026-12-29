@@ -21,6 +21,7 @@ mod inside;
 mod merge;
 mod off_mesh;
 pub mod seams;
+mod split;
 pub use faults::Fault;
 pub use off_mesh::{OffMesh, Stray};
 
@@ -194,7 +195,7 @@ impl Checked {
     }
 
     /// Two bodies' checks as one.
-    fn and(self, o: Checked) -> Checked {
+    pub(super) fn and(self, o: Checked) -> Checked {
         Checked {
             rounds: self.rounds + o.rounds,
             given_up: self.given_up + o.given_up,
@@ -543,24 +544,27 @@ pub fn build_apart_checked(painted: &Painted, bodies: &[Apart], check: &Check, w
     built
 }
 
+/// [`build_apart_checked`], the bodies' solids left apart: one a body, in the order given, each with what its check did.
+/// A body is what [`build_checked`] makes of it alone: at its own tolerance (or the finer one its check found it valid
+/// at), its `facet_face` by its own mesh's facets, and repaired or not whatever comes of the others.
+///
+/// # Errors
+/// As [`build_apart`].
+pub fn build_each_checked(painted: &Painted, bodies: &[Apart], check: &Check, watch: &Watch) -> Result<Vec<(Brep, Checked)>, Error> {
+    let mut made = Vec::with_capacity(bodies.len());
+    let mut kept = 0;
+    each_apart(painted, bodies, Some(check), 0, watch, &mut |_, one, done| {
+        kept += brep_bytes(&one);
+        made.push((one, done));
+        kept
+    })?;
+    Ok(made)
+}
+
 /// [`build_apart`], each body checked by `check` where there is one.
 fn built_apart(painted: &Painted, bodies: &[Apart], check: Option<&Check>, watch: &Watch) -> Result<(Brep, Checked), Error> {
     let count = painted.owner.len();
     let mut checked = Checked::none(0.0);
-    let mut held = watch.charge("the solid's bodies");
-    // each facet of the mesh in its body's mesh
-    let mut local = vec![NONE; count];
-    if held.set(vec_bytes(&local)) {
-        watch.check()?;
-    }
-    for b in watch.watched(bodies) {
-        for (l, &t) in watch.watched(b.facets.iter().enumerate()) {
-            if let Some(at) = local.get_mut(t) {
-                *at = l;
-            }
-        }
-    }
-    watch.check()?;
     let mut all = Brep {
         tolerance: 0.0,
         bodies: 0,
@@ -573,43 +577,9 @@ fn built_apart(painted: &Painted, bodies: &[Apart], check: Option<&Check>, watch
         mesh_volume: 0.0,
         facet_face: vec![NONE; count],
     };
-    for (k, b) in watch.watched(bodies.iter().enumerate()) {
-        // its painting: its groups, their facets its mesh's
-        let mut own = Painted { owner: vec![-1; b.mesh.count], ..Painted::default() };
-        for g in watch.watched(painted.groups.get(b.groups.clone()).unwrap_or(&[])) {
-            let id = own.groups.len();
-            let tris: Vec<usize> = watch.watched(&g.tris).filter_map(|&t| local.get(t).copied()).filter(|&l| l < b.mesh.count).collect();
-            for &l in watch.watched(&tris) {
-                own.owner[l] = id as i64;
-            }
-            own.groups.push(super::painting::Group {
-                id,
-                tris,
-                surface: g.surface,
-                patch: g.patch.clone(),
-                max_deviation: g.max_deviation,
-                tol: g.tol,
-            });
-        }
-        own.unpainted = watch.watched(&own.owner).filter(|&&o| o < 0).count();
-        let painting: usize = own.groups.iter().map(|g| size_of_val(g) + g.tris.len() * size_of::<usize>()).sum();
-        if held.set(vec_bytes(&local) + painting + vec_bytes(&own.owner) + brep_bytes(&all)) {
-            watch.check()?;
-        }
-        watch.check()?;
-        let step = |s: usize| -> Result<(), Error> {
-            watch.check()?;
-            watch.progress(Stage::Building, k * BUILDING_STEPS + s, bodies.len() * BUILDING_STEPS);
-            Ok(())
-        };
-        let one = match build_stepped(b.mesh, &own, check, watch, &step) {
-            Ok((one, done)) => {
-                checked = checked.and(done);
-                one
-            }
-            Err(Error::Refused(why)) => return Err(Error::Refused(format!("body {}: {why}", k + 1))),
-            Err(e) => return Err(e),
-        };
+    let first = brep_bytes(&all);
+    each_apart(painted, bodies, check, first, watch, &mut |b, one, done| {
+        checked = checked.and(done);
         // its vertices, edges, faces, shells and bodies after the ones before it
         let (v0, e0, f0, s0, b0) = (all.vertices.len(), all.edges.len(), all.faces.len(), all.shells.len(), all.bodies);
         all.tolerance = all.tolerance.max(one.tolerance);
@@ -633,8 +603,8 @@ fn built_apart(painted: &Painted, bodies: &[Apart], check: Option<&Check>, watch
                 *at = f0 + f;
             }
         }
-        watch.check()?;
-    }
+        brep_bytes(&all)
+    })?;
     // all or nothing: a body repaired while another is not, the bodies are built again unchecked
     if checked.kept && checked.ended != Ended::Clean {
         drop(all);
@@ -642,6 +612,70 @@ fn built_apart(painted: &Painted, bodies: &[Apart], check: Option<&Check>, watch
         return Ok((all, Checked { kept: false, ..checked }));
     }
     Ok((all, checked))
+}
+
+/// Each body's solid, built on its own of its own mesh ([`build_apart`]) and checked by `check` where there is one,
+/// given to `take` in the order of `bodies` with what its check did. `take` returns the bytes it keeps of the bodies
+/// so far; it keeps `kept` before the first.
+fn each_apart(
+    painted: &Painted,
+    bodies: &[Apart],
+    check: Option<&Check>,
+    mut kept: usize,
+    watch: &Watch,
+    take: &mut dyn FnMut(&Apart, Brep, Checked) -> usize,
+) -> Result<(), Error> {
+    let mut held = watch.charge("the solid's bodies");
+    // each facet of the mesh in its body's mesh
+    let mut local = vec![NONE; painted.owner.len()];
+    if held.set(vec_bytes(&local)) {
+        watch.check()?;
+    }
+    for b in watch.watched(bodies) {
+        for (l, &t) in watch.watched(b.facets.iter().enumerate()) {
+            if let Some(at) = local.get_mut(t) {
+                *at = l;
+            }
+        }
+    }
+    watch.check()?;
+    for (k, b) in watch.watched(bodies.iter().enumerate()) {
+        // its painting: its groups, their facets its mesh's
+        let mut own = Painted { owner: vec![-1; b.mesh.count], ..Painted::default() };
+        for g in watch.watched(painted.groups.get(b.groups.clone()).unwrap_or(&[])) {
+            let id = own.groups.len();
+            let tris: Vec<usize> = watch.watched(&g.tris).filter_map(|&t| local.get(t).copied()).filter(|&l| l < b.mesh.count).collect();
+            for &l in watch.watched(&tris) {
+                own.owner[l] = id as i64;
+            }
+            own.groups.push(super::painting::Group {
+                id,
+                tris,
+                surface: g.surface,
+                patch: g.patch.clone(),
+                max_deviation: g.max_deviation,
+                tol: g.tol,
+            });
+        }
+        own.unpainted = watch.watched(&own.owner).filter(|&&o| o < 0).count();
+        let painting: usize = own.groups.iter().map(|g| size_of_val(g) + g.tris.len() * size_of::<usize>()).sum();
+        if held.set(vec_bytes(&local) + painting + vec_bytes(&own.owner) + kept) {
+            watch.check()?;
+        }
+        watch.check()?;
+        let step = |s: usize| -> Result<(), Error> {
+            watch.check()?;
+            watch.progress(Stage::Building, k * BUILDING_STEPS + s, bodies.len() * BUILDING_STEPS);
+            Ok(())
+        };
+        kept = match build_stepped(b.mesh, &own, check, watch, &step) {
+            Ok((one, done)) => take(b, one, done),
+            Err(Error::Refused(why)) => return Err(Error::Refused(format!("body {}: {why}", k + 1))),
+            Err(e) => return Err(e),
+        };
+        watch.check()?;
+    }
+    Ok(())
 }
 
 /// [`build_watched`], each step done told to `step` (1: welded, 2: oriented, 3: laid out, 4: assembled).

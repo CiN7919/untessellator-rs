@@ -4474,7 +4474,7 @@ fn a_solids_corners_and_edges_off_its_mesh_are_told() {
     }
     let (positions, triangles) = prism(24);
     let mesh = mesh_of(&positions, &triangles);
-    let mut b = untessellator::reconstruct(&positions, &triangles, 1e-3).unwrap().brep;
+    let mut b = untessellator::reconstruct(&positions, &triangles, 1e-3).unwrap().remove(0).brep;
     assert_eq!((b.surface_faces(), b.facet_faces()), (3, 0));
     let sagitta = 10.0 * (1.0 - (std::f64::consts::PI / 24.0).cos());
     assert!(sagitta > 20.0 * b.tolerance, "the chords are no coarser than the tolerance");
@@ -4538,9 +4538,56 @@ fn an_edge_of_surfaces_not_square_to_each_other_is_on_the_mesh() {
         (p[0], p[1]) = (share * p[0], share * p[1]);
     }
     let mesh = mesh_of(&positions, &triangles);
-    let b = untessellator::reconstruct(&positions, &triangles, 1e-3).unwrap().brep;
+    let b = untessellator::reconstruct(&positions, &triangles, 1e-3).unwrap().remove(0).brep;
     assert_eq!((b.surface_faces(), b.facet_faces()), (3, 0));
     assert_eq!(b.off_mesh(&mesh, &Watch::none()).unwrap(), vec![]);
+}
+
+/// A straight shaft whose edge is rounded in two rows of 45 degrees, 64 steps round. Any three circles round one axis lie
+/// on a sphere or a torus, so the wall and the first row fit one through all their corners; it bulges 0.65 mm where the
+/// mesh is straight. reconstruct keeps the wall a cylinder, as the flow it runs does.
+#[test]
+fn a_straight_wall_beside_a_round_stays_straight() {
+    let n = 64u32;
+    let rings = [(0.0, 19.4294), (10.1488, 19.4294), (15.185, 17.3434), (17.271, 12.3072)];
+    let mut points: Vec<V3> = Vec::new();
+    for (z, r) in rings {
+        points.extend((0..n).map(|i| {
+            let (sin, cos) = (std::f64::consts::TAU * f64::from(i) / f64::from(n)).sin_cos();
+            [r * cos, r * sin, z]
+        }));
+    }
+    points.extend([[0.0; 3], [0.0, 0.0, 17.271]]);
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    for i in 0..n {
+        let k = (i + 1) % n;
+        for a in [0, n, 2 * n] {
+            triangles.extend([[a + i, a + k, a + n + k], [a + i, a + n + k, a + n + i]]);
+        }
+        triangles.extend([[4 * n, k, i], [4 * n + 1, 3 * n + i, 3 * n + k]]);
+    }
+    let made = untessellator::reconstruct(&points, &triangles, 0.05).unwrap();
+    let wall = |f: &brep::Face| matches!(f.surface, brep::FaceSurface::Cylinder { radius, .. } if (radius - 19.4294).abs() < 0.05);
+    assert_eq!(made[0].brep.faces.iter().filter(|f| wall(f)).count(), 1, "the wall is no cylinder");
+}
+
+/// reconstruct checks each body's solid and repairs it alone: of two circles drawn into turned squares, the first is a
+/// valid file with nothing off its mesh once faces are given up, whatever comes of the second, which the check cannot
+/// bring that far and leaves as it was first built.
+#[test]
+fn reconstruct_gives_up_the_faces_behind_a_defect() {
+    let (mesh, beside) = (common::gridded::round_to_square(96, 8, 0.3), common::gridded::round_to_square(16, 8, 0.3));
+    let mut points: Vec<V3> = mesh.positions.as_chunks::<3>().0.to_vec();
+    points.extend(beside.positions.as_chunks::<3>().0.iter().map(|p| add(*p, [50.0, 0.0, 0.0])));
+    let triangles: Vec<[u32; 3]> = (0..points.len() as u32 / 3).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect();
+    let made = untessellator::reconstruct(&points, &triangles, 0.05).unwrap();
+    let [one, other] = &made[..] else { panic!("{} solids", made.len()) };
+    let (text, _, omitted) = step::write_reported(&one.brep, "loft");
+    assert_eq!(step::judge(&text, &omitted).blockers, Vec::<String>::new());
+    assert_eq!(one.brep.off_mesh(&mesh, &Watch::none()).unwrap(), vec![]);
+    let c = one.checked;
+    assert!(c.given_up > 0 && c.kept && c.ended == brep::Ended::Clean && c.share() <= brep::CHECK_BUDGET, "{c:?}");
+    assert!(other.checked.ended != brep::Ended::Clean && !other.checked.kept, "{:?}", other.checked);
 }
 
 /// Solids whose edges leave the mesh, where a judge finds every file valid: the check gives up the faces there and ends

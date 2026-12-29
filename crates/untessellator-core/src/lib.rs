@@ -49,27 +49,34 @@ pub mod validate;
 pub mod watch;
 pub mod waves;
 
-/// What [`reconstruct`] made of a mesh: the part as faces on fitted surfaces, with their edges and
-/// vertices, and the tolerance the surfaces were fitted to.
+/// What [`reconstruct`] made of one body of a mesh: a solid of faces on fitted surfaces, with their edges and
+/// vertices, the tolerance the surfaces were fitted to, and what the check of it found.
 pub struct Reconstruction {
+    /// The body's solid, of this one body; its `facet_face` is by `triangles`.
     pub brep: brep::Brep,
     /// The tolerance the surfaces were fitted to (mm), after the limits [`reconstruct`] states.
     pub tolerance: f64,
+    /// The body's triangles, as the caller numbered them, ascending. (One of no area may be no body's.)
+    pub triangles: Vec<usize>,
+    /// What the B-rep check did ([`brep::build_checked`]): the solid is a valid one, and on its mesh, where it ended
+    /// [`brep::Ended::Clean`].
+    pub checked: brep::Checked,
 }
 
-/// `triangles` over `positions` (mm) painted into face groups by the regions (painting.rs), each on a plane, cylinder,
-/// cone, sphere or torus that holds its vertices within `tolerance` (or a region's own, up to 2.5 times it) (or, for a fit that is only
-/// doubtful, within the doubt band of [`deviation`]), and described as one closed solid on those
-/// surfaces. Freeform forms are not fitted: a face no primitive holds stays the mesh's planar
-/// facets. The tolerance is kept at most 1e-2 of the mesh's diagonal (beyond that a surface holds
-/// what it should not), and at least 1e-5 of it.
+/// `triangles` over `positions` (mm) rebuilt by THE FLOW ([`pipeline`]) as the command line does it with `--tol`,
+/// `--bodies` and `--solid`: painted into face groups by the NG flow, each on a plane, cylinder, cone, sphere or torus
+/// that holds its vertices within `tolerance` (or a region's own, up to 2.5 times it), and built into closed solids
+/// on those surfaces, one a body, in the order of [`brep::bodies`] (a cavity is its body's). Each solid is checked as it
+/// is built ([`brep::build_checked`]): faces on surfaces behind a defect, or where the solid leaves its mesh, are given
+/// up to the mesh's planar facets, up to [`brep::CHECK_BUDGET`] of the body's area. Freeform forms are not fitted: a
+/// face no primitive holds stays facets too. Each body is painted, built and checked as the part it is. The tolerance is
+/// kept at most 1e-2 of the body's diagonal (beyond that a surface holds what it should not), and at least 1e-5 of it.
 ///
 /// # Errors
 /// The input is hostile: no triangles, a tolerance that is not a positive length, a triangle naming
-/// a vertex past `positions`, a vertex that is not a finite point, a mesh with no extent, a mesh that is
-/// no solid (open, not manifold, or a body enclosing no volume: [`brep::check`], before any painting), or one of
-/// several separate bodies.
-pub fn reconstruct(positions: &[[f64; 3]], triangles: &[[u32; 3]], tolerance: f64) -> Result<Reconstruction, String> {
+/// a vertex past `positions`, a vertex that is not a finite point, a mesh with no extent, or a mesh that is
+/// no solid (open, not manifold, or a body enclosing no volume: [`brep::check`], before any painting).
+pub fn reconstruct(positions: &[[f64; 3]], triangles: &[[u32; 3]], tolerance: f64) -> Result<Vec<Reconstruction>, String> {
     reconstruct_watched(positions, triangles, tolerance, &watch::Watch::none()).map_err(|e| e.to_string())
 }
 
@@ -83,7 +90,7 @@ pub fn reconstruct_watched(
     triangles: &[[u32; 3]],
     tolerance: f64,
     watch: &watch::Watch,
-) -> Result<Reconstruction, watch::Error> {
+) -> Result<Vec<Reconstruction>, watch::Error> {
     if triangles.is_empty() {
         return Err(String::from("the mesh has no triangles").into());
     }
@@ -104,23 +111,14 @@ pub fn reconstruct_watched(
         }
     }
     watch.check()?;
-    let mut mesh = mesh::Mesh::new_watched(flat, watch)?;
+    let mesh = mesh::Mesh::new_watched(flat, watch)?;
     if !(mesh.diagonal.is_finite() && mesh.diagonal > 0.0) {
         return Err(String::from("the mesh has no extent").into());
     }
-    mesh.set_tolerance(tolerance.min(measurements::MAX_TOL * mesh.diagonal))?;
-    // a mesh that is no solid is refused before it is painted, and so is one of several bodies
-    let solidity = brep::check_watched(&mesh, watch)?;
-    if solidity.bodies != 1 {
-        return Err(format!("the mesh is {} separate bodies: reconstruct rebuilds one", solidity.bodies).into());
-    }
-    let regions = painting::surfaces(&mesh, watch)?;
-    let painted = painting::painted(&mesh, &regions, watch)?;
-    let brep = brep::build_watched(&mesh, &painted, watch)?;
-    if brep.bodies != 1 {
-        return Err(format!("the mesh is {} separate bodies: reconstruct rebuilds one", brep.bodies).into());
-    }
-    Ok(Reconstruction { brep, tolerance: mesh.exact() })
+    let tol = Some(tolerance.min(measurements::MAX_TOL * mesh.diagonal));
+    let options = pipeline::Options { tol, solid: true, flow: pipeline::Flow::Ng, bodies: true, ..pipeline::Options::default() };
+    let painted = pipeline::untessellate(mesh, &options, watch)?;
+    pipeline::solids_checked(&painted, brep::CHECK_BUDGET, watch)
 }
 
 #[cfg(test)]

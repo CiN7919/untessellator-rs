@@ -34,7 +34,9 @@ A workspace (see README, Crates); keep each to its part:
 - The flow is `pipeline.rs` in the core (`pipeline::untessellate`): from a mesh to its measured painting, one call
   per step, numbered as the step log numbers it (the tolerances, the tolerance game, the solid check, the regions,
   the painting, the measurement; the painter's stages go on as `4.1`.. in `painting.rs`, each game pass `4.2.<pass>`).
-  The CLI and the web page call it. Each step is told to the watch as it begins and ends (`watch.begin(..)`:
+  The CLI and the web page call it, and so does `reconstruct` (`lib.rs`), the one call a program that embeds the core
+  makes: it checks its input, runs the NG flow with the caller's tolerance and `Options::bodies`, and hands back
+  `pipeline::solids_checked`, a `Reconstruction` a body. It has no flow of its own. Each step is told to the watch as it begins and ends (`watch.begin(..)`:
   `Progress::Begun`; `done(|| ..)`: `Progress::Step`), timed only by a clock the caller gives (`Watch::with_clock`): the core reads none. A new stage
   of the flow gets a step of its own.
 - `pipeline::Flow` picks how the regions are read: `Classic` (the core's default, the gate's and the tests'; the CLI's `--classic`) or `Ng`
@@ -55,7 +57,10 @@ A workspace (see README, Crates); keep each to its part:
   makes such a painting with nothing painted, of bodies and tolerances told (`Told`: a painting the page kept). The baselines' tests
   paint whole (`tests/common/hints.rs`). The solid of bodies painted apart is `pipeline::solid`: each body built on
   its own (`brep::build_apart`, of the body's own mesh kept in `BodyPainted::mesh`), the solids put together; a body
-  refused alone, the whole mesh is built (`brep::build_watched`) and the refusal returned with it.
+  refused alone, the whole mesh is built (`brep::build_watched`) and the refusal returned with it. For a caller that
+  takes one body at a time `pipeline::solids_checked` leaves them apart (`brep::build_each_checked`): each checked and
+  repaired whatever comes of the others, at its own tolerance; a body refused alone, the whole's solid is taken apart
+  (`Brep::into_bodies`, `brep/split.rs`).
 - The B-rep check, step 8 (`pipeline::solid_checked`, the CLI's default with `--solid` and the web page's solid;
   `--no-brep-check` calls `pipeline::solid`): the builder (`brep::build_checked`, `build_apart_checked`) judges each round's solid
   in memory by `brep::Check::new` (`solid::judge`, `&Brep` to `brep::Judged`: blames of tiers of face indices, kind,

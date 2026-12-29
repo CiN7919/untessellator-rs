@@ -653,12 +653,16 @@ pub fn solid(mesh: &Mesh, painted: &Painted, bodies: &[BodyPainted], watch: &Wat
     if bodies.is_empty() {
         return super::brep::build_watched(mesh, painted, watch).map(|b| (b, None));
     }
-    let apart: Vec<Apart> = bodies.iter().map(|b| Apart { mesh: &b.mesh, facets: &b.facets, groups: b.groups.clone() }).collect();
-    match super::brep::build_apart(painted, &apart, watch) {
+    match super::brep::build_apart(painted, &to_build(bodies), watch) {
         Ok(b) => Ok((b, None)),
         Err(Error::Refused(why)) => super::brep::build_watched(mesh, painted, watch).map(|b| (b, Some(why))),
         Err(e) => Err(e),
     }
+}
+
+/// The bodies painted apart, each to be built on its own.
+fn to_build(bodies: &[BodyPainted]) -> Vec<Apart<'_>> {
+    bodies.iter().map(|b| Apart { mesh: &b.mesh, facets: &b.facets, groups: b.groups.clone() }).collect()
 }
 
 /// [`solid`], checked, as step 8 of the flow, "B-rep check": the solid built and judged in memory round by round,
@@ -681,27 +685,67 @@ pub fn solid_checked(
     let built = if bodies.is_empty() {
         super::brep::build_checked(mesh, painted, &check, watch).map(|(b, c)| (b, None, c))
     } else {
-        let apart: Vec<Apart> = bodies.iter().map(|b| Apart { mesh: &b.mesh, facets: &b.facets, groups: b.groups.clone() }).collect();
-        match super::brep::build_apart_checked(painted, &apart, &check, watch) {
+        match super::brep::build_apart_checked(painted, &to_build(bodies), &check, watch) {
             Ok((b, c)) => Ok((b, None, c)),
             Err(Error::Refused(why)) => super::brep::build_checked(mesh, painted, &check, watch).map(|(b, c)| (b, Some(why), c)),
             Err(e) => Err(e),
         }
     };
     let (b, whole, c) = built?;
-    step.done(|| {
-        format!(
-            "{} {}, {} {} given up by the check ({:.2}% of the area): {}{}",
-            c.rounds,
-            if c.rounds == 1 { "round" } else { "rounds" },
-            c.given_up,
-            if c.given_up == 1 { "face" } else { "faces" },
-            100.0 * c.share(),
-            c.ended.says(),
-            if c.given_up > 0 && !c.kept { "; nothing kept, the solid as first built" } else { "" }
-        )
-    });
+    step.done(|| checked_said(&c));
     Ok((b, whole, c))
+}
+
+/// What a check did, as step 8 says it.
+fn checked_said(c: &Checked) -> String {
+    format!(
+        "{} {}, {} {} given up by the check ({:.2}% of the area): {}{}",
+        c.rounds,
+        if c.rounds == 1 { "round" } else { "rounds" },
+        c.given_up,
+        if c.given_up == 1 { "face" } else { "faces" },
+        100.0 * c.share(),
+        c.ended.says(),
+        if c.given_up > 0 && !c.kept { "; nothing kept, the solid as first built" } else { "" }
+    )
+}
+
+/// [`solid_checked`], a solid a body: each body painted apart is built and checked as the part it is, whatever comes
+/// of the others (brep::build_each_checked), and stays a solid of its own, at its own tolerance. Where a body alone is
+/// refused, the mesh is built and checked whole, and its solid taken apart into its bodies (`Brep::into_bodies`), each
+/// told what the check did of the whole.
+///
+/// # Errors
+/// As [`solid`].
+pub fn solids_checked(u: &Untessellated, budget: f64, watch: &Watch) -> Result<Vec<super::Reconstruction>, Error> {
+    let step = watch.begin("8", "B-rep check");
+    let check = Check::new(budget, "8");
+    let mut apart: &[BodyPainted] = &u.bodies;
+    let mut built = match super::brep::build_each_checked(&u.painted, &to_build(apart), &check, watch) {
+        Err(Error::Refused(_)) => Vec::new(),
+        built => built?,
+    };
+    if built.is_empty() {
+        apart = &[];
+        built.push(super::brep::build_checked(&u.mesh, &u.painted, &check, watch)?);
+    }
+    step.done(|| built.iter().map(|(_, c)| *c).reduce(Checked::and).as_ref().map_or(String::new(), checked_said));
+    let mut solids = Vec::with_capacity(built.len());
+    for (k, (brep, checked)) in built.into_iter().enumerate() {
+        let body = apart.get(k);
+        let mesh = body.map_or(&u.mesh, |b| &b.mesh);
+        for (brep, mut triangles) in brep.into_bodies(mesh, watch)? {
+            // its facets as the whole mesh numbers them
+            if let Some(b) = body {
+                for t in watch.watched(&mut triangles) {
+                    *t = b.facets.get(*t).copied().unwrap_or(*t);
+                }
+            }
+            solids.push(super::Reconstruction { brep, tolerance: mesh.exact(), triangles, checked });
+        }
+    }
+    watch.check()?;
+    Ok(solids)
 }
 
 /// Steps 1 to 6 on one mesh ([`untessellate`]). `solid`: the mesh is known to be one (told with its bodies), so
