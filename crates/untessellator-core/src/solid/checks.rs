@@ -1161,8 +1161,9 @@ impl<'a> Ck<'a> {
                     if (1..3).any(|k| b.0[k] > a.1[k] || a.0[k] > b.1[k]) {
                         continue;
                     }
-                    let (short, long) = if self.len[a.2] <= self.len[b.2] { (a.2, b.2) } else { (b.2, a.2) };
-                    let Some((run, p)) = self.along(short, long) else { continue };
+                    let (short, long) = if self.len[a.2] <= self.len[b.2] { (a, b) } else { (b, a) };
+                    let (around, short, long) = ((long.0, long.1), short.2, long.2);
+                    let Some((run, p)) = self.along(short, long, around) else { continue };
                     let f = &m.faces[fi];
                     let much = format!("how much of that edge, {:.3e} mm long, lies within the tolerance of edge ", self.len[short]);
                     let note = note![much, Part::Edge(long)];
@@ -1173,20 +1174,21 @@ impl<'a> Ck<'a> {
     }
 
     /// How much of the edge `a` lies within the tolerance of the edge `b`, and a point in the middle of that, where it
-    /// is enough for the two to run along each other.
-    fn along(&self, a: usize, b: usize) -> Option<(f64, V3)> {
+    /// is enough for the two to run along each other. `around`: a box that holds all within the tolerance of `b`.
+    fn along(&self, a: usize, b: usize, around: (V3, V3)) -> Option<(f64, V3)> {
         let watch = self.watch;
         let len = self.len[a];
         if !(len > ALONG_LEAST * self.tol) {
             return None;
         }
-        let far = |p: V3| {
-            let steps = watch.watched(self.pts[b].windows(2)).filter(|w| !w[1].joint).map(|w| {
+        // most edges only meet at a corner: all but a point or two of the one is off the other's box
+        let off = |p: V3| (0..3).any(|k| p[k] < around.0[k] - self.round || p[k] > around.1[k] + self.round);
+        let by = |p: V3| {
+            watch.watched(self.pts[b].windows(2)).filter(|w| !w[1].joint).any(|w| {
                 let (d, q) = (sub(w[1].p, w[0].p), sub(p, w[0].p));
                 let l2 = dot(d, d);
-                norm(sub(q, scale(d, if l2 > 0.0 { (dot(q, d) / l2).clamp(0.0, 1.0) } else { 0.0 })))
-            });
-            steps.fold(f64::INFINITY, f64::min)
+                norm(sub(q, scale(d, if l2 > 0.0 { (dot(q, d) / l2).clamp(0.0, 1.0) } else { 0.0 }))) <= self.tol
+            })
         };
         // the middles of ALONG equal pieces of it
         let mut near: Vec<V3> = Vec::new();
@@ -1196,10 +1198,14 @@ impl<'a> Ck<'a> {
             while k < ALONG && (k as f64 + 0.5) * len / ALONG as f64 <= gone + step {
                 let t = if step > 0.0 { ((k as f64 + 0.5) * len / ALONG as f64 - gone) / step } else { 0.0 };
                 let p = add(w[0].p, scale(sub(w[1].p, w[0].p), t));
-                if far(p) <= self.tol {
+                if !off(p) && by(p) {
                     near.push(p);
                 }
                 k += 1;
+                // too few left to make it enough
+                if ((near.len() + ALONG - k) as f64) < ALONG_SHARE * ALONG as f64 {
+                    return None;
+                }
             }
             gone += step;
         }
@@ -1705,3 +1711,7 @@ pub fn mesh_crosses(mesh: &Mesh, p: V3, r: f64, watch: &Watch) -> bool {
         .watched(near.iter().enumerate())
         .any(|(i, a)| watch.watched(&near[i + 1..]).any(|b| !a.iter().any(|q| b.contains(q)) && (pierces(a, b) || pierces(b, a))))
 }
+
+#[cfg(test)]
+#[path = "checks_tests.rs"]
+mod tests;
