@@ -14,7 +14,7 @@ Run the cheapest checks first and the long ones only when a change is ready:
 3. Before a release, or with a regenerated baseline: `ci/check.sh --group all`.
 
 When fixing a regression, check the part that regressed first, on its own (`GALLERY_ONLY=<id> ci/check.sh`
-for a gallery or private part, or that part alone in a probe for a test part or a gear), then its group
+for a gallery or annotated part, or that part alone in a probe for a test part or a gear), then its group
 (`--group <its group>`), and only once it is fixed run everything else.
 
 Within each tier the tests run fewest instructions first (by their reference) and stop at the first failing group,
@@ -55,14 +55,14 @@ as one does, and fix it.
    - `tests/regression.rs`: every test part's numbers against `ci/baseline.tsv` and its work against its reference,
      and the report and GLB well formed, and no validator bug on any part.
    - The CLI on the test parts (`testdata/*.stl`), with its JSON, GLB and HTML checked.
-   - The extended set, the gallery and the private set (see "The sets" in `baselines.md`), and then what they came to
+   - The extended set, the gallery and the annotated set (see "The sets" in `baselines.md`), and then what they came to
      against the merge base (`ci/regress.sh --flow classic --painted`): it paints the merge base's side, once.
 
 8. After the groups, the plane check (`tests/gallery/planes.rs`): the plane detection (**PD**,
    `crates/untessellator-core/src/plane_detection.rs`) alone, no painting, against each part's STEP planes. A STEP plane
    is found when one detected plane holds 90% of its facets. `simple` (the default) runs the ten
-   parts of `ci/planes/simple-parts.txt` (4 small, 4 medium, 2 large, gallery and private); `full` (with `--group all`,
-   or `--planes full`) every gallery and private part; `--planes none` skips it. Its report,
+   parts of `ci/planes/simple-parts.txt` (4 small, 4 medium, 2 large, gallery and annotated); `full` (with `--group all`,
+   or `--planes full`) every gallery and annotated part; `--planes none` skips it. Its report,
    `target/planes/<simple|full>.txt`, has the STEP planes found of all (in all, by group, by set), the planes
    detected and of those the wrong ones (under 90% of their facets on the STEP's plane faces), the parts with fewer
    planes found than their STEP has, and those with wrong planes (the time spent is printed, not kept). It fails only when a part cannot be read. As the gallery test, it takes a part with freeform
@@ -95,4 +95,4 @@ patch given up named in the solid's info; `patches.rs`'s buffers; `gaps()` on a 
 the waved box's mesh and solid to `target/patch-demo/` (`PATCH_DEMO_DIR`) to open in the page or a modeller.
 
 Steps 1-5 run once, however many groups; `GALLERY_ONLY` skips them (a build instead) and every set but the gallery
-and the private set.
+and the annotated set.

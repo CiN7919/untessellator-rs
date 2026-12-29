@@ -1,5 +1,5 @@
 //! The plane detection (PD: crates/untessellator-core/src/plane_detection.rs) against the planes of each part's
-//! original STEP, the gallery's and the private set's: each part's facets labelled with their STEP faces (as in
+//! original STEP, the gallery's and the annotated set's: each part's facets labelled with their STEP faces (as in
 //! main.rs), its planes detected alone (no painting) as the painting's first stage detects them (every facet but the
 //! degenerate, the detection's default settings, at the tolerance its bends show, before the tolerance game), and its STEP planes found
 //! counted. A STEP plane is found when one detected plane holds FOUND_SHARE of its facets.
@@ -7,7 +7,7 @@
 //! Two runs, each writing its report into a file:
 //! - `planes_simple`: the ten parts of ci/planes/simple-parts.txt (4 small, 4 medium, 2 large), into
 //!   target/planes/simple.txt; ci/check.sh runs it every time (before every commit).
-//! - `planes_full`: every gallery and private part, into target/planes/full.txt; ci/check.sh runs it with `--group all`
+//! - `planes_full`: every gallery and annotated part, into target/planes/full.txt; ci/check.sh runs it with `--group all`
 //!   (or `--planes full`).
 //!
 //! The report: the STEP planes found of all (in all, by group and by set), the planes detected and of those the
@@ -49,7 +49,7 @@ fn group_of(triangles: u64) -> &'static str {
     }
 }
 
-/// A part to check: its set ("gallery", "private"), id and folder.
+/// A part to check: its set ("gallery", "annotated"), id and folder.
 struct Part {
     set: &'static str,
     id: String,
@@ -73,7 +73,7 @@ struct Planes {
 
 /// The sets' folders.
 fn sets() -> [(&'static str, PathBuf); 2] {
-    [("gallery", GALLERY.dir()), ("private", PRIVATE.dir())]
+    [("gallery", GALLERY.dir()), ("annotated", ANNOTATED.dir())]
 }
 
 /// One part, on the calling thread.
@@ -159,7 +159,7 @@ fn every_part(hints: &BTreeMap<String, hints::Hint>) -> Vec<Part> {
     parts
 }
 
-/// The parts ci/planes/simple-parts.txt lists, and those of them not available (no such folder: the private set not
+/// The parts ci/planes/simple-parts.txt lists, and those of them not available (no such folder: the annotated set not
 /// checked out, the gallery not extracted).
 fn simple_parts() -> (Vec<Part>, Vec<String>) {
     let list = std::fs::read_to_string(root().join("ci/planes/simple-parts.txt")).expect("ci/planes/simple-parts.txt");
@@ -168,7 +168,7 @@ fn simple_parts() -> (Vec<Part>, Vec<String>) {
         let mut f = line.split_whitespace();
         let (Some(set), Some(id)) = (f.next(), f.next()) else { panic!("ci/planes/simple-parts.txt: {line}: not <set> <part>") };
         let Some((set, dir)) = sets().into_iter().find(|(s, _)| *s == set) else {
-            panic!("ci/planes/simple-parts.txt: {line}: no set {set} (gallery or private)")
+            panic!("ci/planes/simple-parts.txt: {line}: no set {set} (gallery or annotated)")
         };
         let dir = dir.join(id);
         if step::mesh_path(&dir).is_some() {
@@ -257,7 +257,7 @@ fn run_planes(name: &str, about: &str, parts: Vec<Part>, missing: Vec<String>) {
                 all.add(p);
                 let order = ["small", "medium", "large"].iter().position(|g| *g == p.group).unwrap_or(3);
                 by_group.entry(order).or_insert_with(|| (p.group, Sum::default())).1.add(p);
-                by_set.entry(if k.starts_with("gallery") { "gallery" } else { "private" }).or_default().add(p);
+                by_set.entry(if k.starts_with("gallery") { "gallery" } else { "annotated" }).or_default().add(p);
                 if p.found < p.step {
                     fewer.push(format!("{k}\t{}\t{}/{}\t{}\t{}", p.group, p.found, p.step, p.detected, p.wrong));
                 }
@@ -337,5 +337,5 @@ fn planes_simple() {
 #[ignore = "the plane check over every part: run ci/check.sh --group all (or --planes full)"]
 fn planes_full() {
     let hints = hints::read(&root().join("ci/hints.tsv"));
-    run_planes("full", "every gallery and private part", every_part(&hints), Vec::new());
+    run_planes("full", "every gallery and annotated part", every_part(&hints), Vec::new());
 }

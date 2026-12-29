@@ -13,19 +13,19 @@
 #                                       writes no work over a limit (the work in an update: docs/agents/work.md)
 #   ci/check.sh --update-work           record the work even over its limits, marked accepted: only for a slowdown
 #                                       the user approved (AGENTS.md); with --update, the baseline too
-#   ci/check.sh --planes full           the plane check over every gallery and private part (default: simple, the ten
+#   ci/check.sh --planes full           the plane check over every gallery and annotated part (default: simple, the ten
 #                                       parts of ci/planes/simple-parts.txt; full with --group all; none to skip it)
-#   GALLERY_ONLY=00005663,p-0000 ci/check.sh    only the gallery and private parts whose id contains one of these
+#   GALLERY_ONLY=00005663,00000378 ci/check.sh  only the gallery and annotated parts whose id contains one of these
 #                                               (every group unless --group says), after a build: no other step
-#   GALLERY_JOBS=4 ci/check.sh          gallery and private parts painted at once (default: every core);
+#   GALLERY_JOBS=4 ci/check.sh          gallery and annotated parts painted at once (default: every core);
 #   GALLERY_TRIANGLES=2000000           and at most these triangles at once (default 4 million: a large part alone)
 #
 # A part's group is its size: small up to 20,000 triangles, medium up to 100,000, large above (tests/common/groups.rs).
 # Each group runs every set: the test parts (truth, regression against ci/baseline.tsv, the CLI end to end), the
-# extended set (stls_collection/, and the optional private stls_collection_private/unannotated/), the gallery (the
-# `gallery` submodule, scored face by face against each part's STEP) and the private annotated set
-# (stls_collection_private/annotated/, where it is checked out). These have no baseline: ci/regress.sh compares what was
-# painted with the commit the tree comes from (its merge base with origin/master). Of the gallery and the private set, only
+# extended set (stls_collection/unannotated/, and the optional private stls_collection_private/unannotated/), the gallery (the
+# `gallery` submodule, scored face by face against each part's STEP) and the annotated set
+# (stls_collection/annotated/, scored the same). These have no baseline: ci/regress.sh compares what was
+# painted with the commit the tree comes from (its merge base with origin/master). Of the gallery and the annotated set, only
 # the parts whose STEP faces are all analytic run (tests/common/groups.rs; --freeform takes the others too, compared with
 # nothing). The groups run in order, small first, and the gate stops at the first
 # failing step, so a problem in the small parts stops it before the larger ones run.
@@ -211,12 +211,12 @@ ci/gallery-extract.sh || fail "the gallery parts (see above)"
 meshes() { compgen -G "$1/unannotated/*/*.stl"; compgen -G "$1/unannotated/*/*.ctm"; true; }
 
 step "stls_collection submodule"
-if [[ ! -d stls_collection/unannotated ]]; then
+if [[ ! -d stls_collection/unannotated || ! -d stls_collection/annotated ]]; then
   git submodule update --init stls_collection || fail "could not fetch the stls_collection submodule"
 fi
 git -C stls_collection log -1 --format='stls_collection at %h: %s'
-[[ -z "$(git -C stls_collection status --porcelain -- unannotated)" ]] \
-  || fail "stls_collection/unannotated/ has local changes"
+[[ -z "$(git -C stls_collection status --porcelain -- unannotated annotated)" ]] \
+  || fail "stls_collection/ has local changes (unannotated/, annotated/)"
 sha256sum --quiet -c ci/extended.sha256 || fail "stls_collection/unannotated/ differs from ci/extended.sha256 (if intended: sha256sum stls_collection/unannotated/*/*.stl stls_collection/unannotated/*/*.ctm > ci/extended.sha256, leaving out a pattern with no match)"
 untracked=$(comm -13 <(awk '{print $2}' ci/extended.sha256 | sort) <(meshes stls_collection | tr ' ' '\n' | sort))
 [[ -z "$untracked" ]] || fail "extended files missing from ci/extended.sha256: $untracked"
@@ -230,8 +230,8 @@ if [[ ! -d stls_collection_private/unannotated ]]; then
 fi
 if [[ -d stls_collection_private/unannotated ]]; then
   git -C stls_collection_private log -1 --format='stls_collection_private at %h: %s'
-  [[ -z "$(git -C stls_collection_private status --porcelain -- unannotated annotated)" ]] \
-    || fail "stls_collection_private/ has local changes (unannotated/, annotated/)"
+  [[ -z "$(git -C stls_collection_private status --porcelain -- unannotated)" ]] \
+    || fail "stls_collection_private/unannotated/ has local changes"
   sha256sum --quiet -c ci/extended-private.sha256 \
     || fail "stls_collection_private/unannotated/ differs from ci/extended-private.sha256 (if intended: sha256sum stls_collection_private/unannotated/*/*.stl stls_collection_private/unannotated/*/*.ctm > ci/extended-private.sha256, leaving out a pattern with no match)"
   untracked=$(comm -13 <(awk '{print $2}' ci/extended-private.sha256 | sort) <(meshes stls_collection_private | tr ' ' '\n' | sort))
@@ -316,7 +316,7 @@ for g in "${run_groups[@]}"; do
   # painted here, and compared with the merge base's below
   tests "the extended set ($g)" 900 "${sel[@]}" "${upd[@]}" --test regression -- --ignored --exact extended_painted
   tests "the gallery ($g)" "$long" "${sel[@]}" "${upd[@]}" --test gallery -- --ignored --exact gallery_painted
-  tests "the private set ($g)" "$long" "${sel[@]}" "${upd[@]}" --test gallery -- --ignored --exact private_painted
+  tests "the annotated set ($g)" "$long" "${sel[@]}" "${upd[@]}" --test gallery -- --ignored --exact annotated_painted
   step "against the merge base ($g): ci/regress.sh"
   if [[ $freeform == 1 ]]; then
     echo "not compared with --freeform: ci/regress.sh takes the analytic parts"

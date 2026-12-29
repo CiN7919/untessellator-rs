@@ -59,7 +59,7 @@ Do not repeat a check that passed on the same code: a rebase that brings nothing
 
 GitHub runs `ci/check.sh` (the small parts) on a pull request by itself, about ten minutes, and skips it when only
 documents changed (`paths-ignore` in `.github/workflows/ci.yml`). So do not run the small parts here only to have them
-run. It counts no work and has no private parts: a painting change needs its run here.
+run. It counts no work: a painting change needs its run here.
 Never put `[skip ci]` in a commit: merged by rebase, it would skip the workflows on `master` too, the page's among them.
 
 What needs the user's approval still does, before the pull request (`AGENTS.md`: trade-offs, a longer outline, a set's

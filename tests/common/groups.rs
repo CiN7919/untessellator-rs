@@ -4,7 +4,7 @@
 //!
 //! - `UNTESSELLATOR_GROUPS`: the groups a test runs, a comma-separated list of `small`, `medium`, `large` or `all`;
 //!   unset, all of them (a plain `cargo test`).
-//! - Of the parts with an original STEP (the gallery, the private set), only those whose faces are all analytic
+//! - Of the parts with an original STEP (the gallery, the annotated set), only those whose faces are all analytic
 //!   (plane, cylinder, cone, sphere, torus) run: no freeform surface is fitted, so a part with a B-spline or other
 //!   freeform face (a surface of revolution, an extrusion, an offset) is left out. `UNTESSELLATOR_FREEFORM=1` takes
 //!   them too.

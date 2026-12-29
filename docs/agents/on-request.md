@@ -50,12 +50,11 @@ and in total. Its reports go to `target/perf`.
 ## The page's seam tracker against the truth: `ci/seam-check.sh` (on request)
 
 Not part of the gate. It measures how well `web/seam.js` tracks the smooth borders between CAD faces, from one base
-edge, on the gallery, the private set and the testdata parts with a truth file.
+edge, on the gallery, the annotated set and the testdata parts with a truth file.
 - `ci/seam-check.sh --name <name>` dumps the truth once (`tests/gallery/seams.rs`, an ignored test: each part's
   facets as the page hands them to `readMesh`, float32 in the file's order, and each facet's face from `label`; to
   `target/seam-truth/<set>/`, kept between runs, `SEAM_FRESH=1` dumps again), then runs `ci/seam-check.mjs` over it.
-  The private set is read in place, from `stls_collection_private/annotated/` or the folder `SEAM_PRIVATE` names;
-  its dump never leaves `target/`.
+  The annotated set is read in place, from `stls_collection/annotated/`.
 - A border is a chain of non-crease mesh edges between the same two faces, four edges or more; borders touching a
   facet of no face (freeform) and staircases (labels stepping across slivers) are left out and counted. Each is
   tracked from its two end edges and its middle edge, and each side of the base edge is classed: exact, ran on (along

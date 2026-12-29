@@ -16,7 +16,7 @@ moves with what the process did before and beside the part, likely the allocator
 limits, so no slack is added.
 - **The reference** is a record of each part's count, cached outside every clone, never in git:
   `${UNTESSELLATOR_CACHE:-~/.cache/untessellator}/work/<key>/<set>.tsv` (`testdata`, `extended-game`, `gallery`,
-  `private`, `regions`). The key (`ci/work.sh`) is the content that decides the work: the files the tests are built
+  `annotated`, `regions`). The key (`ci/work.sh`) is the content that decides the work: the files the tests are built
   from (`Cargo.*`, `src/`, `tests/`, each crate's `Cargo.toml` and `src/`), `ci/hints.tsv`, `ci/baseline.tsv` (the
   tolerances it records), the test data's checksums, the submodules' commits, `ci/gallery-extract.sh`; then the
   toolchain (`rustc -vV`) and the CPU. Clones with the same content share a record; a doc edit keeps it.

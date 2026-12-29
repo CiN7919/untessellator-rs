@@ -9,8 +9,8 @@
 //! (radians) on a surface of radius r is rθ long and strays rθ²/8, so a facet of extent h whose smooth edges (bends
 //! under 30°) bend at most θ strays about hθ/8.
 //!
-//! Run: cargo test --release --test gallery volumes -- --ignored --nocapture (PRIVATE_ANNOTATED=<folder> adds the
-//! private set). Writes target/step-volumes.tsv.
+//! Run: cargo test --release --test gallery volumes -- --ignored --nocapture (ANNOTATED_PARTS=<folder> adds the
+//! annotated set). Writes target/step-volumes.tsv.
 
 use super::*;
 use std::sync::atomic::AtomicUsize;
@@ -80,7 +80,7 @@ fn one(dir: &Path) -> Result<Got, String> {
 #[ignore]
 fn originals_against_their_meshes() {
     let mut dirs: Vec<PathBuf> = Vec::new();
-    for root in [cache(), PathBuf::from(std::env::var("PRIVATE_ANNOTATED").unwrap_or_default())] {
+    for root in [cache(), PathBuf::from(std::env::var("ANNOTATED_PARTS").unwrap_or_default())] {
         if let Ok(rd) = std::fs::read_dir(&root) {
             dirs.extend(rd.flatten().map(|e| e.path()).filter(|d| step::mesh_path(d).is_some() && step::read_original(d).is_ok()));
         }

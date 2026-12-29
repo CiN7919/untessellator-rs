@@ -3,7 +3,7 @@
 //! No trims: the faces' boundaries come from the mesh (see main.rs).
 //!
 //! A part's folder holds its mesh as `input.stl` or `input.ctm` (OpenCTM: `stl::load` reads both) and its STEP as
-//! `original.step` or `original.step.zst` (zstd, as the private collection keeps it: `zstd -19 --long=27`).
+//! `original.step` or `original.step.zst` (zstd, as the annotated set keeps it: `zstd -19 --long=27`).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -92,14 +92,14 @@ pub fn scaled(s: Surface, k: f64) -> Surface {
 mod tests {
     use super::*;
 
-    /// Every gallery original (and private one, where PRIVATE_ANNOTATED names their folder) reads without error,
+    /// Every gallery original (and annotated one, where ANNOTATED_PARTS names their folder) reads without error,
     /// with a solid body per MANIFOLD_SOLID_BREP and BREP_WITH_VOIDS record and a sheet per SHELL_BASED_SURFACE_MODEL;
     /// what is not read is counted and printed. Skipped where the gallery is not extracted (ci/gallery-extract.sh).
     #[test]
     fn every_original_reads() {
         let mut dirs: Vec<PathBuf> = Vec::new();
         for root in
-            [PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/gallery"), PathBuf::from(std::env::var("PRIVATE_ANNOTATED").unwrap_or_default())]
+            [PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/gallery"), PathBuf::from(std::env::var("ANNOTATED_PARTS").unwrap_or_default())]
         {
             if let Ok(rd) = std::fs::read_dir(&root) {
                 dirs.extend(rd.flatten().map(|e| e.path()).filter(|p| p.join("original.step").is_file() || p.join("original.step.zst").is_file()));
@@ -133,7 +133,7 @@ mod tests {
         println!("{} originals read: {sheets} sheet bodies, {malformed} malformed records, not read: {unread:?}", dirs.len());
     }
 
-    /// A STEP compressed as the private collection's are (level 19, a long-distance window of 2^27) reads back as
+    /// A STEP compressed as the annotated set's are (level 19, a long-distance window of 2^27) reads back as
     /// the same text; a cut one is an error.
     #[test]
     fn a_zstd_step_reads_back() {

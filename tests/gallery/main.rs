@@ -1,5 +1,5 @@
 //! Deep CI: the regions' painting against the Untessellator Gallery's parts library (the `gallery` submodule), and the
-//! private collection's annotated parts (stls_collection_private/annotated/, where it is checked out), each part
+//! collection's annotated parts (stls_collection/annotated/, the `stls_collection` submodule), each part
 //! scored face by face against its original CAD. Run it with `ci/check.sh`, which extracts the gallery's parts first
 //! and takes them by size group (tests/common/groups.rs); ignored by a plain `cargo test`.
 //!
@@ -147,8 +147,8 @@ impl Set {
 /// The gallery's parts, extracted from the `gallery` submodule by ci/gallery-extract.sh.
 const GALLERY: Set = Set { name: "gallery", dir: "", work: "gallery" };
 
-/// The private collection's annotated parts (stls_collection_private/annotated/, an optional submodule).
-const PRIVATE: Set = Set { name: "private set", dir: "stls_collection_private/annotated", work: "private" };
+/// The collection's annotated parts (stls_collection/annotated/, in the `stls_collection` submodule).
+const ANNOTATED: Set = Set { name: "annotated set", dir: "stls_collection/annotated", work: "annotated" };
 
 /// Triangles painted at once, at most (GALLERY_TRIANGLES; a larger part paints alone): a large part holds hundreds
 /// of bytes a triangle, so a few at once fill the memory.
@@ -604,15 +604,10 @@ fn gallery_painted() {
     run_set(&GALLERY);
 }
 
-/// The private set where it is checked out; without it, nothing.
 #[test]
 #[ignore = "slow: run ci/check.sh"]
-fn private_painted() {
-    if !PRIVATE.dir().is_dir() {
-        println!("note: {} is not checked out: the private set is skipped", PRIVATE.dir);
-        return;
-    }
-    run_set(&PRIVATE);
+fn annotated_painted() {
+    run_set(&ANNOTATED);
 }
 
 /// Paints and scores the parts of `set` this run takes (GALLERY_ONLY, the size groups and the analytic filter:
@@ -810,7 +805,7 @@ fn analytic(dir: &Path) -> bool {
 #[ignore = "run by ci/regress.sh"]
 fn the_results_are_no_worse() {
     let worst = |b: &Row, a: &Row| (b["whole"] - a["whole"]).max(0.0);
-    let scored = regress::Table { sets: &["gallery", "private"], columns: &COLUMNS, compare: &compare, lost: &worst };
+    let scored = regress::Table { sets: &["gallery", "annotated"], columns: &COLUMNS, compare: &compare, lost: &worst };
     let lost = |b: &Row, a: &Row| (b["recalled"] - a["recalled"]).max(0.0);
     let regions = regress::Table { sets: &["regions"], columns: &regions::COLUMNS, compare: &regions::compare_regions, lost: &lost };
     regress::run(&[scored, regions]);

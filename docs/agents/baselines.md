@@ -31,7 +31,7 @@ deterministic, so a changed count always means changed behaviour. `perimeter` an
 
 ## Regressions with no baseline: `ci/regress.sh`
 
-The gallery, the extended set, the private set and the regions have no baseline in git. `ci/regress.sh` paints them by
+The gallery, the extended set, the annotated set and the regions have no baseline in git. `ci/regress.sh` paints them by
 the merge base with `origin/master` and by the working tree, and says which parts are worse, by each set's own `compare`
 (`tests/gallery/main.rs`, `tests/regression.rs`, `tests/gallery/regions.rs`). Never loosen those limits to pass.
 
@@ -68,7 +68,7 @@ that moves is a change a user sees.
 - Adding, changing or removing a hint needs the user's approval, like a trade-off. Never add one to hide a
   regression: a `skip` or a raised `tol` that makes a failing part pass is weakening the gate.
 
-## The sets: test parts, extended, gallery, private
+## The sets: test parts, extended, gallery, annotated
 
 Each group runs four sets, the first against its baseline, the others against the merge base (`ci/regress.sh`):
 - the test parts (`testdata/`, `ci/baseline.tsv`, above);
@@ -77,13 +77,13 @@ Each group runs four sets, the first against its baseline, the others against th
 - the Untessellator Gallery (the `gallery` git submodule, 313 CAD parts: the 185 the studio matched and the 128 it
   missed, extracted to `target/gallery/` by `ci/gallery-extract.sh`): each scored face by face against its original
   STEP, and its deviation;
-- the private annotated set (`stls_collection_private/annotated/`, 236 CAD parts, each `input.ctm` and
-  `original.step.zst`; where it is checked out): scored like the gallery.
+- the annotated set (`stls_collection/annotated/`: parts of the ABC dataset and SolidCraft's test shapes, each
+  `input.ctm` and `original.step.zst`): scored like the gallery.
 
-The gallery and the private set end with the parts to review (not face for face, or with area off their surfaces).
+The gallery and the annotated set end with the parts to review (not face for face, or with area off their surfaces).
 
 - Every set has the border fault columns too, and a rise in any of them is a regression.
-- No freeform part runs in CI: of the gallery and the private set, only the parts whose STEP faces are all analytic
+- No freeform part runs in CI: of the gallery and the annotated set, only the parts whose STEP faces are all analytic
   (plane, cylinder, cone, sphere, torus) run, as no freeform surface is fitted. A part with a B-spline or other
   freeform face (a surface of revolution, an extrusion, an offset) is left out.
   `--freeform` takes them too, for a run that looks at them on purpose (compared with nothing).
@@ -91,12 +91,12 @@ The gallery and the private set end with the parts to review (not face for face,
   or has no faces at all (`tests/gallery/step.rs`), has no design faces to score against: it is not annotated. Its
   face scores are 0 and left out of the summary, and it is reviewed on its deviation alone; the rest of its row is
   checked as usual.
-- `ci/reviewed.tsv` lists gallery and private parts the user has looked at and accepted: they are left out of the
+- `ci/reviewed.tsv` lists gallery and annotated parts the user has looked at and accepted: they are left out of the
   "to review" list, and still compared. Add a part only when the user says it is reviewed,
   with the date and what was accepted.
-- `GALLERY_ONLY=<id>,<id> ci/check.sh` runs some gallery and private parts (every group, unless `--group` says), and
+- `GALLERY_ONLY=<id>,<id> ci/check.sh` runs some gallery and annotated parts (every group, unless `--group` says), and
   the extended parts whose names hold it, while iterating (it records nothing).
-- A large part holds hundreds of bytes a triangle: the gallery and private parts paint at most 4 million triangles
+- A large part holds hundreds of bytes a triangle: the gallery and annotated parts paint at most 4 million triangles
   at once (`GALLERY_TRIANGLES`), a larger part alone.
 - Don't modify `gallery/`. Moving the submodule to a newer gallery commit is a change of its own: bump it, run
   `ci/check.sh --group all`, and say which parts were added or removed.
@@ -111,12 +111,14 @@ The gallery and the private set end with the parts to review (not face for face,
   about a tenth of the size; never both for one part), move the submodule here to that commit, regenerate
   `sha256sum` of its `unannotated/*/*.stl` and `*.ctm` into `ci/extended.sha256`,
   and commit both together. Only add meshes whose license allows it.
+- Its `annotated/<id>/` parts (the annotated set) hold `input.ctm` (MG1, level 9) and `original.step.zst`
+  (`zstd -19 --long=27`; the tests read it with the `zstd` crate). `tools/fetch_abc.py` there gets more of the ABC
+  dataset, checks them and packs them so; then move the submodule here.
 - A mesh with no license to publish it goes to the private repository, `stls_collection_private`, an optional
   submodule at `stls_collection_private/` (`update = none`, so a clone without access skips it; fetch it with
   `git -c submodule.stls_collection_private.update=checkout submodule update --init stls_collection_private`), the
   same way, with `ci/extended-private.sha256`. Never copy its meshes into a public repository. Without it, the
-  extended set skips its parts (`private/...`). Its `annotated/<id>/` parts (the private set) hold `input.ctm` (MG1, level 9) and `original.step.zst`
-  (`zstd -19 --long=27`; the tests read it with the `zstd` crate): add one the same way.
+  extended set skips its parts (`private/...`).
 - To add a part: add the `.stl` (and a `.truth.json` if it's labelled), add it to `PARTS` in
   `tests/regression.rs`, regenerate the checksums with `sha256sum testdata/* > ci/testdata.sha256` and the
   baseline, and commit all of it together.

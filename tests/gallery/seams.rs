@@ -3,8 +3,8 @@
 //! an OpenCTM's as the module does) and each facet's true face: from its original STEP (`label`, main.rs) or, for
 //! testdata, its truth file's `segOf`.
 //!
-//! `SEAM_SET`: `gallery` (target/gallery/, ci/gallery-extract.sh), `private` (stls_collection_private/annotated/, or
-//! the folder `SEAM_PRIVATE` names, read in place) or `testdata` (testdata/*.truth.json). Writes, under
+//! `SEAM_SET`: `gallery` (target/gallery/, ci/gallery-extract.sh), `annotated` (stls_collection/annotated/, read in
+//! place) or `testdata` (testdata/*.truth.json). Writes, under
 //! target/seam-truth/<set>/: `<id>.pos` (float32 LE, nine a facet), `<id>.lab` (u32 LE a facet, 0xffffffff where no
 //! face holds it), `<id>.kinds` (each face's surface type, a line each, by label) and `skipped.tsv` (the parts with no
 //! truth, and why). A part dumped before is kept (`SEAM_FRESH=1` dumps it again); `GALLERY_ONLY` as for the gallery.
@@ -23,7 +23,7 @@ struct Dumped {
     kinds: Vec<String>,
 }
 
-/// A gallery or private part: its mesh, labelled against its original STEP. A STEP that is itself a mesh has no truth.
+/// A gallery or annotated part: its mesh, labelled against its original STEP. A STEP that is itself a mesh has no truth.
 fn from_step(dir: &Path) -> Result<Dumped, String> {
     let pos = stl::load(&step::mesh_path(dir).ok_or("no input.stl or input.ctm")?)?;
     let mesh = Mesh::new(pos.clone())?;
@@ -75,9 +75,9 @@ fn seam_truth_dump() {
     let set = std::env::var("SEAM_SET").unwrap_or_else(|_| "gallery".into());
     let dir = match set.as_str() {
         "gallery" => super::cache(),
-        "private" => std::env::var_os("SEAM_PRIVATE").map(PathBuf::from).unwrap_or_else(|| root().join("stls_collection_private/annotated")),
+        "annotated" => super::ANNOTATED.dir(),
         "testdata" => root().join("testdata"),
-        other => panic!("SEAM_SET {other}: gallery, private or testdata"),
+        other => panic!("SEAM_SET {other}: gallery, annotated or testdata"),
     };
     let only = std::env::var("GALLERY_ONLY").ok();
     let fresh = std::env::var_os("SEAM_FRESH").is_some();

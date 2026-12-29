@@ -364,7 +364,7 @@ pub const PATCH_STRIP_FACETS: [usize; 10] = [49, 43, 45, 42, 19, 35, 38, 10, 33,
 /// The reach on the whole of the part, as the viewer's share gives it.
 pub const PATCH_STRIP_REACH: f64 = 0.0480189;
 
-/// Private part 00000051_000, around the viewer's facets 43719 and 43716 (the file's 34803 and 34797), two rings of
+/// Annotated part 00000051_000, around the viewer's facets 43719 and 43716 (the file's 34803 and 34797), two rings of
 /// facets by shared corners: rows of a curved surface extruded along x, 0.94 long, its arc cut unevenly (two rows
 /// 0.0005 wide beside one 0.001 wide), ending at a plane across a 90 degree wall. 43719 is marked invalid as left out:
 /// alike 43716 only 0.5 when measured by its own width, though both are needles of one length.

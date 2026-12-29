@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Is the working tree worse than the commit it comes from? The gallery, the extended set and, where it is checked out,
-# the private set, painted by both in the NG pipeline (the command line's default; --flow classic: the classic one) and
+# Is the working tree worse than the commit it comes from? The gallery, the extended set and the annotated set, painted by both in the NG pipeline (the command line's default; --flow classic: the classic one) and
 # compared part by part (tests/common/regress.rs, each set's own limits): the parts worse, worst first, then the other
 # changes. There is no baseline in git for these sets, and no tracked file is written. ci/check.sh runs it on what it
 # painted by the classic pipeline, ci/region-check.sh on the regions.
@@ -17,7 +16,7 @@
 #                                          A commit since the other one with a trailer `Regress-accepted: <why>`
 #                                          does the same wherever it is checked out (a CI runner)
 #   ci/regress.sh --accept-work "<why>"    the same for work over its limits (below); the trailer `Work-accepted: <why>`
-#   GALLERY_ONLY=00005663,p-0000 ci/regress.sh   the parts whose id contains one of these (every group unless --group)
+#   GALLERY_ONLY=00005663,00000378 ci/regress.sh   the parts whose id contains one of these (every group unless --group)
 #   GALLERY_JOBS=4 ci/regress.sh           parts at once (default: every core)
 #
 # Results are kept outside every clone, in ${UNTESSELLATOR_CACHE:-~/.cache/untessellator}/regress/results/<key>/
@@ -80,14 +79,13 @@ else
 fi
 
 ci/gallery-extract.sh
-[[ -d stls_collection/unannotated ]] || git submodule update --init stls_collection
+[[ -d stls_collection/annotated ]] || git submodule update --init stls_collection
 private=stls_collection_private
-sets=(gallery extended)
-if [[ -d $private/annotated ]]; then sets+=(private); else echo "the private set is not checked out: its parts are skipped"; fi
+sets=(gallery extended annotated)
 if [[ $regions == 1 ]]; then sets=(regions); fi
-[[ -z "$(git -C stls_collection status --porcelain -- unannotated)" ]] || fail "stls_collection/unannotated/ has local changes"
-if [[ -d $private/annotated ]]; then
-  [[ -z "$(git -C $private status --porcelain -- annotated unannotated)" ]] || fail "$private has local changes"
+[[ -z "$(git -C stls_collection status --porcelain -- annotated unannotated)" ]] || fail "stls_collection/ has local changes"
+if [[ -d $private/unannotated ]]; then
+  [[ -z "$(git -C $private status --porcelain -- unannotated)" ]] || fail "$private has local changes"
 fi
 
 # --- the two contents' keys (work_list: ci/work.sh, over the paths that decide these results) ----------------------
@@ -97,7 +95,7 @@ source ci/work.sh
 work_paths='^(Cargo\.(toml|lock)|build\.rs|rust-toolchain(\.toml)?|\.cargo/.+|src/.+|tests/(gallery|common)/.+|tests/regression\.rs|crates/[^/]+/(Cargo\.toml|build\.rs|src/.+)|ci/hints\.tsv|ci/gallery-extract\.sh)$'
 # shellcheck disable=SC2034 # none: the parts checked out are both sides'
 work_subs='^$'
-parts_at="gallery $(git -C gallery rev-parse HEAD) private $(if [[ -d $private/annotated ]]; then git -C $private rev-parse HEAD; fi) extended $(git -C stls_collection rev-parse HEAD)"
+parts_at="gallery $(git -C gallery rev-parse HEAD) private $(if [[ -d $private/unannotated ]]; then git -C $private rev-parse HEAD; fi) extended $(git -C stls_collection rev-parse HEAD)"
 # the other commit's tests write no results for this: the working tree's are laid over its sources
 overlay=0
 if ! git grep -q "fn write_counts" "$base" -- tests/common/work.rs; then overlay=1; fi
@@ -131,7 +129,7 @@ if ! flock -n 9; then echo "another ci/regress.sh is running (this clone or anot
 run=$(mktemp -d "$root/target/regress/run-XXXXXX")
 mkdir "$run/before" "$run/after"
 
-# the sources of a commit, in a folder of their own, with this checkout's private parts
+# the sources of a commit, in a folder of their own, with this checkout's parts
 sources() { # <commit> <key>
   local dir="$cache/src/$2"
   if [[ ! -f $dir/.complete ]]; then
@@ -145,12 +143,15 @@ sources() { # <commit> <key>
     touch "$dir/.complete"
   fi
   local d
-  for d in stls_collection/unannotated $private/annotated $private/unannotated; do
+  for d in stls_collection/unannotated stls_collection/annotated $private/unannotated; do
     if [[ -d $d ]]; then
       mkdir -p "$dir/$(dirname "$d")"
       ln -sfn "$root/$d" "$dir/$d"
     fi
   done
+  # where a commit from before the annotated set was public looks for it (old_annotated)
+  mkdir -p "$dir/$private"
+  ln -sfn "$root/stls_collection/annotated" "$dir/$private/annotated"
 }
 
 # The commits share a build folder, and cargo tells their packages apart by version alone and what is stale by the files'
@@ -163,11 +164,15 @@ built() { # <source folder>
   fi
 }
 
+# A commit from before the annotated set was public calls it the private set.
+old_annotated() { grep -q "^fn private_painted" "$1/tests/gallery/main.rs"; } # <dir>
+
 # A set's group painted in <dir>: its table to <out>. The test's own verdict (outputs, work) is not asked.
 # GALLERY_ONLY is always set (empty: every part), as such a run writes no tracked file and no work record.
 paint() { # <dir> <build> <set> <group> <out>
-  local log="$run/$(basename "$(dirname "$5")")-$3-$4.log" report="$1/target/$3-report.tsv" mark="$run/mark"
-  local tests=gallery name="$3_painted"
+  local set=$3; if [[ $set == annotated ]] && old_annotated "$1"; then set=private; fi
+  local log="$run/$(basename "$(dirname "$5")")-$3-$4.log" report="$1/target/$set-report.tsv" mark="$run/mark"
+  local tests=gallery name="${set}_painted"
   case $3 in extended) tests=regression ;; regions) name=regions::regions_scored ;; esac
   mkdir -p "$1/target"
   touch "$mark"
@@ -177,7 +182,7 @@ paint() { # <dir> <build> <set> <group> <out>
     "$name" --nocapture) >"$log" 2>&1 || true
   if [[ $report -nt $mark ]]; then
     cp "$report" "$5"
-    if [[ $flow == ng ]]; then cp "$1/target/$3-work.tsv" "${5%.tsv}.work"; fi
+    if [[ $flow == ng ]]; then cp "$1/target/$set-work.tsv" "${5%.tsv}.work"; fi
   else
     tail -25 "$log" >&2
     fail "$3 ($4) gave no results in $1: $log"

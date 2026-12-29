@@ -29,7 +29,7 @@
 // choose decided (`by`: dev, fold, on the curve, stop:<why>, crease), the deviation of the edge taken and of the
 // border's own next edge, that edge's rank among the candidates (0: none) and how many candidates were near ties.
 //
-// The assisted fixes (`--fixes`; about six minutes more over the private set, for its routes): a side that ran on gets
+// The assisted fixes (`--fixes`; about six minutes more over the annotated set, for its routes): a side that ran on gets
 // a stop-flagged base edge at the border's end (its base edge and the border's last edge that way, flagged; that side
 // judged as it runs itself), a side early or wrong one more base edge, the border's edge just past where it stopped or
 // left. `fix` is the side's class on that line (`turned`: the line ran the other way round).
@@ -41,7 +41,7 @@
 // `turn_max`, degrees), the curve's deviation from the line and the circle over its size, the circle's radius, and
 // what its end that way is (`end_type`: a crease vertex, or a junction of three faces or more).
 //
-// node ci/seam-check.mjs [--sets gallery,private,testdata] [--name NAME] [--only id,id | --parts FILE] [--fixes]
+// node ci/seam-check.mjs [--sets gallery,annotated,testdata] [--name NAME] [--only id,id | --parts FILE] [--fixes]
 //                        [--options JSON] [--tracker FILE] [--jobs N] [--truth DIR] [--out DIR]
 //   --only: parts whose id holds one of these; --parts: the ids listed in FILE, exactly
 //   --options: an object handed to solve as its third argument (solve(M, model, options)), for a tracker with options
@@ -509,7 +509,7 @@ async function main() {
   if (o.compare) { console.log(compare(readRun(o.compare[0]), readRun(o.compare[1]))); return; }
   if (o.summary) { console.log(summary(readRun(o.summary))); return; }
   const t0 = Date.now();
-  const sets = o.sets ?? ['gallery', 'private', 'testdata'].filter((s) => existsSync(join(o.truth, s)));
+  const sets = o.sets ?? ['gallery', 'annotated', 'testdata'].filter((s) => existsSync(join(o.truth, s)));
   const jobs = [];
   const meta = {};
   for (const s of sets) {

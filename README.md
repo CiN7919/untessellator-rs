@@ -469,11 +469,11 @@ ci/check.sh --group small,medium    # a change to the painting
 ci/check.sh --group all             # a release, or a regenerated baseline
 ci/check.sh --group medium          # one group alone (any list of small, medium, large; all)
 ci/check.sh --quick                 # without the CLI end to end (while iterating)
-ci/check.sh --freeform              # also the gallery and private parts with freeform STEP faces (left out by default)
+ci/check.sh --freeform              # also the gallery and annotated parts with freeform STEP faces (left out by default)
 ci/check.sh --group all --update    # regenerate ci/baseline.tsv for the groups run (intended changes only)
 ci/check.sh --update-work           # record work over its limits (only for a slowdown approved)
 ci/check.sh --planes full           # the plane check over every part (simple: a few parts, the default; full with --group all; none)
-GALLERY_ONLY=00005663,p-00000378 ci/check.sh   # some gallery and private parts, after a build, nothing else
+GALLERY_ONLY=00005663,00000378 ci/check.sh   # some gallery and annotated parts, after a build, nothing else
 ```
 
 [`status/gallery.tsv`](status/gallery.tsv) says, for each gallery part whose original faces are all analytic, whether
@@ -488,7 +488,7 @@ ci/status.sh --group all --update   # rewrite the file
 ```
 
 `ci/regress.sh` compares the working tree with the commit it comes from, with no baseline kept in git: the gallery, the
-extended set and the private set painted by both, and the parts that are worse listed worst first
+extended set and the annotated set painted by both, and the parts that are worse listed worst first
 (`tests/common/regress.rs`). Results are kept outside the clone, by the content that decides them, so only what changed
 is painted. The gate runs it on what it painted by the classic pipeline; by itself it paints in the NG pipeline, the
 command line's default, and compares the work too, by the gate's limits (below), where there is a counter:
@@ -518,7 +518,7 @@ Then, for each group, every set's parts of that group:
 2. The test parts against `ci/baseline.tsv` (`tests/regression.rs`): every part's group counts, deviation, outline
    and truth scores; anything worse or any changed count fails.
 3. The CLI on the test parts, with what it writes checked.
-4. The extended set, the gallery and the private set, below.
+4. The extended set, the gallery and the annotated set, below.
 
 Last, the plane check (`tests/gallery/planes.rs`): the plane detection alone against each part's STEP planes, its report
 written to `target/planes/simple.txt` or `full.txt`. It fails only when a part cannot be read.
@@ -568,7 +568,7 @@ paint it with that tolerance, as `--tol` does. Each line says why.
 
 Parts whose STEP has freeform faces need no hint: they are left out unless `--freeform`.
 
-## The gallery, the private set and the extended set
+## The gallery, the annotated set and the extended set
 
 `gallery/` is the [Untessellator Gallery](https://github.com/h0witzer/Untessellator-Gallery) as a git submodule:
 CAD parts (ABC dataset parts meshed by Onshape, plus hand-painted ones), each with its input STL and original STEP:
@@ -577,9 +577,8 @@ those the studio matched, and the one-shot parts it missed ("not matched yet": t
 `ci/check.sh` fetches the gallery if needed, extracts the parts to `target/gallery/`, and runs `tests/gallery/`
 on each group's parts whose STEP faces are all analytic (a part with a B-spline or other freeform face runs only
 with `--freeform`), every part on its own core (and at most 4 million triangles at once, `GALLERY_TRIANGLES`).
-The same test scores the private collection's annotated parts (`stls_collection_private/annotated/`, CAD parts
-from public Onshape documents, each `input.ctm` and `original.step.zst`) where it is checked out. What is
-scored:
+The same test scores the annotated set (`stls_collection/annotated/`, each part `input.ctm` and `original.step.zst`):
+CAD parts of the ABC dataset, from public Onshape documents, and SolidCraft's test shapes. What is scored:
 
 - **The truth** comes from the original STEP (`tests/gallery/step.rs` reads its faces' analytic surfaces).
   - A triangle belongs to the face whose surface holds all three of its corners, within 1e-5 of the diagonal.
@@ -593,12 +592,12 @@ scored:
   doubtful, likely-wrong or surfaceless area where there was none fails.
 - **The gate** compares every part with the same part painted by the merge base (`ci/regress.sh`)
   and fails on anything worse. Each run's table is written to `target/gallery-report.tsv` and
-  `target/private-report.tsv`.
+  `target/annotated-report.tsv`.
 - **To review**: each run ends with the parts worth looking at, worst first: those not painted face for face, or
   with any area doubtful, likely wrong or with no surface. A part painted face for face and on its surfaces is
   never listed, however coarse its mesh and however near the tolerance its vertices. Parts the user has accepted
   as painted (`ci/reviewed.tsv`) are left off the list, and still compared.
-- **Order and time**: in each group the extended set runs first, then the gallery, then the private set; parts run
+- **Order and time**: in each group the extended set runs first, then the gallery, then the annotated set; parts run
   fewest instructions first and what is worse is said when the group is done. Their work is checked like the
   test parts'.
 - **The extended set** is meshes with no CAD to compare with. The ignored test `extended_painted` in
@@ -645,7 +644,7 @@ cargo test --release -- --nocapture
   and the report and GLB well formed.
 - `tests/step_gate.rs`: the CLI's `--solid`: an invalid file is not written (exit code 4) unless `--allow-invalid`.
 - `tests/steps.rs` (feature `steps`): the decisions recorded, played back, give the painting's regions exactly.
-- `tests/gallery/`: the gallery, the private set and the plane check, above.
+- `tests/gallery/`: the gallery, the annotated set and the plane check, above.
 
 The test parts' results are in `ci/baseline.tsv`. `testdata/` also holds parts without labels: SampleBracket and
 the Galaxy watch stand (skipped: `ci/hints.tsv`).
@@ -657,7 +656,8 @@ the Galaxy watch stand (skipped: `ci/hints.tsv`).
   strip-fillet-A and strip-fillet-C are synthetic open strips.
 - `stls_collection/` (submodule, [untessellator-rs_stls_collection](https://github.com/romanjumper/untessellator-rs_stls_collection)):
   `unannotated/` holds gears from Thingiverse under CC BY-SA, each set with its license and source in
-  `unannotated/README.md`.
+  `unannotated/README.md`. `annotated/` holds parts of the ABC dataset, their creators' (its `README.md` has the terms),
+  and shapes from SolidCraft's tests. The script that gets and packs the ABC parts is its `tools/fetch_abc.py`.
 - `stls_collection_private/` (optional private submodule): meshes whose license to publish is unknown, such as the
   one from a studio conversion report (Untessellator issue #4). They stay private until their authors agree.
 - `gallery/`: the [Untessellator Gallery](https://github.com/h0witzer/Untessellator-Gallery), a submodule with its own

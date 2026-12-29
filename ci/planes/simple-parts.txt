@@ -1,13 +1,13 @@
 # The parts of the simple plane check (tests/gallery/planes.rs, planes_simple; ci/check.sh before every commit):
-# 4 small, 4 medium and 2 large, from the gallery and the private set, each with many planes in its STEP.
-# <set> <part>, set: gallery (target/gallery/) or private (stls_collection_private/annotated/; skipped without it)
+# 4 small, 4 medium and 2 large, from the gallery and the annotated set, each with many planes in its STEP.
+# <set> <part>, set: gallery (target/gallery/) or annotated (stls_collection/annotated/)
 gallery 00003840_000
 gallery 00002311_011
-private 00000537_000
-private 00001083_006
+annotated 00000537_000
+annotated 00001083_006
 gallery 00005663_000
 gallery 00008996_001
-private 00000592_005
-private 00000506_003
-private 00000503_000
-private 00000762_009
+annotated 00000592_005
+annotated 00000506_003
+annotated 00000503_000
+annotated 00000762_009
