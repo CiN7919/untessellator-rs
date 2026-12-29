@@ -4,6 +4,7 @@
 
 use super::super::read;
 use super::*;
+use untessellator_core::solid::params::rotate;
 
 const X: V3 = [1.0, 0.0, 0.0];
 const Y: V3 = [0.0, 1.0, 0.0];
@@ -1017,7 +1018,7 @@ fn a_model_that_does_not_fit_never_panics() {
     let mut broken = Vec::new();
     for k in 0..5 {
         let mut m = good.clone();
-        for f in &mut m.faces {
+        for f in &mut m.solid.faces {
             if let Surface::BSpline(s) = &mut f.surface {
                 match k {
                     0 => s.control[0].pop().map(|_| ()).unwrap_or(()),

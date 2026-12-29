@@ -5,6 +5,7 @@
 pub mod gridded;
 pub mod groups;
 pub mod hints;
+pub mod models;
 pub mod patched;
 pub mod regress;
 pub mod shared;

@@ -1,6 +1,6 @@
 //! Each kind of defect `check` names, on a small hand-made STEP text: one model that has it, one that does not.
 
-use super::super::super::read::read;
+use super::super::read::read;
 use super::{Checks, DefectKind, check_at};
 use std::collections::HashMap;
 use untessellator_core::geom::{V3, add, cross, normalize, scale, sub};
@@ -519,12 +519,12 @@ fn bodies_cross() {
 
 #[test]
 fn a_torus_reaching_its_axis_has_two_sheets() {
-    use super::super::super::read::Surface;
+    use super::super::read::Surface;
     use untessellator_core::brep::Frame;
     let frame = Frame { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], ref_dir: [1.0, 0.0, 0.0] };
     let s = Surface::Torus { frame, major: 3.0, minor: 5.0 };
     // along a radius at the middle height the sheets are at 2 (the inner one) and 8 (the outer one)
-    let side = |rho: f64, z: f64| super::off(&s, [rho, 0.0, z]).map(|x| x.0).unwrap();
+    let side = |rho: f64, z: f64| untessellator_core::solid::surfaces::off(&s, [rho, 0.0, z]).map(|x| x.0).unwrap();
     for (rho, inside) in [(0.5, false), (1.9, false), (2.1, true), (4.9, true), (5.1, true), (7.9, true), (8.1, false), (20.0, false)] {
         assert_eq!(side(rho, 0.0) < 0.0, inside, "at {rho}: {}", side(rho, 0.0));
     }
@@ -536,7 +536,7 @@ fn a_torus_reaching_its_axis_has_two_sheets() {
     }
     // a ring torus has one sheet
     let ring = Surface::Torus { frame, major: 5.0, minor: 3.0 };
-    let side = |rho: f64| super::off(&ring, [rho, 0.0, 0.0]).map(|x| x.0).unwrap();
+    let side = |rho: f64| untessellator_core::solid::surfaces::off(&ring, [rho, 0.0, 0.0]).map(|x| x.0).unwrap();
     assert!(side(1.0) > 0.0 && side(3.0) < 0.0 && side(7.0) < 0.0 && side(9.0) > 0.0);
 }
 
@@ -650,7 +650,7 @@ fn broken_models_are_checked_without_panic() {
 /// The verdict on a file (`judge`): every blocker it names, a line each, and none for a sound solid or for what the
 /// checks only note.
 mod verdict {
-    use super::super::super::super::{Omitted, judge};
+    use super::super::super::{Omitted, judge};
     use super::*;
 
     fn blockers(text: &str) -> Vec<String> {

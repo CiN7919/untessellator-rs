@@ -11,14 +11,16 @@
 //! solid.
 
 mod blame;
+mod checks;
 mod judge;
 mod measure;
 mod read;
 mod seams;
 
 pub use blame::{StepJudge, as_facets, blame};
+pub use checks::{Checks, Defect, DefectKind, check, check_at, mesh_crosses};
 pub use judge::{Verdict, judge};
-pub use measure::{BodyMeasure, Checks, Defect, DefectKind, Measure, check, check_at, edge_points, measure, mesh_crosses};
+pub use measure::{BodyMeasure, Measure, edge_points, measure};
 
 pub use read::{BSplineCurve, BSplineSurface, Body, Bound, Curve, Edge, Face, Loop, Model, Shell, Surface, read};
 

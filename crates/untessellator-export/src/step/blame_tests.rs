@@ -1,7 +1,7 @@
 //! Each kind of defect that fails a file, blamed on a small made solid: a box whose sides but its top are faces on
 //! their planes, its top two facet faces. The defect names records as the checks name them for that kind.
 
-use super::super::measure::{Checks, Defect, DefectKind};
+use super::super::checks::{Checks, Defect, DefectKind};
 use super::super::{Verdict, Written, write_mapped};
 use super::blame;
 use untessellator_core::brep::{self, Blame, Brep};

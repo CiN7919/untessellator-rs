@@ -9,7 +9,8 @@
 //! faces, loops not judged.
 
 use super::Omitted;
-use super::measure::{Checks, Measure, check, measure};
+use super::checks::{Checks, check};
+use super::measure::{Measure, measure};
 use super::read::{Model, read};
 
 /// A STEP file as read back, measured and checked, and why it is no valid solid.

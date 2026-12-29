@@ -16,10 +16,13 @@
 //! ∬ (p − c)·n dA, and the area come from each surface's own formula (`Cx::face`), proved there and against
 //! closed-form solids in the tests.
 
-use super::read::{BSplineCurve, BSplineSurface, Body, Curve, Edge, Face, Loop, Model, Surface};
+use super::read::{Body, Curve, Face, Loop, Model, Surface};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::{PI, TAU};
 use untessellator_core::geom::{V3, add, cross, dot, norm, normalize, perp, scale, sub};
+use untessellator_core::solid::curves::{Bbox, SAMPLES, anchored, at, breaks, directions, domain, param, run, tolerance, wrap};
+use untessellator_core::solid::params::Param;
+use untessellator_core::watch::Watch;
 
 /// The agreement asked of an integral's two estimates, relative to the integral of its integrand's size.
 const REL: f64 = 1e-13;
@@ -29,12 +32,8 @@ const PANELS_MAX: usize = 1 << 14;
 /// The most panels all the integrals of one face may take (a numeric face integrates a column across the surface at
 /// each of eight points of every piece of its loops): past it the face is not measured, so that no face runs long.
 const FACE_PANELS_MAX: usize = 1 << 16;
-/// Points sampled along each smooth piece of an edge (gaps, distances, crossings, the box).
-const SAMPLES: usize = 32;
 /// Gauss–Legendre nodes.
 const NODES: usize = 16;
-/// Room for a B-spline's basis functions (the reader's highest degree, 32, and one more).
-const BASIS: usize = 34;
 /// Values integrated at once: the vector area's three components, three of the surface's own, and the size of what
 /// went into them (|p − o| |dp| and the others' sizes), which judges when a value that cancels to nothing has settled.
 const K: usize = 7;
@@ -130,38 +129,30 @@ impl Measure {
 /// The points the measure samples along each edge of the model (its curve from its start vertex to its end, each
 /// smooth piece at SAMPLES points); none for an edge whose run along its curve is not found.
 pub fn edge_points(m: &Model) -> Vec<Vec<V3>> {
+    let watch = Watch::none();
     m.edges
         .iter()
         .map(|e| {
             let c = anchored(m, e);
-            run(m, e, &c).map(|r| sample(&c, &r)).unwrap_or_default()
+            run(m, e, &c, &watch).map(|r| sample(&c, &r, &watch)).unwrap_or_default()
         })
         .collect()
 }
 
 /// Every body's measure.
 pub fn measure(m: &Model) -> Measure {
+    let watch = Watch::none();
     let curves: Vec<Curve> = m.edges.iter().map(|e| anchored(m, e)).collect();
-    let runs: Vec<Result<Vec<(f64, f64)>, String>> = m.edges.iter().zip(&curves).map(|(e, c)| run(m, e, c)).collect();
-    let samples: Vec<Vec<V3>> = curves.iter().zip(&runs).map(|(c, r)| r.as_ref().map(|r| sample(c, r)).unwrap_or_default()).collect();
-    let (tolerance, _) = tolerance(m);
-    let cx = Cx { m, g: Gauss::new(), curves, runs, samples, tol: tolerance };
-    Measure { tolerance, bodies: m.bodies.iter().map(|b| cx.body(b)).collect() }
+    let runs: Vec<Result<Vec<(f64, f64)>, String>> = m.edges.iter().zip(&curves).map(|(e, c)| run(m, e, c, &watch)).collect();
+    let samples: Vec<Vec<V3>> = curves.iter().zip(&runs).map(|(c, r)| r.as_ref().map(|r| sample(c, r, &watch)).unwrap_or_default()).collect();
+    let (tolerance, _) = tolerance(m, &watch);
+    let cx = Cx { m, g: Gauss::new(), curves, runs, samples, tol: tolerance, watch };
+    Measure { tolerance, bodies: m.bodies.iter().enumerate().map(|(i, b)| cx.body(b, record(&m.body_records, i))).collect() }
 }
 
-/// The distance the model's gaps are judged by (the file's uncertainty, else 1e-6 of the model's size), and that
-/// size: the diagonal of the box round its vertices.
-fn tolerance(m: &Model) -> (f64, f64) {
-    let mut b = Bbox::default();
-    for &p in &m.vertices {
-        b.add(p);
-    }
-    let size = b.diagonal();
-    let tolerance = match m.uncertainty {
-        Some(u) if u > 0.0 && u.is_finite() => u,
-        _ => (1e-6 * size).max(1e-9),
-    };
-    (tolerance, size)
+/// The record of the thing at `i` of a list (0: none).
+pub(super) fn record(records: &[u64], i: usize) -> u64 {
+    records.get(i).copied().unwrap_or(0)
 }
 
 struct Cx<'a> {
@@ -174,6 +165,8 @@ struct Cx<'a> {
     runs: Vec<Result<Vec<(f64, f64)>, String>>,
     samples: Vec<Vec<V3>>,
     tol: f64,
+    /// Never says to stop: the core's curves and surfaces ask one.
+    watch: Watch<'static>,
 }
 
 /// A smooth piece of an edge as a face's loop runs it: its curve from parameter `a` to `b`.
@@ -203,9 +196,10 @@ struct FaceSum {
 }
 
 impl Cx<'_> {
-    fn body(&self, b: &Body) -> BodyMeasure {
+    /// The body `b`, read from the record `id`.
+    fn body(&self, b: &Body, id: u64) -> BodyMeasure {
         let mut out = BodyMeasure {
-            record: b.record,
+            record: id,
             sheet: b.sheet,
             shells: b.shells.len(),
             voids: b.shells.iter().filter(|s| s.void).count(),
@@ -239,12 +233,13 @@ impl Cx<'_> {
                     continue;
                 };
                 *out.faces.entry(f.surface.type_name()).or_default() += 1;
+                let id = record(&self.m.face_records, fi);
                 let lp = match self.loops(f) {
                     Ok(lp) => lp,
                     Err(e) => {
                         out.closed = false;
                         out.open_edges += 1;
-                        let why = format!("face #{}: {e}", f.record);
+                        let why = format!("face #{id}: {e}");
                         fail(&mut out.area, why.clone());
                         fail(&mut out.volume, why);
                         continue;
@@ -268,7 +263,7 @@ impl Cx<'_> {
                     Some((g, at)) => {
                         if g > out.edge_gap {
                             out.edge_gap = g;
-                            out.edge_gap_at = at.map(|(e, p)| (e.and_then(|e| self.m.edges.get(e)).map(|e| e.record), f.record, p));
+                            out.edge_gap_at = at.map(|(e, p)| (e.and_then(|e| self.m.edge_records.get(e).copied()), id, p));
                         }
                     }
                     None => out.gap_unmeasured += 1,
@@ -289,7 +284,7 @@ impl Cx<'_> {
                         }
                     }
                     Err(e) => {
-                        let why = format!("face #{} ({}): {e}", f.record, f.surface.type_name());
+                        let why = format!("face #{id} ({}): {e}", f.surface.type_name());
                         fail(&mut out.area, why.clone());
                         fail(&mut out.volume, why);
                     }
@@ -327,7 +322,7 @@ impl Cx<'_> {
                         let mut ps = Vec::new();
                         for &(a, b) in run {
                             let mut ts = vec![a];
-                            ts.extend(breaks(curve, a, b));
+                            ts.extend(breaks(curve, a, b, &self.watch));
                             ts.push(b);
                             for w in ts.windows(2) {
                                 ps.push(Piece { c: curve, a: w[0], b: w[1] });
@@ -365,12 +360,12 @@ impl Cx<'_> {
         for v in [edge.start, edge.end] {
             let Some(&p) = self.m.vertices.get(v) else { continue };
             bbox.add(p);
-            if let Some((q, _)) = param(curve, p).and_then(|t| at(curve, t)) {
+            if let Some((q, _)) = param(curve, p, &self.watch).and_then(|t| at(curve, t)) {
                 *gap = gap.max(norm(sub(p, q)));
             }
         }
         if let Some(Ok(run)) = self.runs.get(e) {
-            extent(curve, run, bbox);
+            extent(curve, run, bbox, &self.watch);
         }
     }
 
@@ -413,7 +408,7 @@ impl Cx<'_> {
                 let last = std::cell::Cell::new(None);
                 let near = self.tol.max(1e-3);
                 each(&|p| {
-                    let (u, v, d) = ps.invert(p, last.get(), near)?;
+                    let (u, v, d) = ps.invert(p, last.get(), near, &self.watch)?;
                     last.set(Some((u, v)));
                     Some(d)
                 })?
@@ -756,27 +751,6 @@ fn coords(d: V3, e1: V3, e2: V3, a: V3) -> (f64, f64, f64) {
     (dot(d, e1), dot(d, e2), dot(d, a))
 }
 
-/// An angle wrapped into (−π, π].
-fn wrap(x: f64) -> f64 {
-    let w = (x + PI).rem_euclid(TAU) - PI;
-    if w <= -PI { w + TAU } else { w }
-}
-
-/// 26 directions: the axes, the faces' and the corners' diagonals.
-fn directions() -> Vec<V3> {
-    let mut out = Vec::new();
-    for x in [-1.0, 0.0, 1.0] {
-        for y in [-1.0, 0.0, 1.0] {
-            for z in [-1.0, 0.0, 1.0] {
-                if x != 0.0 || y != 0.0 || z != 0.0 {
-                    out.push(normalize([x, y, z]));
-                }
-            }
-        }
-    }
-    out
-}
-
 /// The pieces split wherever `angle` crosses `level` (modulo 2π), and those crossings: the point and +1 where the
 /// angle grows through it, −1 where it falls. Each piece is sampled; a sign change of the wrapped difference that is
 /// no jump across ±π is narrowed by bisection to the parameter's rounding.
@@ -942,248 +916,12 @@ impl Gauss {
     }
 }
 
-/// A box.
-#[derive(Default)]
-struct Bbox(Option<(V3, V3)>);
-
-impl Bbox {
-    fn add(&mut self, p: V3) {
-        if !p.iter().all(|x| x.is_finite()) {
-            return;
-        }
-        let (lo, hi) = self.0.get_or_insert((p, p));
-        for k in 0..3 {
-            lo[k] = lo[k].min(p[k]);
-            hi[k] = hi[k].max(p[k]);
-        }
-    }
-    fn get(&self) -> Option<(V3, V3)> {
-        self.0
-    }
-    fn diagonal(&self) -> f64 {
-        self.0.map_or(0.0, |(lo, hi)| norm(sub(hi, lo)))
-    }
-}
-
-// ---- curves ----
-
-/// The curve's point and derivative at `t`; None where it cannot be evaluated.
-fn at(c: &Curve, t: f64) -> Option<(V3, V3)> {
-    match c {
-        Curve::Line { origin, dir } => Some((add(*origin, scale(*dir, t)), *dir)),
-        Curve::Circle { frame, radius } => {
-            let (x, y) = (frame.ref_dir, cross(frame.axis, frame.ref_dir));
-            let (s, co) = t.sin_cos();
-            Some((add(frame.origin, scale(add(scale(x, co), scale(y, s)), *radius)), scale(sub(scale(y, co), scale(x, s)), *radius)))
-        }
-        Curve::Ellipse { frame, semi_axis_1: a, semi_axis_2: b } => {
-            let (x, y) = (frame.ref_dir, cross(frame.axis, frame.ref_dir));
-            let (s, co) = t.sin_cos();
-            Some((add(frame.origin, add(scale(x, a * co), scale(y, b * s))), sub(scale(y, b * co), scale(x, a * s))))
-        }
-        Curve::BSpline(b) => bspline_at(b, t),
-        Curve::Polyline(ps) => {
-            if ps.len() < 2 || !t.is_finite() {
-                return None;
-            }
-            let i = t.floor().clamp(0.0, (ps.len() - 2) as f64);
-            let k = i as usize;
-            let (a, b) = (*ps.get(k)?, *ps.get(k + 1)?);
-            Some((add(a, scale(sub(b, a), t - i)), sub(b, a)))
-        }
-        Curve::Unread(_) => None,
-    }
-}
-
-/// The curve's parameter range, where it is bounded.
-fn domain(c: &Curve) -> Option<(f64, f64)> {
-    match c {
-        Curve::Circle { .. } | Curve::Ellipse { .. } => Some((0.0, TAU)),
-        Curve::BSpline(b) => {
-            let (p, n) = (b.degree, b.control.len());
-            let (t0, t1) = (*b.knots.get(p)?, *b.knots.get(n)?);
-            (t1 > t0).then_some((t0, t1))
-        }
-        Curve::Polyline(ps) => (ps.len() >= 2).then(|| (0.0, (ps.len() - 1) as f64)),
-        Curve::Line { .. } | Curve::Unread(_) => None,
-    }
-}
-
-/// Whether the curve ends where it starts.
-fn closed(c: &Curve) -> bool {
-    match c {
-        Curve::Circle { .. } | Curve::Ellipse { .. } => true,
-        Curve::BSpline(b) => {
-            let size = b.control.iter().fold(Bbox::default(), |mut x, &p| {
-                x.add(p);
-                x
-            });
-            match (domain(c).and_then(|(t0, _)| at(c, t0)), domain(c).and_then(|(_, t1)| at(c, t1))) {
-                (Some((p, _)), Some((q, _))) => norm(sub(p, q)) <= 1e-9 * (1.0 + size.diagonal()),
-                _ => false,
-            }
-        }
-        Curve::Polyline(ps) => ps.len() > 2 && ps.first() == ps.last(),
-        Curve::Line { .. } | Curve::Unread(_) => false,
-    }
-}
-
-/// The parameter of the curve's point nearest p.
-fn param(c: &Curve, p: V3) -> Option<f64> {
-    match c {
-        Curve::Line { origin, dir } => Some(dot(sub(p, *origin), *dir)),
-        Curve::Circle { frame, .. } => {
-            let d = sub(p, frame.origin);
-            Some(dot(d, cross(frame.axis, frame.ref_dir)).atan2(dot(d, frame.ref_dir)))
-        }
-        Curve::Ellipse { frame, semi_axis_1: a, semi_axis_2: b } => {
-            if !(*a > 0.0 && *b > 0.0) {
-                return None;
-            }
-            let d = sub(p, frame.origin);
-            Some((dot(d, cross(frame.axis, frame.ref_dir)) / b).atan2(dot(d, frame.ref_dir) / a))
-        }
-        Curve::BSpline(b) => {
-            let (t0, t1) = domain(c)?;
-            let mut ts = Vec::new();
-            let mut knots = b.knots.get(b.degree..=b.control.len())?.to_vec();
-            knots.dedup();
-            for w in knots.windows(2) {
-                for i in 0..8 {
-                    ts.push(w[0] + (w[1] - w[0]) * i as f64 / 8.0);
-                }
-            }
-            ts.push(t1);
-            nearest(c, p, &ts, t0, t1)
-        }
-        Curve::Polyline(ps) => {
-            let mut best = (f64::INFINITY, 0.0);
-            for (i, w) in ps.windows(2).enumerate() {
-                let d = sub(w[1], w[0]);
-                let l2 = dot(d, d);
-                let f = if l2 > 0.0 { (dot(sub(p, w[0]), d) / l2).clamp(0.0, 1.0) } else { 0.0 };
-                let q = add(w[0], scale(d, f));
-                let dist = norm(sub(p, q));
-                if dist < best.0 {
-                    best = (dist, i as f64 + f);
-                }
-            }
-            best.0.is_finite().then_some(best.1)
-        }
-        Curve::Unread(_) => None,
-    }
-}
-
-/// The parameter in [t0, t1] nearest p: the best of the samples `ts`, narrowed by golden section between its
-/// neighbours, then polished by Newton's steps on (C − p)·C′.
-fn nearest(c: &Curve, p: V3, ts: &[f64], t0: f64, t1: f64) -> Option<f64> {
-    let dist = |t: f64| at(c, t).map_or(f64::INFINITY, |(q, _)| norm(sub(q, p)));
-    let (mut i, mut best) = (0, f64::INFINITY);
-    for (k, &t) in ts.iter().enumerate() {
-        let d = dist(t);
-        if d < best {
-            (i, best) = (k, d);
-        }
-    }
-    if !best.is_finite() {
-        return None;
-    }
-    let (mut lo, mut hi) = (ts[i.saturating_sub(1)], ts[(i + 1).min(ts.len() - 1)]);
-    let g = 0.5 * (5f64.sqrt() - 1.0);
-    for _ in 0..80 {
-        let (x1, x2) = (hi - g * (hi - lo), lo + g * (hi - lo));
-        if dist(x1) < dist(x2) {
-            hi = x2;
-        } else {
-            lo = x1;
-        }
-    }
-    let mut t = 0.5 * (lo + hi);
-    for _ in 0..4 {
-        let (q, d) = at(c, t)?;
-        let dd = dot(d, d);
-        if !(dd > 0.0) {
-            break;
-        }
-        let next = (t - dot(sub(q, p), d) / dd).clamp(t0, t1);
-        if dist(next) <= dist(t) {
-            t = next;
-        }
-    }
-    Some(t)
-}
-
-/// The edge's curve, a line's origin moved to where its start vertex falls on it.
-fn anchored(m: &Model, e: &Edge) -> Curve {
-    match (&e.curve, m.vertices.get(e.start)) {
-        (Curve::Line { origin, dir }, Some(&p)) => Curve::Line { origin: add(*origin, scale(*dir, dot(sub(p, *origin), *dir))), dir: *dir },
-        (c, _) => c.clone(),
-    }
-}
-
-/// The edge's run along its curve: from its start vertex's parameter to its end's, the curve's way (or against it),
-/// in pieces where a closed curve is run across its own start. A closed edge (from a vertex round to it) runs the
-/// whole curve.
-fn run(m: &Model, e: &Edge, c: &Curve) -> Result<Vec<(f64, f64)>, String> {
-    if let Curve::Unread(_) = c {
-        return Err(format!("an edge on a {} (not read)", c.type_name()));
-    }
-    let (ps, pe) = (*m.vertices.get(e.start).ok_or("a vertex not read")?, *m.vertices.get(e.end).ok_or("a vertex not read")?);
-    let bad = || format!("an edge whose vertices cannot be placed on its {}", c.type_name());
-    let (ts, te) = (param(c, ps).ok_or_else(bad)?, param(c, pe).ok_or_else(bad)?);
-    let same = e.start == e.end || norm(sub(ps, pe)) <= 1e-12 * (1.0 + norm(ps).max(norm(pe)));
-    let fwd = e.same_sense;
-    let spans = match c {
-        Curve::Line { .. } => vec![(ts, te)],
-        Curve::Circle { .. } | Curve::Ellipse { .. } => vec![if same {
-            (ts, if fwd { ts + TAU } else { ts - TAU })
-        } else if fwd {
-            (ts, ts + (te - ts).rem_euclid(TAU))
-        } else {
-            (ts, ts - (ts - te).rem_euclid(TAU))
-        }],
-        _ => {
-            let (t0, t1) = domain(c).ok_or_else(bad)?;
-            let round = closed(c);
-            if same && round {
-                if fwd { vec![(ts, t1), (t0, ts)] } else { vec![(ts, t0), (t1, ts)] }
-            } else if same {
-                if fwd { vec![(t0, t1)] } else { vec![(t1, t0)] }
-            } else if (te >= ts) == fwd || !round {
-                vec![(ts, te)]
-            } else if fwd {
-                vec![(ts, t1), (t0, te)]
-            } else {
-                vec![(ts, t0), (t1, te)]
-            }
-        }
-    };
-    Ok(spans.into_iter().filter(|(a, b)| a != b).collect())
-}
-
-/// Where the curve is not smooth strictly between a and b (a B-spline's inner knots, a polyline's corners), in the
-/// order run from a to b.
-fn breaks(c: &Curve, a: f64, b: f64) -> Vec<f64> {
-    let (lo, hi) = (a.min(b), a.max(b));
-    let mut v: Vec<f64> = match c {
-        Curve::BSpline(s) => s.knots.get(s.degree + 1..s.control.len()).map(<[f64]>::to_vec).unwrap_or_default(),
-        Curve::Polyline(p) => (1..p.len().saturating_sub(1)).map(|i| i as f64).collect(),
-        _ => Vec::new(),
-    };
-    v.retain(|&t| t > lo && t < hi);
-    v.dedup();
-    if b < a {
-        v.reverse();
-    }
-    v
-}
-
 /// Points along the edge's run (and at the run's ends).
-fn sample(c: &Curve, run: &[(f64, f64)]) -> Vec<V3> {
+fn sample(c: &Curve, run: &[(f64, f64)], watch: &Watch) -> Vec<V3> {
     let mut out = Vec::new();
     for &(a, b) in run {
         let mut ts = vec![a];
-        ts.extend(breaks(c, a, b));
+        ts.extend(breaks(c, a, b, watch));
         ts.push(b);
         for w in ts.windows(2) {
             for i in 0..SAMPLES {
@@ -1201,7 +939,7 @@ fn sample(c: &Curve, run: &[(f64, f64)]) -> Vec<V3> {
 
 /// The edge's extent into the box: its ends, a circle's extremes along each axis where its run reaches them, and
 /// for other curves the extremes of its samples narrowed by golden section.
-fn extent(c: &Curve, run: &[(f64, f64)], bbox: &mut Bbox) {
+fn extent(c: &Curve, run: &[(f64, f64)], bbox: &mut Bbox, watch: &Watch) {
     for &(a, b) in run {
         for t in [a, b] {
             if let Some((p, _)) = at(c, t) {
@@ -1227,7 +965,7 @@ fn extent(c: &Curve, run: &[(f64, f64)], bbox: &mut Bbox) {
             }
             _ => {
                 let mut ts = vec![a];
-                ts.extend(breaks(c, a, b));
+                ts.extend(breaks(c, a, b, watch));
                 ts.push(b);
                 for w in ts.windows(2) {
                     let n = SAMPLES;
@@ -1258,462 +996,7 @@ fn extent(c: &Curve, run: &[(f64, f64)], bbox: &mut Bbox) {
     }
 }
 
-// ---- B-splines ----
-
-/// The span i (degree p, n control points) with knots[i] ≤ t < knots[i + 1], the last non-empty one at the end.
-fn span(k: &[f64], p: usize, n: usize, t: f64) -> usize {
-    let (mut lo, mut hi) = (p, n - 1);
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if k[mid] <= t {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    while lo > p && k[lo] >= k[lo + 1] {
-        lo -= 1;
-    }
-    lo
-}
-
-/// The non-zero basis functions of degree p at t in span i, N_{i−p..=i} (de Boor–Cox, as The NURBS Book's A2.2).
-fn basis(k: &[f64], i: usize, t: f64, p: usize) -> [f64; BASIS] {
-    let (mut n, mut left, mut right) = ([0.0; BASIS], [0.0; BASIS], [0.0; BASIS]);
-    n[0] = 1.0;
-    for j in 1..=p {
-        left[j] = t - k[i + 1 - j];
-        right[j] = k[i + j] - t;
-        let mut saved = 0.0;
-        for r in 0..j {
-            let den = right[r + 1] + left[j - r];
-            let temp = if den != 0.0 { n[r] / den } else { 0.0 };
-            n[r] = saved + right[r + 1] * temp;
-            saved = left[j - r] * temp;
-        }
-        n[j] = saved;
-    }
-    n
-}
-
-/// The basis functions and their derivatives: N′_{j,p} = p (N_{j,p−1} / (u_{j+p} − u_j) − N_{j+1,p−1} / (u_{j+p+1} − u_{j+1})).
-fn basis_d(k: &[f64], i: usize, t: f64, p: usize) -> ([f64; BASIS], [f64; BASIS]) {
-    let n = basis(k, i, t, p);
-    let mut d = [0.0; BASIS];
-    if p == 0 {
-        return (n, d);
-    }
-    let low = basis(k, i, t, p - 1);
-    for kk in 0..=p {
-        let j = i - p + kk;
-        let mut v = 0.0;
-        if kk >= 1 {
-            let den = k[j + p] - k[j];
-            if den != 0.0 {
-                v += low[kk - 1] / den;
-            }
-        }
-        if kk < p {
-            let den = k[j + p + 1] - k[j + 1];
-            if den != 0.0 {
-                v -= low[kk] / den;
-            }
-        }
-        d[kk] = p as f64 * v;
-    }
-    (n, d)
-}
-
-/// Whether a B-spline's degree, knots and points fit together (so that indexing them cannot fail).
-fn fits(p: usize, n: usize, knots: &[f64]) -> bool {
-    p + 1 < BASIS && n > p && knots.len() == n + p + 1 && knots[n] > knots[p]
-}
-
-fn bspline_at(b: &BSplineCurve, t: f64) -> Option<(V3, V3)> {
-    let (p, n, k) = (b.degree, b.control.len(), &b.knots);
-    if !fits(p, n, k) || !t.is_finite() {
-        return None;
-    }
-    let t = t.clamp(k[p], k[n]);
-    let i = span(k, p, n, t);
-    let (nb, db) = basis_d(k, i, t, p);
-    // relative to the span's first point: the derivative's terms are large (N′ ~ 1/knot spacing) and cancel, so
-    // they are kept to the span's size rather than the coordinates' (the basis sums to 1, its derivative to 0)
-    let base = *b.control.get(i - p)?;
-    let (mut a, mut ad, mut w, mut wd) = ([0.0; 3], [0.0; 3], 0.0, 0.0);
-    for j in 0..=p {
-        let idx = i - p + j;
-        let wt = match &b.weights {
-            Some(ws) => *ws.get(idx)?,
-            None => 1.0,
-        };
-        let c = sub(*b.control.get(idx)?, base);
-        a = add(a, scale(c, nb[j] * wt));
-        ad = add(ad, scale(c, db[j] * wt));
-        w += nb[j] * wt;
-        wd += db[j] * wt;
-    }
-    if !(w > 0.0) {
-        return None;
-    }
-    let pt = scale(a, 1.0 / w);
-    Some((add(base, pt), scale(sub(ad, scale(pt, wd)), 1.0 / w)))
-}
-
-/// A B-spline surface's point and its derivatives along u and v.
-fn bspline_surface_at(s: &BSplineSurface, u: f64, v: f64) -> Option<(V3, V3, V3)> {
-    let (p, q) = (s.u_degree, s.v_degree);
-    let (n, m) = (s.control.len(), s.control.first()?.len());
-    if !fits(p, n, &s.u_knots) || !fits(q, m, &s.v_knots) || !u.is_finite() || !v.is_finite() {
-        return None;
-    }
-    let u = u.clamp(s.u_knots[p], s.u_knots[n]);
-    let v = v.clamp(s.v_knots[q], s.v_knots[m]);
-    let (i, j) = (span(&s.u_knots, p, n, u), span(&s.v_knots, q, m, v));
-    let (nu, du) = basis_d(&s.u_knots, i, u, p);
-    let (nv, dv) = basis_d(&s.v_knots, j, v, q);
-    let base = *s.control.get(i - p)?.get(j - q)?;
-    let (mut a, mut au, mut av) = ([0.0; 3], [0.0; 3], [0.0; 3]);
-    let (mut w, mut wu, mut wv) = (0.0, 0.0, 0.0);
-    for x in 0..=p {
-        let row = s.control.get(i - p + x)?;
-        for y in 0..=q {
-            let c = sub(*row.get(j - q + y)?, base);
-            let wt = match &s.weights {
-                Some(ws) => *ws.get(i - p + x)?.get(j - q + y)?,
-                None => 1.0,
-            };
-            let (b, bu, bv) = (nu[x] * nv[y] * wt, du[x] * nv[y] * wt, nu[x] * dv[y] * wt);
-            a = add(a, scale(c, b));
-            au = add(au, scale(c, bu));
-            av = add(av, scale(c, bv));
-            w += b;
-            wu += bu;
-            wv += bv;
-        }
-    }
-    if !(w > 0.0) {
-        return None;
-    }
-    let pt = scale(a, 1.0 / w);
-    Some((add(base, pt), scale(sub(au, scale(pt, wu)), 1.0 / w), scale(sub(av, scale(pt, wv)), 1.0 / w)))
-}
-
 // ---- surfaces measured in their own parameters ----
-
-/// A surface given by its parameters (B-spline, revolution, extrusion): S(u, v), its normal S_u × S_v.
-enum Param<'a> {
-    BSpline(&'a BSplineSurface),
-    /// ISO 10303-42: S(u, v) = c + R_u (C(v) − c), u the angle round the axis.
-    Revolution {
-        profile: &'a Curve,
-        c: V3,
-        a: V3,
-    },
-    /// S(u, v) = C(u) + v V.
-    Extrusion {
-        profile: &'a Curve,
-        along: V3,
-    },
-    /// A torus whose tube reaches its axis (major radius ≤ minor): S = c + (R + r cos v) e_ρ(u) + r sin v a, on the
-    /// part where R + r cos v ≥ 0 (the outer "apple", v within ±v_m, cos v_m = −R/r) or ≤ 0 (the inner "lemon").
-    Torus {
-        c: V3,
-        a: V3,
-        e1: V3,
-        major: f64,
-        minor: f64,
-        lemon: bool,
-    },
-}
-
-impl<'a> Param<'a> {
-    fn of(s: &'a Surface) -> Option<Param<'a>> {
-        match s {
-            Surface::BSpline(b) => Some(Param::BSpline(b)),
-            Surface::Revolution { profile, origin, axis } => Some(Param::Revolution { profile, c: *origin, a: *axis }),
-            Surface::Extrusion { profile, along } => Some(Param::Extrusion { profile, along: *along }),
-            _ => None,
-        }
-    }
-
-    fn at(&self, u: f64, v: f64) -> Option<(V3, V3, V3)> {
-        match self {
-            Param::BSpline(s) => bspline_surface_at(s, u, v),
-            Param::Revolution { profile, c, a } => {
-                let (q, dq) = at(profile, v)?;
-                let r = |x: V3| rotate(x, *a, u);
-                let p = add(*c, r(sub(q, *c)));
-                Some((p, cross(*a, sub(p, *c)), r(dq)))
-            }
-            Param::Extrusion { profile, along } => {
-                let (q, dq) = at(profile, u)?;
-                Some((add(q, scale(*along, v)), dq, *along))
-            }
-            Param::Torus { c, a, e1, major, minor, .. } => {
-                let e2 = cross(*a, *e1);
-                let ((su, cu), (sv, cv)) = (u.sin_cos(), v.sin_cos());
-                let rho = add(scale(*e1, cu), scale(e2, su));
-                let along = add(scale(*e1, -su), scale(e2, cu));
-                let w = major + minor * cv;
-                Some((add(*c, add(scale(rho, w), scale(*a, minor * sv))), scale(along, w), add(scale(rho, -minor * sv), scale(*a, minor * cv))))
-            }
-        }
-    }
-
-    /// −1 where the surface's normal is against S_u × S_v (a torus's inner part, whose normal still points away from
-    /// the tube's centre).
-    fn sign(&self) -> f64 {
-        match self {
-            Param::Torus { lemon: true, .. } => -1.0,
-            _ => 1.0,
-        }
-    }
-
-    /// The parameter ranges (None for a direction without bounds).
-    fn domain(&self) -> [Option<(f64, f64)>; 2] {
-        match self {
-            Param::BSpline(s) => {
-                let n = s.control.len();
-                let m = s.control.first().map_or(0, Vec::len);
-                let d = |k: &[f64], p: usize, n: usize| fits(p, n, k).then(|| (k[p], k[n]));
-                [d(&s.u_knots, s.u_degree, n), d(&s.v_knots, s.v_degree, m)]
-            }
-            Param::Revolution { profile, .. } => [Some((0.0, TAU)), domain(profile)],
-            Param::Extrusion { profile, .. } => [domain(profile), None],
-            Param::Torus { major, minor, lemon, .. } => {
-                let vm = (-major / minor).clamp(-1.0, 1.0).acos();
-                [Some((0.0, TAU)), Some(if *lemon { (vm, TAU - vm) } else { (-vm, vm) })]
-            }
-        }
-    }
-
-    /// The (u, v) Gauss–Newton on |S − p|² comes to from (u, v), each step halved until it brings S nearer, and S's
-    /// distance from p there; `round`: the directions the surface closes in, whose ends the steps may cross.
-    fn descend(&self, p: V3, u: f64, v: f64, round: [bool; 2]) -> Option<(f64, f64, f64)> {
-        let dom = self.domain();
-        let dist = |u: f64, v: f64| self.at(u, v).map_or(f64::INFINITY, |(s, _, _)| norm(sub(p, s)));
-        // kept in the ranges: across the seam where a direction closes (`round`), else at its end
-        let keep = |u: f64, v: f64| {
-            let k = |x: f64, k: usize| match dom[k] {
-                Some((lo, hi)) if round[k] && hi > lo => lo + (x - lo).rem_euclid(hi - lo),
-                Some((lo, hi)) => x.clamp(lo, hi),
-                None => x,
-            };
-            (k(u, 0), k(v, 1))
-        };
-        let (mut u, mut v) = keep(u, v);
-        let mut d = dist(u, v);
-        for _ in 0..60 {
-            let (s, su, sv) = self.at(u, v)?;
-            let r = sub(p, s);
-            let (a, b, c) = (dot(su, su), dot(su, sv), dot(sv, sv));
-            let (x, y) = (dot(su, r), dot(sv, r));
-            let det = a * c - b * b;
-            // where the surface collapses (one derivative nothing) a step along the other alone
-            let (du, dv) = if det.abs() > 1e-12 * a * c && det.abs() > 0.0 {
-                ((c * x - b * y) / det, (a * y - b * x) / det)
-            } else if a >= c && a > 0.0 {
-                (x / a, 0.0)
-            } else if c > 0.0 {
-                (0.0, y / c)
-            } else {
-                break;
-            };
-            let mut f = 1.0;
-            let mut moved = false;
-            for _ in 0..30 {
-                let (nu, nv) = keep(u + f * du, v + f * dv);
-                let nd = dist(nu, nv);
-                if nd < d {
-                    (u, v, d) = (nu, nv, nd);
-                    moved = true;
-                    break;
-                }
-                f *= 0.5;
-            }
-            if !moved || d == 0.0 {
-                break;
-            }
-        }
-        Some((u, v, d))
-    }
-
-    /// The (u, v) of the surface's point nearest p and its distance: from the hint if Newton's steps from it reach
-    /// within tol; else the nearest found from the hint and from the four best distinct points of a grid over the
-    /// parameters (four to each span between knots, a profile's spans for a swept surface, an unbounded direction
-    /// placed by projection).
-    fn invert(&self, p: V3, hint: Option<(f64, f64)>, tol: f64) -> Option<(f64, f64, f64)> {
-        let dom = self.domain();
-        let dist = |u: f64, v: f64| self.at(u, v).map_or(f64::INFINITY, |(s, _, _)| norm(sub(p, s)));
-        let newton = |u: f64, v: f64, round: [bool; 2]| self.descend(p, u, v, round);
-        let hinted = hint.and_then(|(u, v)| newton(u, v, [false; 2]));
-        if let Some(x) = hinted
-            && x.2 <= tol
-        {
-            return Some(x);
-        }
-        let mut starts: Vec<(f64, f64, f64)> = Vec::new();
-        let mut consider = |u: f64, v: f64| {
-            let d = dist(u, v);
-            if d.is_finite() {
-                starts.push((u, v, d));
-            }
-        };
-        match self {
-            Param::Revolution { profile, c, a } => {
-                for k in 0..=48 {
-                    let u = TAU * k as f64 / 48.0;
-                    if let Some(v) = param(profile, add(*c, rotate(sub(p, *c), *a, -u))) {
-                        consider(u, v);
-                    }
-                }
-            }
-            Param::Extrusion { profile, along } => {
-                let l2 = dot(*along, *along);
-                for u in spread(profile_spans(profile)) {
-                    if let Some((q, _)) = at(profile, u) {
-                        consider(u, if l2 > 0.0 { dot(sub(p, q), *along) / l2 } else { 0.0 });
-                    }
-                }
-            }
-            Param::Torus { .. } => {
-                if let [Some((u0, u1)), Some((v0, v1))] = dom {
-                    for a in 0..=48 {
-                        for b in 0..=16 {
-                            consider(u0 + (u1 - u0) * a as f64 / 48.0, v0 + (v1 - v0) * b as f64 / 16.0);
-                        }
-                    }
-                }
-            }
-            Param::BSpline(s) => {
-                let us = spread(spans(&s.u_knots, s.u_degree, s.control.len()));
-                let vs = spread(spans(&s.v_knots, s.v_degree, s.control.first().map_or(0, Vec::len)));
-                for &u in &us {
-                    for &v in &vs {
-                        consider(u, v);
-                    }
-                }
-            }
-        }
-        // the best few starts at distinct points (where the surface collapses to a point, many grid points are one)
-        starts.sort_by(|a, b| a.2.total_cmp(&b.2));
-        let mut picked: Vec<(f64, f64, V3)> = Vec::new();
-        for &(u, v, _) in &starts {
-            let Some((q, _, _)) = self.at(u, v) else { continue };
-            if picked.iter().all(|&(_, _, o)| norm(sub(o, q)) > 1e-9 * (1.0 + norm(q))) {
-                picked.push((u, v, q));
-                if picked.len() == 4 {
-                    break;
-                }
-            }
-        }
-        let round = [self.closes(0, tol.max(1e-9)), self.closes(1, tol.max(1e-9))];
-        picked.iter().filter_map(|&(u, v, _)| newton(u, v, round)).chain(hinted).min_by(|a, b| a.2.total_cmp(&b.2))
-    }
-}
-
-/// The feet of points on a surface that may come back past itself (a B-spline, or one swept along a line): the nearest
-/// of all its sheets, each point looked for afresh, from no other's foot.
-struct Feet<'a> {
-    s: Param<'a>,
-    /// A grid over the parameters, row by row along v (`wide` to a row; a swept surface's one, its profile's points).
-    grid: Vec<(f64, f64, V3)>,
-    wide: usize,
-    round: [bool; 2],
-}
-
-/// The most sheets of a surface a foot is looked for on.
-const SHEETS: usize = 6;
-
-impl<'a> Feet<'a> {
-    /// None for a surface of another kind, or one with no parameters to look over.
-    fn of(s: &'a Surface, tol: f64) -> Option<Feet<'a>> {
-        let s = Param::of(s)?;
-        let (us, vs) = match &s {
-            Param::BSpline(b) => {
-                (spread(spans(&b.u_knots, b.u_degree, b.control.len())), spread(spans(&b.v_knots, b.v_degree, b.control.first().map_or(0, Vec::len))))
-            }
-            Param::Extrusion { profile, .. } => (spread(profile_spans(profile)), vec![0.0]),
-            _ => return None,
-        };
-        let mut grid = Vec::with_capacity(us.len() * vs.len());
-        for &u in &us {
-            for &v in &vs {
-                grid.push((u, v, s.at(u, v)?.0));
-            }
-        }
-        let round = [s.closes(0, tol.max(1e-9)), s.closes(1, tol.max(1e-9))];
-        (!grid.is_empty()).then_some(Feet { s, grid, wide: vs.len(), round })
-    }
-
-    /// The parameters of the surface's point nearest p: from every point of the grid nearer than those round it, the
-    /// nearest SHEETS of them.
-    fn foot(&self, p: V3) -> Option<[f64; 2]> {
-        let far: Vec<(f64, f64)> = self
-            .grid
-            .iter()
-            .map(|&(_, v, q)| match &self.s {
-                Param::Extrusion { along, .. } => {
-                    let l2 = dot(*along, *along);
-                    let v = if l2 > 0.0 { dot(sub(p, q), *along) / l2 } else { 0.0 };
-                    (norm(sub(p, add(q, scale(*along, v)))), v)
-                }
-                _ => (norm(sub(p, q)), v),
-            })
-            .collect();
-        let lowest = |k: usize| {
-            let (i, j) = (k / self.wide, k % self.wide);
-            (i.saturating_sub(1)..=i + 1)
-                .all(|a| (j.saturating_sub(1)..=(j + 1).min(self.wide - 1)).all(|b| far.get(a * self.wide + b).is_none_or(|d| far[k].0 <= d.0)))
-        };
-        let mut low: Vec<usize> = (0..far.len()).filter(|&k| lowest(k)).collect();
-        low.sort_by(|&a, &b| far[a].0.total_cmp(&far[b].0));
-        let feet = low.iter().take(SHEETS).filter_map(|&k| self.s.descend(p, self.grid[k].0, far[k].1, self.round));
-        feet.min_by(|a, b| a.2.total_cmp(&b.2)).map(|(u, v, _)| [u, v])
-    }
-
-    /// The surface's point halfway between two parameters, the short way round where it closes.
-    fn between(&self, a: [f64; 2], b: [f64; 2]) -> Option<V3> {
-        let dom = self.s.domain();
-        let mid = |k: usize| match dom[k] {
-            Some((lo, hi)) if self.round[k] && (a[k] - b[k]).abs() > 0.5 * (hi - lo) => lo + (0.5 * (a[k] + b[k] + hi - lo) - lo).rem_euclid(hi - lo),
-            _ => 0.5 * (a[k] + b[k]),
-        };
-        self.s.at(mid(0), mid(1)).map(|x| x.0)
-    }
-}
-
-/// The non-empty spans between a B-spline's knots (degree p, n points).
-fn spans(k: &[f64], p: usize, n: usize) -> Vec<(f64, f64)> {
-    let mut v: Vec<f64> = k.get(p..=n).map(<[f64]>::to_vec).unwrap_or_default();
-    v.dedup();
-    v.windows(2).filter(|w| w[1] > w[0]).map(|w| (w[0], w[1])).collect()
-}
-
-/// A profile curve's spans: its knots' for a B-spline, its whole range otherwise.
-fn profile_spans(c: &Curve) -> Vec<(f64, f64)> {
-    match c {
-        Curve::BSpline(b) => spans(&b.knots, b.degree, b.control.len()),
-        _ => domain(c).into_iter().collect(),
-    }
-}
-
-/// Four points to each span (and the last end), at most about 200 in all.
-fn spread(spans: Vec<(f64, f64)>) -> Vec<f64> {
-    let per = (200 / spans.len().max(1)).clamp(1, 4);
-    let mut out: Vec<f64> = spans.iter().flat_map(|&(a, b)| (0..per).map(move |i| a + (b - a) * i as f64 / per as f64)).collect();
-    if let Some(&(_, b)) = spans.last() {
-        out.push(b);
-    }
-    out
-}
-
-/// x turned by angle t round the unit axis a (Rodrigues).
-fn rotate(x: V3, a: V3, t: f64) -> V3 {
-    let (s, c) = t.sin_cos();
-    add(add(scale(x, c), scale(cross(a, x), s)), scale(a, dot(a, x) * (1.0 - c)))
-}
 
 /// The most points one face's loops may be placed at in its surface's parameters.
 const PLACED_MAX: usize = 1 << 16;
@@ -1761,7 +1044,7 @@ impl Chart<'_> {
     }
 
     /// The chart's (outer, inner) of the surface's point nearest p, and its distance.
-    fn invert(&self, p: V3, hint: Option<(f64, f64)>, tol: f64) -> Option<(f64, f64, f64)> {
+    fn invert(&self, p: V3, hint: Option<(f64, f64)>, tol: f64, watch: &Watch) -> Option<(f64, f64, f64)> {
         let unmap = |o: f64, i: f64| {
             let i = match (self.reverse, self.inner) {
                 (true, Some((lo, hi))) => lo + hi - i,
@@ -1769,7 +1052,7 @@ impl Chart<'_> {
             };
             if self.swap { (i, o) } else { (o, i) }
         };
-        let (u, v, d) = self.ps.invert(p, hint.map(|(o, i)| unmap(self.wrapped(o), i)), tol)?;
+        let (u, v, d) = self.ps.invert(p, hint.map(|(o, i)| unmap(self.wrapped(o), i)), tol, watch)?;
         let (o, i) = if self.swap { (v, u) } else { (u, v) };
         let i = match (self.reverse, self.inner) {
             (true, Some((lo, hi))) => lo + hi - i,
@@ -1809,51 +1092,32 @@ impl Chart<'_> {
     }
 }
 
-impl<'a> Param<'a> {
-    /// Whether the surface closes on itself along u (`dir` 0) or v (1): S at the range's two ends the same, to tol.
-    fn closes(&self, dir: usize, tol: f64) -> bool {
-        let dom = self.domain();
-        let (Some((lo, hi)), Some(other)) = (dom[dir], dom[1 - dir]) else {
-            return match self {
-                Param::Revolution { profile, .. } => dir == 0 || (dir == 1 && closed(profile)),
-                Param::Extrusion { profile, .. } => dir == 0 && closed(profile),
-                Param::BSpline(_) | Param::Torus { .. } => false,
-            };
-        };
-        (0..=8).all(|k| {
+/// The point the surface pinches to along its `dir` direction's end `at` (S(·, at) one point), if it does.
+fn pinch(ps: &Param, dir: usize, at: f64, tol: f64) -> Option<V3> {
+    let other = ps.domain()[1 - dir].unwrap_or((0.0, TAU));
+    let pts: Vec<V3> = (0..=8)
+        .filter_map(|k| {
             let w = other.0 + (other.1 - other.0) * k as f64 / 8.0;
-            let (p, q) = if dir == 0 { (self.at(lo, w), self.at(hi, w)) } else { (self.at(w, lo), self.at(w, hi)) };
-            matches!((p, q), (Some(p), Some(q)) if norm(sub(p.0, q.0)) <= tol)
+            if dir == 0 { ps.at(at, w) } else { ps.at(w, at) }.map(|x| x.0)
         })
-    }
+        .collect();
+    let first = *pts.first()?;
+    (pts.len() == 9 && pts.iter().all(|&p| norm(sub(p, first)) <= tol)).then_some(first)
+}
 
-    /// The point the surface pinches to along its `dir` direction's end `at` (S(·, at) one point), if it does.
-    fn pinch(&self, dir: usize, at: f64, tol: f64) -> Option<V3> {
-        let other = self.domain()[1 - dir].unwrap_or((0.0, TAU));
-        let pts: Vec<V3> = (0..=8)
-            .filter_map(|k| {
-                let w = other.0 + (other.1 - other.0) * k as f64 / 8.0;
-                if dir == 0 { self.at(at, w) } else { self.at(w, at) }.map(|x| x.0)
-            })
-            .collect();
-        let first = *pts.first()?;
-        (pts.len() == 9 && pts.iter().all(|&p| norm(sub(p, first)) <= tol)).then_some(first)
-    }
-
-    /// Where the surface may not be smooth along `dir`: a B-spline's inner knots, a profile's.
-    fn knots(&self, dir: usize) -> Vec<f64> {
-        let mut k = match (self, dir) {
-            (Param::BSpline(s), 0) => s.u_knots.get(s.u_degree + 1..s.control.len()).map(<[f64]>::to_vec).unwrap_or_default(),
-            (Param::BSpline(s), _) => s.v_knots.get(s.v_degree + 1..s.control.first().map_or(0, Vec::len)).map(<[f64]>::to_vec).unwrap_or_default(),
-            (Param::Revolution { profile, .. }, 1) | (Param::Extrusion { profile, .. }, 0) => match domain(profile) {
-                Some((a, b)) => breaks(profile, a, b),
-                None => Vec::new(),
-            },
-            _ => Vec::new(),
-        };
-        k.dedup();
-        k
-    }
+/// Where the surface may not be smooth along `dir`: a B-spline's inner knots, a profile's.
+fn knots(ps: &Param, dir: usize, watch: &Watch) -> Vec<f64> {
+    let mut k = match (ps, dir) {
+        (Param::BSpline(s), 0) => s.u_knots.get(s.u_degree + 1..s.control.len()).map(<[f64]>::to_vec).unwrap_or_default(),
+        (Param::BSpline(s), _) => s.v_knots.get(s.v_degree + 1..s.control.first().map_or(0, Vec::len)).map(<[f64]>::to_vec).unwrap_or_default(),
+        (Param::Revolution { profile, .. }, 1) | (Param::Extrusion { profile, .. }, 0) => match domain(profile) {
+            Some((a, b)) => breaks(profile, a, b, watch),
+            None => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    k.dedup();
+    k
 }
 
 impl Cx<'_> {
@@ -1876,8 +1140,8 @@ impl Cx<'_> {
         let dom = ps.domain();
         // a direction whose two ends are each one point (a horn torus's tube, pinched at its centre) does not close:
         // it runs between two poles
-        let pinched = |k: usize| dom[k].is_some_and(|(lo, hi)| ps.pinch(k, lo, tol).is_some() && ps.pinch(k, hi, tol).is_some());
-        let closes = [ps.closes(0, tol) && !pinched(0), ps.closes(1, tol) && !pinched(1)];
+        let pinched = |k: usize| dom[k].is_some_and(|(lo, hi)| pinch(ps, k, lo, tol).is_some() && pinch(ps, k, hi, tol).is_some());
+        let closes = [ps.closes(0, tol, &self.watch) && !pinched(0), ps.closes(1, tol, &self.watch) && !pinched(1)];
         if closes[0] && closes[1] {
             return Err("a surface closed both ways".into());
         }
@@ -1886,8 +1150,8 @@ impl Cx<'_> {
         let inner = dom[id];
         let (mut lo_pole, mut hi_pole) = (None, None);
         if let Some((lo, hi)) = inner {
-            lo_pole = ps.pinch(id, lo, tol);
-            hi_pole = ps.pinch(id, hi, tol);
+            lo_pole = pinch(ps, id, lo, tol);
+            hi_pole = pinch(ps, id, hi, tol);
         }
         let reverse = hi_pole.is_some() && lo_pole.is_none();
         let far = if reverse { None } else { hi_pole };
@@ -1895,7 +1159,7 @@ impl Cx<'_> {
         if far.is_some() && period.is_none() {
             return Err("a patch pinched at both ends".into());
         }
-        let mut knots = ps.knots(id);
+        let mut knots = knots(ps, id, &self.watch);
         if let (true, Some((lo, hi))) = (reverse, inner) {
             knots = knots.iter().rev().map(|&k| lo + hi - k).collect();
         }
@@ -2080,7 +1344,7 @@ impl Cx<'_> {
                 let i = ch.inner.map_or(0.0, |r| r.1);
                 return Ok((hint.map_or(0.0, |h| h.0), i, true));
             }
-            let (o, i, d) = ch.invert(p, *hint, tol).ok_or_else(off)?;
+            let (o, i, d) = ch.invert(p, *hint, tol, &self.watch).ok_or_else(off)?;
             if d > tol {
                 return Err(format!("its edges do not lie on its surface within the tolerance {tol:.1e} mm (a point {d:.3e} mm off)"));
             }
@@ -2195,10 +1459,6 @@ const GL8: ([f64; 8], [f64; 8]) = (
         0.101_228_536_290_376_3,
     ],
 );
-
-#[path = "checks.rs"]
-mod checks;
-pub use checks::{Checks, Defect, DefectKind, check, check_at, mesh_crosses};
 
 #[cfg(test)]
 #[path = "measure_tests.rs"]

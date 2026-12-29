@@ -64,8 +64,9 @@ pub fn parse(text: &str) -> Result<Step, String> {
     use untessellator::step::{Curve, Loop, Surface as S};
     let m = untessellator::step::read(text)?;
     let mut seen = untessellator::hashing::HashSet::default();
-    let mut faces: Vec<&untessellator::step::Face> = m.faces.iter().filter(|f| f.advanced && seen.insert(f.record)).collect();
-    faces.sort_by_key(|f| f.record);
+    let mut order: Vec<usize> = (0..m.faces.len()).filter(|&f| m.advanced[f] && seen.insert(m.face_records[f])).collect();
+    order.sort_by_key(|&f| m.face_records[f]);
+    let faces: Vec<&untessellator::step::Face> = order.iter().map(|&f| &m.faces[f]).collect();
     // a face that is a plane bounded by one loop of three straight edges
     let is_triangle = |f: &untessellator::step::Face| {
         matches!(&f.surface, S::Plane { .. }) || matches!(&f.surface, S::Unread(n) if n == "PLANE")

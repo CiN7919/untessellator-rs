@@ -169,9 +169,9 @@ fn read_back(b: &brep::Brep) -> Result<(), String> {
     let near = |x: f64, y: f64| (x - y).abs() <= 1e-13 * (1.0 + x.abs().max(y.abs()));
     // the solid's edges are the first records of their kind, in its order; its faces likewise
     let mut edges: Vec<usize> = (0..m.edges.len()).collect();
-    edges.sort_by_key(|&e| m.edges[e].record);
+    edges.sort_by_key(|&e| m.edge_records[e]);
     let mut faces: Vec<usize> = (0..m.faces.len()).collect();
-    faces.sort_by_key(|&f| m.faces[f].record);
+    faces.sort_by_key(|&f| m.face_records[f]);
     if faces.len() != b.faces.len() || edges.len() < b.edges.len() {
         return Err(format!("{} faces and {} edges read, {} and {} written", faces.len(), edges.len(), b.faces.len(), b.edges.len()));
     }
@@ -4105,14 +4105,14 @@ fn every_record_of_a_file_names_its_faces() {
         assert!(w.omitted.is_empty(), "{name}");
         let m = step::read(&w.text).unwrap();
         let mut seen = vec![0usize; b.faces.len()];
-        for f in &m.faces {
-            let [one] = w.records.faces(f.record) else { panic!("{name}: face #{} has faces {:?}", f.record, w.records.faces(f.record)) };
+        for (f, &record) in m.faces.iter().zip(&m.face_records) {
+            let [one] = w.records.faces(record) else { panic!("{name}: face #{record} has faces {:?}", w.records.faces(record)) };
             seen[*one] += 1;
             for bd in &f.bounds {
                 let step::Loop::Edges(es) = &bd.lp else { continue };
                 for &(e, _) in es {
                     let edge = &m.edges[e];
-                    assert!(w.records.faces(edge.record).contains(one), "{name}: edge #{} not of face {one}", edge.record);
+                    assert!(w.records.faces(m.edge_records[e]).contains(one), "{name}: edge #{} not of face {one}", m.edge_records[e]);
                     for v in [edge.start, edge.end] {
                         assert!(w.records.faces(m.vertex_records[v]).contains(one), "{name}: vertex #{} not of face {one}", m.vertex_records[v]);
                     }

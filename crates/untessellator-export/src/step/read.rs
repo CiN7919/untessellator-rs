@@ -11,7 +11,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use untessellator_core::brep::Frame;
 use untessellator_core::geom::{V3, add, cross, dot, norm, perp, scale, sub};
-use untessellator_core::surface::Surface as Analytic;
+use untessellator_core::solid;
+pub use untessellator_core::solid::{BSplineCurve, BSplineSurface, Body, Bound, Curve, Edge, Face, Loop, Shell, Surface};
 
 /// The faults kept word for word (the rest only counted).
 const FAULTS_KEPT: usize = 20;
@@ -22,22 +23,27 @@ const INSTANCES_MAX: usize = 100_000;
 /// The highest B-spline degree read.
 const DEGREE_MAX: usize = 32;
 
-/// A STEP file's boundary representation, in millimetres and radians.
+/// A STEP file's boundary representation, in millimetres and radians: its bodies as the core's checks see them
+/// (`solid`, whose fields are read as the model's own), and what the file adds.
+///
+/// Its faces are those of the bodies, then any face record no body reaches (`body` None), each in the file's order
+/// within its body. A body is a MANIFOLD_SOLID_BREP or BREP_WITH_VOIDS, or a sheet, a SHELL_BASED_SURFACE_MODEL; a face
+/// is turned round in its shell by an ORIENTED_FACE or an ORIENTED_CLOSED_SHELL whose orientation is false. The
+/// `uncertainty` is the file's distance accuracy (UNCERTAINTY_MEASURE_WITH_UNIT), where it gives one.
 #[derive(Clone, Debug, Default)]
 pub struct Model {
-    pub vertices: Vec<V3>,
-    /// Each vertex's record (its VERTEX_POINT), as `vertices` holds them.
+    pub solid: solid::Model,
+    /// The record each vertex, edge, face and body was read from (its VERTEX_POINT, EDGE_CURVE, ...), as the solid's
+    /// lists hold them.
     pub vertex_records: Vec<u64>,
-    pub edges: Vec<Edge>,
-    /// Every face: those of the bodies, then any face record no body reaches (`body` None), each in the file's
-    /// order within its body.
-    pub faces: Vec<Face>,
-    pub bodies: Vec<Body>,
+    pub edge_records: Vec<u64>,
+    pub face_records: Vec<u64>,
+    pub body_records: Vec<u64>,
+    /// Whether each face is an ADVANCED_FACE (else a FACE_SURFACE).
+    pub advanced: Vec<bool>,
     /// Millimetres per length unit and radians per angle unit of the file (its first representation's).
     pub length_unit: f64,
     pub angle_unit: f64,
-    /// The file's distance accuracy (UNCERTAINTY_MEASURE_WITH_UNIT), in millimetres, where it gives one.
-    pub uncertainty: Option<f64>,
     /// Records the bodies reach that are not read (a surface, curve or loop of a type not interpreted), by type.
     pub unread: BTreeMap<String, usize>,
     /// The file's other records, not part of any body (products, presentation, ...), by type.
@@ -48,219 +54,10 @@ pub struct Model {
     pub faults: Vec<String>,
 }
 
-/// A body: a solid (MANIFOLD_SOLID_BREP, BREP_WITH_VOIDS: its outer shell first, then its voids) or an open sheet
-/// (SHELL_BASED_SURFACE_MODEL: its shells, open or closed).
-#[derive(Clone, Debug)]
-pub struct Body {
-    pub record: u64,
-    pub sheet: bool,
-    pub shells: Vec<Shell>,
-}
-
-/// A shell: its faces, each as given or turned round (an ORIENTED_FACE, an ORIENTED_CLOSED_SHELL whose orientation
-/// is false); whether it bounds a void of its body; whether the file says it is closed.
-#[derive(Clone, Debug)]
-pub struct Shell {
-    pub record: u64,
-    pub faces: Vec<(usize, bool)>,
-    pub void: bool,
-    pub closed: bool,
-}
-
-/// A face: its surface, whether its normal is the surface's (`same_sense`), its bounds; ADVANCED_FACE or
-/// FACE_SURFACE; its body, if one reaches it.
-#[derive(Clone, Debug)]
-pub struct Face {
-    pub record: u64,
-    pub advanced: bool,
-    pub surface: Surface,
-    pub same_sense: bool,
-    pub bounds: Vec<Bound>,
-    pub body: Option<usize>,
-}
-
-/// A face's bound: its loop, run as given (`orientation`) or reversed; whether it is the FACE_OUTER_BOUND.
-#[derive(Clone, Debug)]
-pub struct Bound {
-    pub outer: bool,
-    pub orientation: bool,
-    pub lp: Loop,
-}
-
-#[derive(Clone, Debug)]
-pub enum Loop {
-    /// EDGE_LOOP: (edge, run from its start to its end) in turn.
-    Edges(Vec<(usize, bool)>),
-    /// VERTEX_LOOP: one vertex (a sphere's pole, a cone's apex).
-    Vertex(usize),
-    /// A loop of a type not read (POLY_LOOP, ...), or one that could not be.
-    Unread(String),
-}
-
-/// An edge from its start vertex to its end along its curve, run the curve's way (`same_sense`) or against it.
-#[derive(Clone, Debug)]
-pub struct Edge {
-    pub record: u64,
-    pub start: usize,
-    pub end: usize,
-    pub curve: Curve,
-    pub same_sense: bool,
-}
-
-#[derive(Clone, Debug)]
-pub enum Curve {
-    /// Through `origin` along the unit `dir`.
-    Line {
-        origin: V3,
-        dir: V3,
-    },
-    /// Round `frame.axis` from `frame.ref_dir`.
-    Circle {
-        frame: Frame,
-        radius: f64,
-    },
-    /// Round `frame.axis`, its first semi-axis along `frame.ref_dir`.
-    Ellipse {
-        frame: Frame,
-        semi_axis_1: f64,
-        semi_axis_2: f64,
-    },
-    BSpline(BSplineCurve),
-    /// Straight between its points in turn.
-    Polyline(Vec<V3>),
-    /// A curve of a type not read (or one that could not be), by its type.
-    Unread(String),
-}
-
-/// A B-spline curve: its degree, control points, weights where it is rational, and every knot (repeated as it
-/// counts).
-#[derive(Clone, Debug)]
-pub struct BSplineCurve {
-    pub degree: usize,
-    pub control: Vec<V3>,
-    pub weights: Option<Vec<f64>>,
-    pub knots: Vec<f64>,
-}
-
-#[derive(Clone, Debug)]
-pub enum Surface {
-    /// Its normal along `frame.axis`.
-    Plane {
-        frame: Frame,
-    },
-    Cylinder {
-        frame: Frame,
-        radius: f64,
-    },
-    /// Its radius where `frame.origin` is, widening along `frame.axis` at `half_angle`.
-    Cone {
-        frame: Frame,
-        radius: f64,
-        half_angle: f64,
-    },
-    Sphere {
-        frame: Frame,
-        radius: f64,
-    },
-    Torus {
-        frame: Frame,
-        major: f64,
-        minor: f64,
-    },
-    BSpline(BSplineSurface),
-    /// The profile turned round the axis through `origin` along the unit `axis`.
-    Revolution {
-        profile: Box<Curve>,
-        origin: V3,
-        axis: V3,
-    },
-    /// The profile swept along `along` (its length the sweep's).
-    Extrusion {
-        profile: Box<Curve>,
-        along: V3,
-    },
-    /// A surface of a type not read (or one that could not be), by its type ("" where the face names none).
-    Unread(String),
-}
-
-/// A B-spline surface: degrees in u and v, control points `control[i][j]` (i along u), weights where it is rational,
-/// and every knot of each direction.
-#[derive(Clone, Debug)]
-pub struct BSplineSurface {
-    pub u_degree: usize,
-    pub v_degree: usize,
-    pub control: Vec<Vec<V3>>,
-    pub weights: Option<Vec<Vec<f64>>>,
-    pub u_knots: Vec<f64>,
-    pub v_knots: Vec<f64>,
-}
-
-impl Surface {
-    /// The surface type readably, as a STEP names it: "plane", "cylinder", "cone", "sphere", "torus", "B-spline
-    /// surface", "rational B-spline surface", "surface of revolution", "surface of linear extrusion", or the type of
-    /// one not read in lower case ("offset surface"; "unknown surface" where there is none).
-    pub fn type_name(&self) -> String {
-        match self {
-            Surface::Plane { .. } => "plane".into(),
-            Surface::Cylinder { .. } => "cylinder".into(),
-            Surface::Cone { .. } => "cone".into(),
-            Surface::Sphere { .. } => "sphere".into(),
-            Surface::Torus { .. } => "torus".into(),
-            Surface::BSpline(s) => if s.weights.is_some() { "rational B-spline surface" } else { "B-spline surface" }.into(),
-            Surface::Revolution { .. } => "surface of revolution".into(),
-            Surface::Extrusion { .. } => "surface of linear extrusion".into(),
-            Surface::Unread(name) => type_name(name),
-        }
-    }
-
-    /// The analytic surface it is (plane, cylinder, cone, sphere, torus), None for any other (a cone of no positive
-    /// half angle too).
-    pub fn analytic(&self) -> Option<Analytic> {
-        Some(match *self {
-            Surface::Plane { frame } => Analytic::Plane { origin: frame.origin, normal: frame.axis },
-            Surface::Cylinder { frame, radius } => Analytic::Cylinder { axis: frame.axis, point: frame.origin, radius },
-            Surface::Cone { frame, radius, half_angle } => {
-                if !(half_angle > 0.0) {
-                    return None;
-                }
-                Analytic::Cone { axis: frame.axis, apex: sub(frame.origin, scale(frame.axis, radius / half_angle.tan())), half_angle }
-            }
-            Surface::Sphere { frame, radius } => Analytic::Sphere { center: frame.origin, radius },
-            Surface::Torus { frame, major, minor } => Analytic::Torus { axis: frame.axis, center: frame.origin, major, minor },
-            _ => return None,
-        })
-    }
-}
-
-/// A record type readably: a B-spline surface's (simple or complex) by its kind, any other in lower case with
-/// spaces ("" is an "unknown surface").
-fn type_name(name: &str) -> String {
-    if name.contains("B_SPLINE_SURFACE") {
-        return if name.contains("RATIONAL_B_SPLINE_SURFACE") { "rational B-spline surface" } else { "B-spline surface" }.into();
-    }
-    match name {
-        "PLANE" => "plane".into(),
-        "CYLINDRICAL_SURFACE" => "cylinder".into(),
-        "CONICAL_SURFACE" => "cone".into(),
-        "SPHERICAL_SURFACE" => "sphere".into(),
-        "TOROIDAL_SURFACE" => "torus".into(),
-        "" => "unknown surface".into(),
-        n => n.to_lowercase().replace('_', " "),
-    }
-}
-
-impl Curve {
-    /// The curve's type readably ("line", "circle", "ellipse", "B-spline curve", "polyline", or the type of one not
-    /// read in lower case).
-    pub fn type_name(&self) -> String {
-        match self {
-            Curve::Line { .. } => "line".into(),
-            Curve::Circle { .. } => "circle".into(),
-            Curve::Ellipse { .. } => "ellipse".into(),
-            Curve::BSpline(c) => if c.weights.is_some() { "rational B-spline curve" } else { "B-spline curve" }.into(),
-            Curve::Polyline(_) => "polyline".into(),
-            Curve::Unread(n) => n.to_lowercase().replace('_', " "),
-        }
+impl std::ops::Deref for Model {
+    type Target = solid::Model;
+    fn deref(&self) -> &solid::Model {
+        &self.solid
     }
 }
 
@@ -863,7 +660,7 @@ impl<'a> Reader<'a> {
                 self.used.insert(id);
                 let (len, ang, unc) = self.units(ctx);
                 if self.m.uncertainty.is_none() {
-                    self.m.uncertainty = unc;
+                    self.m.solid.uncertainty = unc;
                 }
                 reps.insert(id, Rep { items: refs(a.get(1)), len, ang });
                 continue;
@@ -1063,7 +860,8 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        self.m.bodies.push(Body { record: id, sheet: name == "SHELL_BASED_SURFACE_MODEL", shells });
+        self.m.body_records.push(id);
+        self.m.solid.bodies.push(Body { sheet: name == "SHELL_BASED_SURFACE_MODEL", shells });
     }
 
     /// A shell (CLOSED_SHELL, OPEN_SHELL, or one ORIENTED_ of those).
@@ -1083,7 +881,7 @@ impl<'a> Reader<'a> {
                         }
                     }
                 }
-                Some(Shell { record: id, faces, void, closed: name == "CLOSED_SHELL" })
+                Some(Shell { faces, void, closed: name == "CLOSED_SHELL" })
             }
             "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL" => {
                 let inner = reference(a.get(2))?;
@@ -1094,7 +892,6 @@ impl<'a> Reader<'a> {
                         f.1 = !f.1;
                     }
                 }
-                s.record = id;
                 Some(s)
             }
             _ => None,
@@ -1154,7 +951,9 @@ impl<'a> Reader<'a> {
             }
         }
         let f = self.m.faces.len();
-        self.m.faces.push(Face { record: id, advanced: name == "ADVANCED_FACE", surface, same_sense, bounds, body });
+        self.m.face_records.push(id);
+        self.m.advanced.push(name == "ADVANCED_FACE");
+        self.m.solid.faces.push(Face { surface, same_sense, bounds, body });
         self.face_at.insert(id, f);
         Some(f)
     }
@@ -1243,7 +1042,8 @@ impl<'a> Reader<'a> {
             None => (Curve::Unread(String::new()), true),
         };
         let e = self.m.edges.len();
-        self.m.edges.push(Edge { record: id, start, end, curve, same_sense: same == sense });
+        self.m.edge_records.push(id);
+        self.m.solid.edges.push(Edge { start, end, curve, same_sense: same == sense });
         self.edge_at.insert(id, e);
         Some(e)
     }
@@ -1255,7 +1055,7 @@ impl<'a> Reader<'a> {
         let a = self.args(id, "VERTEX_POINT")?;
         let pt = self.point(reference(a.get(1))?, p)?;
         let v = self.m.vertices.len();
-        self.m.vertices.push(pt);
+        self.m.solid.vertices.push(pt);
         self.m.vertex_records.push(id);
         self.vertex_at.insert(id, v);
         Some(v)

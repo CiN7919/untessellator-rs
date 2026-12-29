@@ -8,6 +8,10 @@ A workspace (see README, Crates); keep each to its part:
 - `crates/untessellator-core`: math only, a library any program can embed. No files, processes, clocks, output or
   environment variables, and no threads: it runs on the thread it is called on, with no dependencies.
   Settings come from the caller as arguments. The solid is a model here (`brep::Brep`), never text.
+  The checks of a solid (`solid::check`: the defects a modeller refuses it for, by kind) are here too, on a neutral model
+  (`solid::Model`) that names everything by index: whoever fills it (the STEP reader) keeps its own numbers beside it, and
+  puts them where a defect (`Part`) or its note (`Said::Part`) names a part. What following a curve or a surface needs is
+  `solid::curves`, `solid::params` and `solid::surfaces`, which the export crate's measure uses as well.
   It never panics on purpose: see "No panics in the core" in `safety.md`.
   It is mirrored as a module of another crate (SolidCraft's `mesh-fit`, its `src/` copied as is), so its modules
   reach each other with `super::`, never `crate::`.
@@ -15,7 +19,8 @@ A workspace (see README, Crates); keep each to its part:
   per run) is barred by `crates/untessellator-core/clippy.toml`. No result may depend on a map's order.
 - `crates/untessellator-export`: the file formats, on top of the core: STL and OpenCTM in (`stl::load` reads both, a
   CTM by its header), report JSON, GLB and STEP out, and a STEP read back, measured and checked (`step::read`,
-  `step::measure`, `step::check`: the defects a modeller refuses a solid for, by kind). It reads and writes no file
+  `step::measure`, `step::check`: the core's checks, their defects told by the file's record numbers). Its `step::Model` is the
+  core's `solid::Model` (`solid`, read as its own fields) with the records beside it (`face_records`, `edge_records`, ..). It reads and writes no file
   but through `stl::load`; it runs no process.
 - `crates/untessellator-shapes`: the meshes the tests make, and `catalogue`: those the page's Generate offers, each with
   its parameters, their defaults and ranges. `catalogue::made` checks the numbers: a value out of range or a shape that

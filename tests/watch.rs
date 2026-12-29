@@ -303,6 +303,24 @@ fn the_located_faults_stop_when_told() {
     }
 }
 
+/// The checks of a solid (solid::check), of curved faces, many flat ones, two bodies through each other and a freeform
+/// one, and whether a mesh passes through itself (solid::mesh_crosses): stopped at any ask they are cancelled, soon.
+#[test]
+fn the_solids_checks_stop_when_told() {
+    use untessellator::solid;
+    for (name, m) in common::models::all() {
+        let found = solid::check(&m, None, &Watch::none()).unwrap();
+        assert!(found.valid(), "{name}: {:?}", found.defects);
+        assert_eq!(found.defects.iter().any(|d| d.kind == solid::DefectKind::BodiesCross), name == "two bodies", "{name}");
+        stops_at_any_ask(name, 3, &|w| solid::check(&m, None, w));
+    }
+    let m = common::gridded::strips(16, 3, 0.5);
+    stops_at_any_ask("a mesh through itself", 1, &|w| {
+        let crosses = solid::mesh_crosses(&m, [0.0; 3], 1e3, w);
+        w.check().map(|()| crosses)
+    });
+}
+
 /// A solid of unpainted facets with many vertices closer than its tolerance (a box crossed by narrow strips of
 /// cells), merged as it is built: stopped at any ask it is cancelled, soon.
 #[test]

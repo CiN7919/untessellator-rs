@@ -13,8 +13,8 @@ A Cargo workspace of the following crates:
 
 | Crate | What it holds |
 |---|---|
-| `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the regions, fitting, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its feature: `steps` (the painting's decisions recorded for the web page's debugger). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
-| `untessellator-export` (`crates/untessellator-export`) | The file formats: STL and OpenCTM in (`stl`, `ctm`: MG1, the lossless method, through the `openctm` crate); out the JSON report and GLB (`report`) and the solid as STEP AP214 (`step`); a STEP read back and measured (`step::read`, `step::measure`). Builds for WebAssembly. |
+| `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the regions, fitting, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces) and the checks of a solid (`solid`: `solid::check` finds the defects a solid modeller refuses it for). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its feature: `steps` (the painting's decisions recorded for the web page's debugger). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
+| `untessellator-export` (`crates/untessellator-export`) | The file formats: STL and OpenCTM in (`stl`, `ctm`: MG1, the lossless method, through the `openctm` crate); out the JSON report and GLB (`report`) and the solid as STEP AP214 (`step`); a STEP read back, measured and checked (`step::read`, `step::measure`, `step::check`: the core's checks, told by the file's records). Builds for WebAssembly. |
 | `untessellator-shapes` (`crates/untessellator-shapes`) | Meshes made, not stored: primitives, faces joined, boxes gridded, and the same made harder by noise, splits and flips. The tests are made of them, and the web page makes them from numbers (`catalogue`). Not published. |
 | `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate`, and a library re-exporting the others (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
 
@@ -252,7 +252,7 @@ checks: valid (tolerance 5.7e-4 mm)
   the vertex farthest from a surface that meets at it: #31 at (19.9572, 1.3081, 10.0000), 2.217e-7 mm off face #104
 ```
 
-A closed body may still be no solid, so the model read back is then checked (`step::check`) for what a solid
+A closed body may still be no solid, so the model read back is then checked (`step::check`, by the core's `solid::check`) for what a solid
 modeller refuses a file for or has to mend, by the file's own tolerance and as the file is written. `checks:` gives
 the verdict, valid or how many defects of how many kinds, then a line a kind with its count and its largest: the
 record's number, its surface, a point and a size in millimetres. The kinds (`step::DefectKind`):
@@ -410,6 +410,7 @@ Not in the studio, in the core:
 | `nurbs.rs` | a B-spline surface (`Nurbs`: clamped, non-rational): its points and derivatives, the nearest point, its lines and grid to draw; the B-spline basis |
 | `patch.rs`, `patch/` | faces made by hand: the space a seam or crease closes (`space`) and a B-spline surface fitted to it (`fit`), with guides (`fit_guided`; `guides.rs`, `cut.rs`, `walls.rs`, `found.rs`), or a linear extrusion (`fit_extruded`; `extruded.rs`); `fill.rs`, `pinch.rs` and `even.rs` deal with holes, pinched borders and uneven nets |
 | `brep.rs`, `brep/` | the painted part as a B-rep solid: the builder, facet vertices merged (`merge.rs`), the model checked (`faults.rs`), and measured against its mesh (`off_mesh.rs`) |
+| `solid.rs`, `solid/` | a solid as its checks see it, whatever it was made from, all by index (`solid::Model`); the checks (`checks.rs`: `solid::check`), a face's loops in its surface's parameters (`chart.rs`), its edges' curves and its surfaces followed (`curves.rs`, `params.rs`, `surfaces.rs`) |
 | `validate.rs` | bugs and warnings besides deviation (`untessellator-validate`) |
 | `watch.rs` | stopping, progress and the memory ledger |
 | `steps.rs` | the painting's decisions recorded for the web page's debugger (the `steps` feature) |
@@ -423,7 +424,7 @@ Not in the studio, in untessellator-export (`crates/untessellator-export/src/`) 
 | `stl.rs`, `ctm.rs` | binary and ASCII STL, and OpenCTM (MG1), loaded |
 | `step.rs`, `step/seams.rs` | the solid written as STEP AP214, with its seams |
 | `step/read.rs`, `step/measure.rs` | a STEP read, and measured from its faces |
-| `step/checks.rs`, `step/judge.rs`, `step/blame.rs` | the read model's defects, the verdict on the file, and the faces its defects are blamed on |
+| `step/checks.rs`, `step/judge.rs`, `step/blame.rs` | the read model's defects (found by the core's `solid::check`) named by the file's records, the verdict on the file, and the faces its defects are blamed on |
 | `src/main.rs`, `src/bin/validate.rs` | the command-line tools |
 
 ## Differences from the studio

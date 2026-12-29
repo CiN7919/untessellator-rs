@@ -338,6 +338,33 @@ fn the_located_faults_are_counted() {
     }
 }
 
+/// The checks of a solid (solid::check), of curved faces, many flat ones, two bodies through each other and a freeform
+/// one: the ledger follows the heap, at its peak they find what they find with no quota, and below it they stop over
+/// the quota.
+#[test]
+fn the_solids_checks_are_counted() {
+    let _alone = alone();
+    for (name, m) in common::models::all() {
+        let run = |w: &Watch| untessellator::solid::check(&m, None, w);
+        let start = NOW.load(Relaxed);
+        PEAK.store(start, Relaxed);
+        let watch = Watch::none();
+        let found = run(&watch).unwrap();
+        let (real, ledger) = (PEAK.load(Relaxed) - start, watch.peak());
+        let ratio = real as f64 / ledger as f64;
+        println!("{name} checked: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+        assert!((0.5..=2.0).contains(&ratio), "{name}: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+        assert_eq!(run(&Watch::none().with_quota(ledger)).unwrap(), found, "{name}");
+        for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+            let quota = (ledger as f64 * share) as usize;
+            match run(&Watch::none().with_quota(quota)) {
+                Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{name}: {used} held, quota {q}"),
+                other => panic!("{name}: quota {quota} of a peak {ledger}: {:?}", other.map(|c| c.defects.len())),
+            }
+        }
+    }
+}
+
 /// A solid whose top is unpainted facets with many vertices closer than its tolerance (a box crossed by narrow strips
 /// of cells, its other sides faces on their planes), merged as it is built (brep::build_watched): its ledger follows the heap, at its peak it gives what it gives
 /// with no quota, and below it it stops over the quota.

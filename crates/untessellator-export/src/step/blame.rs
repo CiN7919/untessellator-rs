@@ -9,8 +9,8 @@
 //! are `near`. Only faces on surfaces are blamed. What makes a file no solid apart from the checks' defects (not read
 //! back, a body not closed, a gap past the tolerance, a part left out) names no record, and is blamed on nothing.
 
+use super::checks::Defect;
 use super::judge::{Verdict, judge};
-use super::measure::Defect;
 use super::{Records, Written, write_mapped};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
