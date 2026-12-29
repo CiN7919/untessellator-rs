@@ -63,11 +63,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     volumes to compare: `meshVolume` (the mesh's, as the builder closed it) and `volume` (the solid's, read back; null
     where not measured), and `check`, what the B-rep check did (the solid is built as `--solid` builds it, checked:
     `pipeline::solid_checked`): `rounds`, `givenUp` the faces it gave up, `area` their share of the mesh's area,
-    `ended` ("clean": the file valid; "budget": the next face would pass the share it may give up; "nothing": no face
+    `ended` ("clean": the solid valid; "budget": the next face would pass the share it may give up; "nothing": no face
     blamed left to give up; "refused": a round refused), `kept` (what it did is in the solid: the faces given up, or the finer tolerance it states; false, the solid
     is the one first built, as unchecked) and `kinds` (the kinds of defects the faces kept given up were blamed for);
-    `budget`, the share of the area it could give up, and `budgetDefault` (`brep::CHECK_BUDGET`), both in percent. Built whole, the file and verdict are the check's last; of bodies painted
-    apart each body is checked on its own and the solid of them all written and judged once more.
+    `budget`, the share of the area it could give up, and `budgetDefault` (`brep::CHECK_BUDGET`), both in percent. The rounds are
+    judged in memory, of bodies painted apart each body on its own; the finished solid's file is written, read back and
+    judged once.
   - `solid()` refused: `defects_*` where the mesh is no solid (`brep::defects_located`), 40 bytes (u32 class: 0 an
     open edge, 1 an edge of more than two facets, 2 an edge two facets run the same way, 3 a facet lying on another, 4
     one lying on another the same way round; nine f32: an edge's ends and NaN, or a facet's corners); empty when the

@@ -19,6 +19,7 @@ use super::watch::{ASK_EVERY, Charge, Error, Stage, Watch, map_bytes, vec_bytes}
 mod faults;
 mod merge;
 mod off_mesh;
+pub mod seams;
 pub use faults::Fault;
 pub use off_mesh::{OffMesh, Stray};
 
@@ -62,7 +63,7 @@ pub struct Demotion {
 pub enum Reason {
     /// Its neighbours' surfaces miss its corners or edges near the mesh: no corner or edge lies on them all.
     Missed,
-    /// A check of the solid, as its file reads back, found a defect at it: the defect's kind, by its name as the
+    /// A check of the solid, as its file would read back, found a defect at it: the defect's kind, by its name as the
     /// checks give it ("faces-cross", ...).
     Check(String),
 }
@@ -102,11 +103,11 @@ pub struct Judged {
 /// goes back to the solid as first built.
 pub const CHECK_BUDGET: f64 = 0.15;
 
-/// A check of the solid as it is built ([`build_checked`]): the caller's judge (core writes and reads no files: the
-/// caller writes the solid, reads it back and checks it, and says what it blames), the share of the mesh's area the
+/// A check of the solid as it is built ([`build_checked`]): its judge (the core's own,
+/// [`solid::judge`](super::solid::judge::judge), or one the caller gives), the share of the mesh's area the
 /// faces it gives up may take at most, and the flow's step the rounds are told under (round k: "<step>.<k>").
 pub struct Check<'a> {
-    judge: &'a dyn Fn(&Brep) -> Judged,
+    judge: Option<&'a dyn Fn(&Brep) -> Judged>,
     budget: f64,
     step: &'a str,
     /// The rounds told so far (bodies built apart number theirs on).
@@ -117,9 +118,24 @@ pub struct Check<'a> {
 }
 
 impl<'a> Check<'a> {
-    /// A check by `judge`, giving up at most `budget` of the mesh's area, its rounds told as sub-steps of `step`.
-    pub fn new(judge: &'a dyn Fn(&Brep) -> Judged, budget: f64, step: &'a str) -> Self {
-        Check { judge, budget, step, told: std::cell::Cell::new(0), apart: std::cell::Cell::new(false) }
+    /// A check of the solid in memory, as its file would read back ([`solid::judge`](super::solid::judge::judge)), giving
+    /// up at most `budget` of the mesh's area, its rounds told as sub-steps of `step`.
+    pub fn new(budget: f64, step: &'a str) -> Self {
+        Check { judge: None, budget, step, told: std::cell::Cell::new(0), apart: std::cell::Cell::new(false) }
+    }
+
+    /// [`Check::new`], by the caller's `judge` instead.
+    pub fn by(judge: &'a dyn Fn(&Brep) -> Judged, budget: f64, step: &'a str) -> Self {
+        Check { judge: Some(judge), ..Check::new(budget, step) }
+    }
+
+    fn judge(&self, brep: &Brep, watch: &Watch) -> Result<Judged, Error> {
+        let judged = match self.judge {
+            Some(judge) => judge(brep),
+            None => super::solid::judge::judge(brep, watch)?,
+        };
+        watch.check()?;
+        Ok(judged)
     }
 }
 
@@ -894,11 +910,10 @@ fn faces_of(
             Ok(x) => x,
             Err(Error::Refused(why)) => {
                 // not repaired: the solid as first built, with none of the check's give-ups
-                if let (Some((b, given_up, area)), Some(check)) = (sound.take(), check) {
+                if let Some((b, given_up, area)) = sound.take() {
                     if let Some(r) = round {
                         r.done(|| format!("refused ({why}); the valid solid before kept"));
                     }
-                    (check.judge)(&b);
                     return Ok((b, Checked { given_up, area, ended: Ended::Refused, kept: true, ..checked }));
                 }
                 let Some(b) = first.take() else { return Err(Error::Refused(why)) };
@@ -912,9 +927,8 @@ fn faces_of(
         };
         let (Some(check), Some(round)) = (check, round) else { return Ok((brep, checked)) };
         checked.rounds += 1;
-        let mut judged = (check.judge)(&brep);
-        watch.check()?;
-        // what is off the mesh is blamed too: a valid file may not be the part
+        let mut judged = check.judge(&brep, watch)?;
+        // what is off the mesh is blamed too: a valid solid may not be the part
         let mut valid = judged.valid;
         let off = brep.off_mesh(mesh, watch)?;
         let on = |f: &usize| brep.faces.get(*f).is_some_and(Face::on_surface);
@@ -933,8 +947,12 @@ fn faces_of(
             watch.check()?;
             if let Some(fine) = fine {
                 let wide = std::mem::replace(&mut brep.tolerance, fine);
-                let again = (check.judge)(&brep);
-                watch.check()?;
+                // a fine tolerance has the edges followed at many more points: the retry is made where the quota lets it, and
+                // the solid is as if it had not helped where not
+                let again = watch.if_it_fits(|within| check.judge(&brep, within))?.unwrap_or_else(|| {
+                    judged.line += &format!("; not judged with its tolerance {fine:.1e}, for want of memory");
+                    Judged::default()
+                });
                 if again.valid && strays.is_empty() {
                     checked.ended = Ended::Clean;
                     checked.kept = true;
@@ -1009,7 +1027,6 @@ fn faces_of(
             if ended != Ended::Clean && !first_sound {
                 if let Some((b, given_up, area)) = sound.take() {
                     round.done(|| format!("{}; {}; the valid solid before kept", judged.line, ended.says()));
-                    (check.judge)(&b);
                     return Ok((b, Checked { given_up, area, kept: true, ..checked }));
                 }
                 if valid {

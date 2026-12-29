@@ -8,6 +8,15 @@ use untessellator_core::brep::{Brep, Edge, EdgeCurve, Face, FaceSurface, Frame, 
 use untessellator_core::geom::V3;
 use untessellator_export::step::{self, Seams};
 
+#[path = "../../../tests/common/filed.rs"]
+mod filed;
+
+/// The STEP text of the solid, which reads back as the core makes it in memory.
+fn written(b: &Brep, name: &str) -> String {
+    assert_eq!(filed::differs(b), None, "{name}");
+    step::write(b, name)
+}
+
 /// A solid of one body, one shell and the one face on `surface` with no loop.
 fn whole(surface: FaceSurface) -> Brep {
     Brep {
@@ -37,7 +46,7 @@ fn frame() -> Frame {
 /// A whole sphere: one face bounded by a vertex loop, its vertex at the pole on the frame's axis.
 #[test]
 fn a_whole_sphere_is_bounded_by_a_vertex_loop_at_its_pole() {
-    let text = step::write(&whole(FaceSurface::Sphere { frame: frame(), radius: 10.0 }), "sphere");
+    let text = written(&whole(FaceSurface::Sphere { frame: frame(), radius: 10.0 }), "sphere");
     assert_eq!(entities(&text, "ADVANCED_FACE").len(), 1);
     assert_eq!(entities(&text, "SPHERICAL_SURFACE").len(), 1);
     assert_eq!(entities(&text, "VERTEX_LOOP").len(), 1);
@@ -51,7 +60,7 @@ fn a_whole_sphere_is_bounded_by_a_vertex_loop_at_its_pole() {
 /// ways from their one vertex on the outer equator.
 #[test]
 fn a_whole_torus_is_bounded_by_its_seams() {
-    let text = step::write(&whole(FaceSurface::Torus { frame: frame(), major: 10.0, minor: 3.0 }), "torus");
+    let text = written(&whole(FaceSurface::Torus { frame: frame(), major: 10.0, minor: 3.0 }), "torus");
     assert_eq!(entities(&text, "ADVANCED_FACE").len(), 1);
     assert_eq!(entities(&text, "TOROIDAL_SURFACE").len(), 1);
     assert_eq!(entities(&text, "VERTEX_POINT").len(), 1);
@@ -89,7 +98,7 @@ fn a_body_with_a_void_is_a_brep_with_voids() {
         mesh_volume: 0.0,
         facet_face: Vec::new(),
     };
-    let text = step::write(&b, "hollow");
+    let text = written(&b, "hollow");
     assert_eq!(entities(&text, "MANIFOLD_SOLID_BREP").len(), 0);
     let solids = entities(&text, "BREP_WITH_VOIDS");
     assert_eq!(solids.len(), 1);
@@ -340,7 +349,10 @@ fn seams_in(lp: &[(usize, bool)]) -> Vec<usize> {
 
 /// The solid written, read back and measured: one closed body, its volume and area.
 fn read_back(b: &Brep, name: &str) -> (String, Seams, f64, f64) {
-    let (text, seams) = step::write_with_seams(b, name);
+    let (text, seams) = {
+        assert_eq!(filed::differs(b), None, "{name}");
+        step::write_with_seams(b, name)
+    };
     if let Ok(dir) = std::env::var("STEP_SEAMS_OUT") {
         std::fs::write(format!("{dir}/{name}.step"), &text).unwrap();
     }
@@ -762,6 +774,6 @@ fn a_face_that_does_not_wind_is_written_as_it_is() {
 #[test]
 fn seams_are_placed_the_same_every_time() {
     for b in [split_rims(5.0, 10.0), half_torus(10.0, 3.0), cap(5.0, 3.0, false)] {
-        assert_eq!(step::write(&b, "again"), step::write(&b, "again"));
+        assert_eq!(written(&b, "again"), written(&b, "again"));
     }
 }

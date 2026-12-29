@@ -234,10 +234,10 @@ their body's); for a mesh that is none, its pieces joined across edges, with the
     with the next one running the other way through its material, and two facets within the tolerance of one angle
     lie on each other. So each body is its own solid, and each face is one body's (bodies touching at a vertex
     share it).
-- **Seams** (`step/seams.rs`). A face that winds round its closed surface (a band round a cylinder, cone, sphere or
+- **Seams** (the core's `brep/seams.rs`). A face that winds round its closed surface (a band round a cylinder, cone, sphere or
   torus, a cap round a sphere's pole or a cone's apex) is written with a seam, as STEP's readers expect: one edge along
-  the surface's closing direction, used once each way in the face's one loop. The seams are the file's: the model has
-  none. A face with no clear place for one is written with its loops alone and counted.
+  the surface's closing direction, used once each way in the face's one loop. The seams are the file's, and
+  those of the model the checks see: the solid built has none. A face with no clear place for one is written with its loops alone and counted.
 
 The STEP written is then read back from its text (`step::read`) and measured (`step::measure`), and the solid
 reported as the file holds it: its bodies and voids, whether each is closed (every edge used once each way in its
@@ -300,19 +300,19 @@ written) or, with `--allow-invalid`, its `warning:`; the page asks before downlo
 kinds only noted, a volume not measured and loops not judged are said as before and hold nothing back.
 
 The B-rep check (`pipeline::solid_checked`, `brep::build_checked`, step 8; the command line's default with `--solid`,
-the web page's too) builds the solid and judges it as its STEP file reads back. One refused that has edges shorter than
+the web page's too) builds the solid and judges it in memory, as its STEP file would read back
+(`solid::judge`: the same seams, and each number rounded as the file writes it). One refused that has edges shorter than
 its tolerance (which is the mesh's: a coarse mesh of a large part gives a wide one) is judged once more stating a
 tolerance just under the shortest, and is kept so if valid. Otherwise the check gives up to facets the faces the failing
-defects are blamed on (`step::blame`: the faces a defect names, else those at its edges and vertices), and builds it
+defects are blamed on (`solid::judge::blame`: the faces a defect names, else those at its edges and vertices), and builds it
 again, round by round (8.1, 8.2, ...). Each round gives up, for each blame, the weakest face there: doubtful first,
-then the least mesh area. It ends when the file is valid, when nothing blamed is left to give up, or when the next face
+then the least mesh area. It ends when the solid is valid, when nothing blamed is left to give up, or when the next face
 would take the area given up past the budget (`brep::CHECK_BUDGET`, 15%; `--brep-check-budget <percent>`). The
-corners and edges off the mesh (`Brep::off_mesh`) are blamed too, though the file be valid with them: first, and alone in
+corners and edges off the mesh (`Brep::off_mesh`) are blamed too, though the solid be valid with them: first, and alone in
 their round, as faces carried off the mesh cross others and turn their edges back. Where giving up more does not bring
 a valid solid onto the mesh, the first valid one is kept, with a warning of what is off. Otherwise all or
-nothing: unless it ends with the file valid, the solid is the one first built, as `--no-brep-check` gives it. The
-judge is the caller's (`brep::Check`; `step::StepJudge` writes, reads back, checks and blames), since the core writes
-no files.
+nothing: unless it ends valid, the solid is the one first built, as `--no-brep-check` gives it. The
+finished solid's file is still written, read back and checked, once, for the verdict above.
 
 The volume and areas come without tessellating: each face's share of the volume is a third of ∬ p·n dA, taken
 with its area round its loops by its surface's own formula (the vector area ½∮ p × dp for any surface; distance
@@ -409,8 +409,8 @@ Not in the studio, in the core:
 | `certainty.rs` | how likely a surface is what its facets are of, a level by kind (RFC 0003) |
 | `nurbs.rs` | a B-spline surface (`Nurbs`: clamped, non-rational): its points and derivatives, the nearest point, its lines and grid to draw; the B-spline basis |
 | `patch.rs`, `patch/` | faces made by hand: the space a seam or crease closes (`space`) and a B-spline surface fitted to it (`fit`), with guides (`fit_guided`; `guides.rs`, `cut.rs`, `walls.rs`, `found.rs`), or a linear extrusion (`fit_extruded`; `extruded.rs`); `fill.rs`, `pinch.rs` and `even.rs` deal with holes, pinched borders and uneven nets |
-| `brep.rs`, `brep/` | the painted part as a B-rep solid: the builder, facet vertices merged (`merge.rs`), the model checked (`faults.rs`), and measured against its mesh (`off_mesh.rs`) |
-| `solid.rs`, `solid/` | a solid as its checks see it, whatever it was made from, all by index (`solid::Model`); the checks (`checks.rs`: `solid::check`), a face's loops in its surface's parameters (`chart.rs`), its edges' curves and its surfaces followed (`curves.rs`, `params.rs`, `surfaces.rs`) |
+| `brep.rs`, `brep/` | the painted part as a B-rep solid: the builder, facet vertices merged (`merge.rs`), its seams (`seams.rs`), the model checked (`faults.rs`), and measured against its mesh (`off_mesh.rs`) |
+| `solid.rs`, `solid/` | a solid as its checks see it, whatever it was made from, all by index (`solid::Model`); made from a solid in memory as its file would read back (`of_brep.rs`), its gaps (`gaps.rs`), and the verdict on it with the faces to blame (`judge.rs`); the checks (`checks.rs`: `solid::check`), a face's loops in its surface's parameters (`chart.rs`), its edges' curves and its surfaces followed (`curves.rs`, `params.rs`, `surfaces.rs`) |
 | `validate.rs` | bugs and warnings besides deviation (`untessellator-validate`) |
 | `watch.rs` | stopping, progress and the memory ledger |
 | `steps.rs` | the painting's decisions recorded for the web page's debugger (the `steps` feature) |
@@ -422,9 +422,9 @@ Not in the studio, in untessellator-export (`crates/untessellator-export/src/`) 
 | Rust | What it holds |
 |---|---|
 | `stl.rs`, `ctm.rs` | binary and ASCII STL, and OpenCTM (MG1), loaded |
-| `step.rs`, `step/seams.rs` | the solid written as STEP AP214, with its seams |
+| `step.rs` | the solid written as STEP AP214, with its seams |
 | `step/read.rs`, `step/measure.rs` | a STEP read, and measured from its faces |
-| `step/checks.rs`, `step/judge.rs`, `step/blame.rs` | the read model's defects (found by the core's `solid::check`) named by the file's records, the verdict on the file, and the faces its defects are blamed on |
+| `step/checks.rs`, `step/judge.rs`, `step/blame.rs` | the read model's defects (found by the core's `solid::check`) named by the file's records, the verdict on the file, and the faces left as facets in words |
 | `src/main.rs`, `src/bin/validate.rs` | the command-line tools |
 
 ## Differences from the studio

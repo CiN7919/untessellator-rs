@@ -339,28 +339,36 @@ fn the_located_faults_are_counted() {
 }
 
 /// The checks of a solid (solid::check), of curved faces, many flat ones, two bodies through each other and a freeform
-/// one: the ledger follows the heap, at its peak they find what they find with no quota, and below it they stop over
+/// one, and the verdict on a solid in memory (solid::judge): the ledger follows the heap, at its peak they find what they find with no quota, and below it they stop over
 /// the quota.
 #[test]
 fn the_solids_checks_are_counted() {
     let _alone = alone();
     for (name, m) in common::models::all() {
-        let run = |w: &Watch| untessellator::solid::check(&m, None, w);
-        let start = NOW.load(Relaxed);
-        PEAK.store(start, Relaxed);
-        let watch = Watch::none();
-        let found = run(&watch).unwrap();
-        let (real, ledger) = (PEAK.load(Relaxed) - start, watch.peak());
-        let ratio = real as f64 / ledger as f64;
-        println!("{name} checked: heap {real} bytes, ledger {ledger}: {ratio:.2}");
-        assert!((0.5..=2.0).contains(&ratio), "{name}: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
-        assert_eq!(run(&Watch::none().with_quota(ledger)).unwrap(), found, "{name}");
-        for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
-            let quota = (ledger as f64 * share) as usize;
-            match run(&Watch::none().with_quota(quota)) {
-                Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{name}: {used} held, quota {q}"),
-                other => panic!("{name}: quota {quota} of a peak {ledger}: {:?}", other.map(|c| c.defects.len())),
-            }
+        solid_is_counted(&format!("{name} checked"), &|w| untessellator::solid::check(&m, None, w).map(|c| format!("{c:?}")));
+    }
+    // a solid in memory judged: its seams, its model, its gaps and its checks
+    for (name, b) in common::models::solids() {
+        solid_is_counted(&format!("{name} judged"), &|w| untessellator::solid::judge::judge(&b, w).map(|j| j.line));
+    }
+}
+
+/// What `run` finds of a solid: its ledger as the_solids_checks_are_counted says.
+fn solid_is_counted(what: &str, run: &dyn Fn(&Watch) -> Result<String, Error>) {
+    let start = NOW.load(Relaxed);
+    PEAK.store(start, Relaxed);
+    let watch = Watch::none();
+    let found = run(&watch).unwrap();
+    let (real, ledger) = (PEAK.load(Relaxed) - start, watch.peak());
+    let ratio = real as f64 / ledger as f64;
+    println!("{what}: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+    assert!((0.5..=2.0).contains(&ratio), "{what}: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+    assert_eq!(run(&Watch::none().with_quota(ledger)).unwrap(), found, "{what}");
+    for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+        let quota = (ledger as f64 * share) as usize;
+        match run(&Watch::none().with_quota(quota)) {
+            Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{what}: {used} held, quota {q}"),
+            other => panic!("{what}: quota {quota} of a peak {ledger}: {other:?}"),
         }
     }
 }
@@ -411,12 +419,40 @@ fn a_checked_solid_is_counted() {
             .collect(),
         line: String::new(),
     };
-    let check = brep::Check::new(&judge, 0.5, "8");
+    let check = brep::Check::by(&judge, 0.5, "8");
     checked_is_counted("solid checked", &m, &painted, &check);
     // a loft whose faces leave the mesh, given up for that
     let (m, painted) = common::gridded::painted_loft(32, 12, 0.0, 2e-3);
     let judge = |_: &brep::Brep| brep::Judged { valid: true, ..Default::default() };
-    checked_is_counted("solid brought onto its mesh", &m, &painted, &brep::Check::new(&judge, 0.5, "8"));
+    checked_is_counted("solid brought onto its mesh", &m, &painted, &brep::Check::by(&judge, 0.5, "8"));
+}
+
+/// Work the rest can do without (Watch::if_it_fits) has the memory the quota leaves: where it needs more it is given up
+/// and the watch goes on, its peak never past the quota; cancelled, both stop.
+#[test]
+fn work_that_does_not_fit_is_done_without() {
+    let watch = Watch::none().with_quota(1000);
+    let mut held = watch.charge("the rest");
+    assert!(!held.set(600));
+    let needs = |bytes: usize| {
+        watch.if_it_fits(|w| {
+            assert_eq!(w.quota(), Some(400));
+            w.charge("more").set(bytes);
+            w.check().map(|()| bytes)
+        })
+    };
+    assert_eq!((needs(300), watch.peak()), (Ok(Some(300)), 900));
+    assert_eq!((needs(401), watch.peak()), (Ok(None), 1000));
+    assert_eq!((watch.stopped(), watch.check(), needs(400)), (false, Ok(()), Ok(Some(400))));
+    // what it is refused for is told, and does not stop the rest either
+    assert_eq!(watch.if_it_fits(|_| Err::<(), _>(Error::Refused("no".into()))), Err(Error::Refused("no".into())));
+    assert_eq!(watch.check(), Ok(()));
+    // cancelled within it, the rest is
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let second = || asked.fetch_add(1, Relaxed) == 1;
+    let watch = Watch::new(&second, &|_| {});
+    assert_eq!(watch.if_it_fits(|w| w.check()), Err(Error::Cancelled));
+    assert!(watch.stopped());
 }
 
 /// The solid of `painted` built with `check`, in more rounds than two: its ledger as a_checked_solid_is_counted says.

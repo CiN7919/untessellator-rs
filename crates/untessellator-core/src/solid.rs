@@ -2,7 +2,10 @@
 //! shells and bodies they make ([`Model`]), whatever it was made from: a file that was read, or a solid in memory. All
 //! by index; whoever fills it keeps what else it knows of each (a file's record numbers) beside it.
 //!
-//! [`check`] judges its bodies ([`checks`]); [`curves`] and [`params`] follow its edges and its surfaces.
+//! [`of_brep`](of_brep::of_brep) makes it from a solid in memory, as that solid's file would read back. [`check`] finds
+//! its bodies' defects ([`checks`]), [`gaps`] how far its parts lie from each other, and [`judge`](judge::judge) says of
+//! a solid in memory whether it is valid, and which of its faces are to blame. [`curves`] and [`params`] follow its
+//! edges and its surfaces.
 //!
 //! The model is not trusted: an index past its lists, a curve or surface that cannot be evaluated or a list of the
 //! wrong length gives a defect, a loop not judged or no answer, never a panic.
@@ -10,10 +13,14 @@
 use super::brep::Frame;
 use super::geom::{V3, scale, sub};
 use super::surface::Surface as Analytic;
+use super::watch::vec_bytes;
 
 mod chart;
 pub mod checks;
 pub mod curves;
+pub mod gaps;
+pub mod judge;
+pub mod of_brep;
 pub mod params;
 pub mod surfaces;
 mod tree;
@@ -173,6 +180,19 @@ pub struct BSplineSurface {
 }
 
 impl Surface {
+    /// What it holds beside itself, in bytes.
+    pub fn bytes(&self) -> usize {
+        match self {
+            Surface::BSpline(s) => {
+                let rows: usize = s.control.iter().map(vec_bytes).sum();
+                let weights = s.weights.as_ref().map_or(0, |w| vec_bytes(w) + w.iter().map(vec_bytes).sum::<usize>());
+                vec_bytes(&s.control) + rows + weights + vec_bytes(&s.u_knots) + vec_bytes(&s.v_knots)
+            }
+            Surface::Revolution { profile, .. } | Surface::Extrusion { profile, .. } => size_of::<Curve>() + profile.bytes(),
+            _ => 0,
+        }
+    }
+
     /// The surface type readably: "plane", "cylinder", "cone", "sphere", "torus", "B-spline
     /// surface", "rational B-spline surface", "surface of revolution", "surface of linear extrusion", or the type of
     /// one not read in lower case ("offset surface"; "unknown surface" where there is none).
@@ -227,6 +247,15 @@ fn type_name(name: &str) -> String {
 }
 
 impl Curve {
+    /// What it holds beside itself, in bytes.
+    pub fn bytes(&self) -> usize {
+        match self {
+            Curve::BSpline(c) => vec_bytes(&c.control) + c.weights.as_ref().map_or(0, vec_bytes) + vec_bytes(&c.knots),
+            Curve::Polyline(ps) => vec_bytes(ps),
+            _ => 0,
+        }
+    }
+
     /// The curve's type readably ("line", "circle", "ellipse", "B-spline curve", "polyline", or the type of one not
     /// read in lower case).
     pub fn type_name(&self) -> String {

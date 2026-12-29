@@ -9,8 +9,12 @@ A workspace (see README, Crates); keep each to its part:
   environment variables, and no threads: it runs on the thread it is called on, with no dependencies.
   Settings come from the caller as arguments. The solid is a model here (`brep::Brep`), never text.
   The checks of a solid (`solid::check`: the defects a modeller refuses it for, by kind) are here too, on a neutral model
-  (`solid::Model`) that names everything by index: whoever fills it (the STEP reader) keeps its own numbers beside it, and
-  puts them where a defect (`Part`) or its note (`Said::Part`) names a part. What following a curve or a surface needs is
+  (`solid::Model`) that names everything by index: whoever fills it keeps its own numbers beside it, and
+  puts them where a defect (`Part`) or its note (`Said::Part`) names a part. Two fill it: the STEP reader (export), and
+  `solid::of_brep` from a `Brep`, which must give the very model its file reads back as: the same seams
+  (`brep::seams`), order and rounding of each number (`filed`), so the two verdicts are one. A change to the writer or
+  the reader goes into `of_brep` too; `tests/common/filed.rs` holds them together. `solid::gaps` finds the bodies not
+  closed and what lies off its curve or face, `solid::judge` gives the verdict and the faces to blame. What following a curve or a surface needs is
   `solid::curves`, `solid::params` and `solid::surfaces`, which the export crate's measure uses as well.
   It never panics on purpose: see "No panics in the core" in `safety.md`.
   It is mirrored as a module of another crate (SolidCraft's `mesh-fit`, its `src/` copied as is), so its modules
@@ -54,15 +58,17 @@ A workspace (see README, Crates); keep each to its part:
   refused alone, the whole mesh is built (`brep::build_watched`) and the refusal returned with it.
 - The B-rep check, step 8 (`pipeline::solid_checked`, the CLI's default with `--solid` and the web page's solid;
   `--no-brep-check` calls `pipeline::solid`): the builder (`brep::build_checked`, `build_apart_checked`) judges each round's solid
-  through the caller's `brep::Check` (a judge, `&Brep` to `brep::Judged`: blames of tiers of face indices, kind,
-  place, and a line; the budget; `step::StepJudge` is the STEP one), gives up the weakest candidate at each blame
+  in memory by `brep::Check::new` (`solid::judge`, `&Brep` to `brep::Judged`: blames of tiers of face indices, kind,
+  place, and a line; the budget; `Check::by` takes another judge, for the tests), gives up the weakest candidate at each blame
   (`at`, else `near`; doubtful first, then least mesh area; a blame at a face the round gives up already passed
   over) with `Reason::Check(kind)`, and lays out again, its welded facets, candidates and `snapped` kept. Sub-steps
   `8.1`.. are its rounds. Before any give-up, a refused solid with edges shorter than its tolerance is judged again
-  stating a finer one, under the shortest (`finer`), and kept if valid (`Checked::kept`, nothing given up); not of
+  stating a finer one, under the shortest (`finer`; its edges are followed at many
+  more points, so only where the quota leaves the memory, `Watch::if_it_fits`), and kept if valid (`Checked::kept`, nothing given up); not of
   bodies built apart, put together at the widest of theirs. What is off the mesh (`brep/off_mesh.rs`) is blamed by the
   builder itself, whatever the judge says: first and alone in its round; a solid the judge finds valid that cannot be
-  brought onto the mesh is kept (the first such), and judged once more so that `StepJudge`'s last file is its. It ends clean, with nothing to give up, refused, stopped, or at the budget
+  brought onto the mesh is kept (the first such). The caller writes the finished solid's file, reads it back
+  and checks it once (`step::judge`), whatever the rounds found. It ends clean, with nothing to give up, refused, stopped, or at the budget
   (`CHECK_BUDGET`, the given-up mesh area over the mesh's, per body built apart; the give-up that would pass it not
   made). All or nothing: unless clean, the solid returned is the first round's (`Checked::kept` false), byte for
   byte the unchecked build's; bodies built apart are built again unchecked unless all are clean. `brep::Checked`

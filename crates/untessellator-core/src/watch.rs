@@ -431,6 +431,30 @@ impl<'a> Watch<'a> {
         self.quota
     }
 
+    /// `work` the rest can do without, in the memory the quota leaves: None where that is too little, and the watch is not
+    /// stopped by it. Cancelled, both are.
+    pub fn if_it_fits<T>(&self, work: impl FnOnce(&Watch) -> Result<T, Error>) -> Result<Option<T>, Error> {
+        self.check()?;
+        let used = self.ledger.used.load(Ordering::Relaxed);
+        let left = self.quota.map(|quota| quota.saturating_sub(used));
+        let mut within = Watch::new(self.cancelled, &untold);
+        within.quota = left;
+        let done = work(&within);
+        // what it held counts to the most held at once, as far as it was let
+        let most = within.peak().min(left.unwrap_or(usize::MAX));
+        self.ledger.peak.fetch_max(used.saturating_add(most), Ordering::Relaxed);
+        match done {
+            Ok(done) => Ok(Some(done)),
+            Err(Error::OverQuota { .. }) => Ok(None),
+            Err(e) => {
+                if e == Error::Cancelled {
+                    self.stopped.store(true, Ordering::Relaxed);
+                }
+                Err(e)
+            }
+        }
+    }
+
     /// `holder` now holds `bytes` (0: it let go): Err(OverQuota) when the sum passes the quota.
     pub fn hold(&self, holder: Holder, bytes: usize) -> Result<(), Error> {
         let Some(slot) = Holder::ALL.iter().position(|&h| h == holder).and_then(|at| self.ledger.held.get(at)) else { return Ok(()) };

@@ -4,6 +4,7 @@
 
 use super::super::read;
 use super::*;
+use std::collections::HashMap;
 use untessellator_core::solid::params::rotate;
 
 const X: V3 = [1.0, 0.0, 0.0];

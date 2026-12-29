@@ -48,18 +48,19 @@
 //! closed in the torus's own (u, v), is one it reads back only from some of the loop's vertices, failing its check (and
 //! healing the part, slowly) from others, with nothing in the geometry to tell which.
 
+use super::super::geom::{V3, add, cross, dot, norm, normalize, scale, sub};
+use super::super::watch::Watch;
+use super::{Brep, EdgeCurve, FaceSurface, Frame};
 use std::f64::consts::{PI, TAU};
-use untessellator_core::brep::{Brep, EdgeCurve, FaceSurface, Frame};
-use untessellator_core::geom::{V3, add, cross, dot, norm, normalize, scale, sub};
 
-/// A curve of the file: the solid's own, or one made here (a seam, a circle started at its moved vertex).
-pub(super) enum Src<'a> {
+/// A curve of the sealed solid: the solid's own, or one made here (a seam, a circle started at its moved vertex).
+pub enum Src<'a> {
     Of(&'a EdgeCurve),
     Own(EdgeCurve),
 }
 
 impl Src<'_> {
-    pub(super) fn curve(&self) -> &EdgeCurve {
+    pub fn curve(&self) -> &EdgeCurve {
         match self {
             Src::Of(c) => c,
             Src::Own(c) => c,
@@ -67,9 +68,9 @@ impl Src<'_> {
     }
 }
 
-/// An edge of the file: its vertices and its curve (`curves`' index), and on a B-spline the stretch of its
+/// An edge of the sealed solid: its vertices and its curve (`curves`' index), and on a B-spline the stretch of its
 /// parameter it runs over (an edge split shares its curve with its other part).
-pub(super) struct Edge {
+pub struct Edge {
     pub start: usize,
     pub end: usize,
     pub curve: usize,
@@ -78,7 +79,7 @@ pub(super) struct Edge {
 
 /// The solid as the file holds it: the solid's vertices, curves and edges and those the seams added, each face's
 /// loops, and how many seams were added and how many faces winding round their surface were left without one.
-pub(super) struct Sealed<'a> {
+pub struct Sealed<'a> {
     pub vertices: Vec<V3>,
     pub curves: Vec<Src<'a>>,
     pub edges: Vec<Edge>,
@@ -87,25 +88,31 @@ pub(super) struct Sealed<'a> {
     pub frames: Vec<Option<Frame>>,
     pub seams: usize,
     pub left: usize,
+    watch: &'a Watch<'a>,
 }
 
 /// The solid with a seam on every face that winds round its surface and can be given one (`add`), or as it is. Only
-/// the faces `seamed` says are looked at (those whose surface can be written).
-pub(super) fn seal<'a>(brep: &'a Brep, add: bool, seamed: &[bool]) -> Sealed<'a> {
+/// the faces `seamed` says are looked at (those whose surface can be written). Stopped by `watch`, it is not whole: the
+/// caller checks the watch first.
+pub fn seal<'a>(brep: &'a Brep, add: bool, seamed: &[bool], watch: &'a Watch<'a>) -> Sealed<'a> {
     let mut s = Sealed {
         vertices: brep.vertices.clone(),
-        curves: brep.edges.iter().map(|e| Src::Of(&e.curve)).collect(),
-        edges: brep.edges.iter().enumerate().map(|(i, e)| Edge { start: e.start, end: e.end, curve: i, span: knot_span(&e.curve) }).collect(),
-        loops: brep.faces.iter().map(|f| f.loops.clone()).collect(),
+        curves: watch.watched(&brep.edges).map(|e| Src::Of(&e.curve)).collect(),
+        edges: watch
+            .watched(brep.edges.iter().enumerate())
+            .map(|(i, e)| Edge { start: e.start, end: e.end, curve: i, span: knot_span(&e.curve) })
+            .collect(),
+        loops: watch.map(&brep.faces, |f| f.loops.clone()),
         frames: vec![None; brep.faces.len()],
         seams: 0,
         left: 0,
+        watch,
     };
     if !add {
         return s;
     }
     let mut work = Work::new(&s, brep.tolerance);
-    for (fi, f) in brep.faces.iter().enumerate().filter(|(fi, _)| seamed.get(*fi) == Some(&true)) {
+    for (fi, f) in watch.watched(brep.faces.iter().enumerate()).filter(|(fi, _)| seamed.get(*fi) == Some(&true)) {
         let Some(round) = Round::of(&f.surface) else { continue };
         let mut outcome = s.seam_face(fi, &round, f.same_sense, &mut work);
         if matches!(outcome, Outcome::Plain) && matches!(round.kind, Kind::Sphere(_)) {
@@ -113,7 +120,7 @@ pub(super) fn seal<'a>(brep: &'a Brep, add: bool, seamed: &[bool]) -> Sealed<'a>
             // its normal outward), and each face is written on a sphere of its own: a face whose loops go round
             // another axis through the centre (a zone between parallel circles about it) is seamed about that axis,
             // its sphere turned to it
-            for z in s.circle_axes(fi, &round, brep.tolerance) {
+            for z in watch.watched(s.circle_axes(fi, &round, brep.tolerance)) {
                 let turned = round.turned(z);
                 outcome = s.seam_face(fi, &turned, f.same_sense, &mut work);
                 if matches!(outcome, Outcome::Seamed)
@@ -155,8 +162,8 @@ struct Work {
 impl Work {
     fn new(s: &Sealed, tol: f64) -> Work {
         let mut faces_of = vec![Vec::new(); s.edges.len()];
-        for (fi, loops) in s.loops.iter().enumerate() {
-            for &(e, _) in loops.iter().flatten() {
+        for (fi, loops) in s.watch.watched(s.loops.iter().enumerate()) {
+            for &(e, _) in s.watch.watched(loops.iter().flatten()) {
                 if let Some(f) = faces_of.get_mut(e)
                     && f.last() != Some(&fi)
                 {
@@ -165,7 +172,7 @@ impl Work {
             }
         }
         let mut ends = vec![0; s.vertices.len()];
-        for e in &s.edges {
+        for e in s.watch.watched(&s.edges) {
             for v in [e.start, e.end] {
                 if let Some(n) = ends.get_mut(v) {
                     *n += 1;
@@ -372,10 +379,10 @@ struct Piece {
 impl Piece {
     /// Its distance from the axis where it is at angle `a` (unwrapped): the nearer of the two points either side,
     /// or of its end nearest past them.
-    fn r_at(&self, a: f64) -> f64 {
-        let between = self.pts.windows(2).filter(|w| (w[0].0 - a) * (w[1].0 - a) <= 0.0).map(|w| w[0].1.min(w[1].1));
+    fn r_at(&self, a: f64, watch: &Watch) -> f64 {
+        let between = watch.watched(self.pts.windows(2)).filter(|w| (w[0].0 - a) * (w[1].0 - a) <= 0.0).map(|w| w[0].1.min(w[1].1));
         between.min_by(f64::total_cmp).unwrap_or_else(|| {
-            let near = self.pts.iter().min_by(|x, y| (x.0 - a).abs().total_cmp(&(y.0 - a).abs()));
+            let near = watch.watched(&self.pts).min_by(|x, y| (x.0 - a).abs().total_cmp(&(y.0 - a).abs()));
             near.map_or(0.0, |x| x.1)
         })
     }
@@ -451,14 +458,15 @@ impl Sealed<'_> {
                 let [s0, s1] = e.span;
                 let width = s1 - s0;
                 // the spans inside the edge's, as parts of it (0 to 1)
-                let spans: Vec<(f64, f64)> = knots
-                    .windows(2)
+                let spans: Vec<(f64, f64)> = self
+                    .watch
+                    .watched(knots.windows(2))
                     .filter(|w| w[1] > w[0] && w[1] > s0 && w[0] < s1)
                     .map(|w| ((w[0].max(s0) - s0) / width, (w[1].min(s1) - s0) / width))
                     .collect();
                 if width > 0.0 && !spans.is_empty() && spans.len() * 8 <= 1 << 14 {
                     let mut out = vec![0.0];
-                    for (a, b) in spans {
+                    for (a, b) in self.watch.watched(spans) {
                         out.extend((1..=8).map(|k| a + (b - a) * k as f64 / 8.0));
                     }
                     if let Some(last) = out.last_mut() {
@@ -470,7 +478,7 @@ impl Sealed<'_> {
             }
             None => 0,
         };
-        (0..=n).map(|k| k as f64 / n.max(1) as f64).collect()
+        self.watch.map_indices(n + 1, |k| k as f64 / n.max(1) as f64)
     }
 
     /// The points along loop `lp`, each use from its start to its end (each use's last point is the next one's
@@ -479,14 +487,14 @@ impl Sealed<'_> {
     /// between them, down to the tolerance: an edge passing near the axis is followed round it.
     fn loop_points(&self, lp: &[(usize, bool)], round: &Round, tol: f64) -> Option<Vec<(V3, usize)>> {
         let mut out = Vec::new();
-        for (k, &(ei, fw)) in lp.iter().enumerate() {
+        for (k, &(ei, fw)) in self.watch.watched(lp.iter().enumerate()) {
             let e = self.edges.get(ei)?;
             let mut ts = self.ts(e);
             if !fw {
                 ts.reverse();
             }
             let mut prev: Option<(f64, V3)> = None;
-            for &t in &ts {
+            for &t in self.watch.watched(&ts) {
                 let p = self.at(e, t)?;
                 if !p.iter().all(|c| c.is_finite()) {
                     return None;
@@ -504,7 +512,7 @@ impl Sealed<'_> {
     /// The points between `a` and `b` along edge `e` that keep each step's turn round the surface's axis (and a
     /// torus's tube) under an eighth of a turn, or its length within the tolerance; `depth` halvings at most.
     fn refine(&self, e: &Edge, a: (f64, V3), b: (f64, V3), round: &Round, tol: f64, depth: u32, put: &mut dyn FnMut(V3)) -> Option<()> {
-        if depth == 0 || norm(sub(b.1, a.1)) <= tol {
+        if depth == 0 || self.watch.ticks(1) || norm(sub(b.1, a.1)) <= tol {
             return Some(());
         }
         let ways: &[Way] = if matches!(round.kind, Kind::Torus { .. }) { &[Way::Axis, Way::Tube] } else { &[Way::Axis] };
@@ -524,7 +532,8 @@ impl Sealed<'_> {
         // round it as far as the tolerance lets, or not at all)
         let poles = round.poles();
         let at_pole = |p: V3| poles.iter().any(|&q| norm(sub(p, q)) <= 2.0 * tol);
-        let pole = lp.iter().any(|&(e, fw)| self.edges.get(e).and_then(|e| self.vertex(if fw { e.start } else { e.end })).is_some_and(at_pole));
+        let pole =
+            self.watch.watched(lp).any(|&(e, fw)| self.edges.get(e).and_then(|e| self.vertex(if fw { e.start } else { e.end })).is_some_and(at_pole));
         if pole {
             return Wind { turns: [0; 2], pole, lost: false };
         }
@@ -535,8 +544,8 @@ impl Sealed<'_> {
         for &way in ways {
             let mut sum = 0.0;
             // the loop closed: its first point again at its end
-            let angles: Vec<f64> = pts.iter().chain(pts.first()).map(|&(p, _)| round.angle(way, p)).collect();
-            for w in angles.windows(2) {
+            let angles: Vec<f64> = self.watch.watched(pts.iter().chain(pts.first())).map(|&(p, _)| round.angle(way, p)).collect();
+            for w in self.watch.watched(angles.windows(2)) {
                 let d = wrap(w[1] - w[0]);
                 lost |= d.abs() > PI / 2.0;
                 sum += d;
@@ -567,7 +576,7 @@ impl Sealed<'_> {
         let eps = 1e-12;
         // the loop closed: its first point again at its end (the last use's end)
         let closing = (p0, usize::MAX);
-        for &(p, k) in pts.iter().skip(1).chain(std::iter::once(&closing)) {
+        for &(p, k) in self.watch.watched(pts.iter().skip(1).chain(std::iter::once(&closing))) {
             let d = wrap(round.angle(way, p) - un);
             let r = round.radius(way, p);
             let s = if d > eps {
@@ -609,16 +618,17 @@ impl Sealed<'_> {
     /// widened at its ends by the tolerance at the radius there.
     fn blocked(&self, round: &Round, way: Way, loops: &[Vec<(usize, bool)>], rims: &[usize], tol: f64) -> Option<Vec<Arc>> {
         let pad = |r: f64| if r > tol { (tol / r).min(PI) } else { PI };
+        let watch = self.watch;
         let mut arcs = Vec::new();
-        for (li, lp) in loops.iter().enumerate() {
+        for (li, lp) in watch.watched(loops.iter().enumerate()) {
             let pts = self.loop_points(lp, round, tol)?;
             let pieces = self.pieces(round, way, &pts, tol);
-            let ends = |p: &Piece, lo: f64, hi: f64| Arc::new(lo, hi, pad(p.r_at(lo)), pad(p.r_at(hi)));
+            let ends = |p: &Piece, lo: f64, hi: f64| Arc::new(lo, hi, pad(p.r_at(lo, watch)), pad(p.r_at(hi, watch)));
             if !rims.contains(&li) {
-                arcs.extend(pieces.iter().map(|p| ends(p, p.lo, p.hi)));
+                arcs.extend(watch.watched(&pieces).map(|p| ends(p, p.lo, p.hi)));
                 continue;
             }
-            for (i, p) in pieces.iter().enumerate() {
+            for (i, p) in watch.watched(pieces.iter().enumerate()) {
                 if p.still {
                     arcs.push(ends(p, p.lo, p.hi));
                     continue;
@@ -627,7 +637,7 @@ impl Sealed<'_> {
                     // round more than once on its own: the angles it covers twice
                     arcs.push(ends(p, p.lo, p.hi - TAU));
                 }
-                for q in pieces.iter().skip(i + 1).filter(|q| !q.still) {
+                for q in watch.watched(pieces.iter().skip(i + 1)).filter(|q| !q.still) {
                     // q moved by whole turns to lie over p, and a turn either side
                     let base = ((p.lo - q.lo) / TAU).round() * TAU;
                     for k in [-1.0, 0.0, 1.0] {
@@ -635,7 +645,7 @@ impl Sealed<'_> {
                         let (lo, hi) = (p.lo.max(q.lo + shift), p.hi.min(q.hi + shift));
                         // pieces meeting end to end touch at a point: not an overlap
                         if hi - lo > 1e-9 {
-                            let (r_lo, r_hi) = (p.r_at(lo).min(q.r_at(lo - shift)), p.r_at(hi).min(q.r_at(hi - shift)));
+                            let (r_lo, r_hi) = (p.r_at(lo, watch).min(q.r_at(lo - shift, watch)), p.r_at(hi, watch).min(q.r_at(hi - shift, watch)));
                             arcs.push(Arc::new(lo, hi, pad(r_lo), pad(r_hi)));
                         }
                     }
@@ -681,10 +691,7 @@ fn de_boor(knots: &[f64], p: usize, ctrl: &[V3], u: f64) -> Option<V3> {
     }
     let u = u.clamp(lo, hi);
     // the span k with knots[k] <= u < knots[k + 1], the last one at its end
-    let mut k = p;
-    while k + 1 < n && *knots.get(k + 1)? <= u {
-        k += 1;
-    }
+    let k = p + knots.get(p + 1..n)?.partition_point(|&x| x <= u);
     let mut d: Vec<V3> = (0..=p).map(|j| ctrl.get(j + k - p).copied()).collect::<Option<_>>()?;
     for r in 1..=p {
         for j in (r..=p).rev() {
@@ -705,10 +712,11 @@ impl Sealed<'_> {
         let Some(loops) = self.loops.get(fi) else { return Outcome::Plain };
         // each winding loop: its index, the angle it winds in, and its turns seen with the face's sense (+1: the face
         // lies on the side of its surface's growing v, a loop round the axis; or of lower u, a loop round the tube)
+        let watch = self.watch;
         let sense = if same_sense { 1 } else { -1 };
         let mut winding: Vec<(usize, Way, i64)> = Vec::new();
         let mut lost = false;
-        for (li, lp) in loops.iter().enumerate() {
+        for (li, lp) in watch.watched(loops.iter().enumerate()) {
             let wd = self.wind(round, lp, tol);
             if wd.lost {
                 lost = true;
@@ -728,7 +736,7 @@ impl Sealed<'_> {
             return if lost { Outcome::Left } else { Outcome::Plain };
         }
         let Some(&(_, way, _)) = winding.first() else { return Outcome::Plain };
-        if lost || winding.iter().any(|&(_, w, s)| s.abs() != 1 || w != way) {
+        if lost || watch.watched(&winding).any(|&(_, w, s)| s.abs() != 1 || w != way) {
             return Outcome::Left;
         }
         let done = match *winding.as_slice() {
@@ -748,11 +756,11 @@ impl Sealed<'_> {
     /// The vertices loop `li` of face `fi` starts its uses at, each with its use, those it passes once.
     fn loop_vertices(&self, fi: usize, li: usize) -> Vec<(usize, usize)> {
         let Some(lp) = self.loops.get(fi).and_then(|l| l.get(li)) else { return vec![] };
-        let starts: Vec<usize> = lp.iter().filter_map(|&(e, fw)| self.edges.get(e).map(|e| if fw { e.start } else { e.end })).collect();
+        let starts: Vec<usize> = self.watch.watched(lp).filter_map(|&(e, fw)| self.edges.get(e).map(|e| if fw { e.start } else { e.end })).collect();
         let mut once: Vec<(usize, usize)> = Vec::new();
         let mut sorted = starts.clone();
         sorted.sort_unstable();
-        for (k, &v) in starts.iter().enumerate() {
+        for (k, &v) in self.watch.watched(starts.iter().enumerate()) {
             let lo = sorted.partition_point(|&x| x < v);
             if sorted.get(lo + 1) != Some(&v) {
                 once.push((k, v));
@@ -770,9 +778,9 @@ impl Sealed<'_> {
     fn circle_axes(&self, fi: usize, round: &Round, tol: f64) -> Vec<V3> {
         let mut out: Vec<V3> = Vec::new();
         let parallel = |a: V3, b: V3| norm(cross(a, b)) <= 1e-9;
-        for lp in self.loops.get(fi).map_or(&[][..], |l| l.as_slice()) {
+        for lp in self.watch.watched(self.loops.get(fi).map_or(&[][..], |l| l.as_slice())) {
             let mut axis: Option<V3> = None;
-            for &(ei, _) in lp {
+            for &(ei, _) in self.watch.watched(lp) {
                 let curve = self.edges.get(ei).and_then(|e| self.curves.get(e.curve)).map(Src::curve);
                 let Some(EdgeCurve::Circle { frame, .. }) = curve else {
                     axis = None;
@@ -787,7 +795,7 @@ impl Sealed<'_> {
             }
             if let Some(z) = axis
                 && !parallel(z, round.z)
-                && !out.iter().any(|&a| parallel(a, z))
+                && !self.watch.watched(&out).any(|&a| parallel(a, z))
             {
                 out.push(z);
             }
@@ -800,11 +808,11 @@ impl Sealed<'_> {
     fn crossing(&self, fi: usize, li: usize, round: &Round, way: Way, at: f64) -> Option<Meet> {
         let lp = self.loops.get(fi)?.get(li)?;
         let off = |p: V3| wrap(round.angle(way, p) - at);
-        for &(ei, _) in lp {
+        for &(ei, _) in self.watch.watched(lp) {
             let e = self.edges.get(ei)?;
             let ts = self.ts(e);
             let mut prev: Option<(f64, f64)> = None;
-            for &t in &ts {
+            for &t in self.watch.watched(&ts) {
                 let f = off(self.at(e, t)?);
                 if let Some((t0, f0)) = prev
                     && (f0 <= 0.0) != (f <= 0.0)
@@ -846,7 +854,7 @@ impl Sealed<'_> {
         let e = self.edges.get(m.edge)?;
         for v in [e.start, e.end] {
             if norm(sub(self.vertex(v)?, m.p)) <= w.tol {
-                return self.loop_vertices(fi, li).iter().any(|&(_, x)| x == v).then(|| self.seated(v, m.p));
+                return self.watch.watched(self.loop_vertices(fi, li)).any(|(_, x)| x == v).then(|| self.seated(v, m.p));
             }
         }
         Some(if self.movable(fi, li, w) { End::Move(m) } else { End::Split(m) })
@@ -911,11 +919,12 @@ impl Sealed<'_> {
                 self.edges.push(next);
                 // every face using the edge: both parts, in order
                 let faces = w.faces_of.get(m.edge).cloned().unwrap_or_default();
+                let watch = self.watch;
                 for &f in &faces {
-                    for lp in self.loops.get_mut(f).into_iter().flatten() {
-                        if lp.iter().any(|&(x, _)| x == m.edge) {
-                            *lp = lp
-                                .iter()
+                    for lp in watch.watched(self.loops.get_mut(f).into_iter().flatten()) {
+                        if watch.watched(&*lp).any(|&(x, _)| x == m.edge) {
+                            *lp = watch
+                                .watched(&*lp)
                                 .flat_map(|&(x, fw)| match (x == m.edge, fw) {
                                     (false, _) => vec![(x, fw)],
                                     (true, true) => vec![(x, true), (ne, true)],
@@ -949,16 +958,16 @@ impl Sealed<'_> {
     /// Loop `li` of face `fi` started at its use that starts at vertex `v`.
     fn rotated(&self, fi: usize, li: usize, v: usize) -> Option<Vec<(usize, bool)>> {
         let lp = self.loops.get(fi)?.get(li)?;
-        let k = lp.iter().position(|&(e, fw)| self.edges.get(e).is_some_and(|e| (if fw { e.start } else { e.end }) == v))?;
-        Some(lp.iter().skip(k).chain(lp.iter().take(k)).copied().collect())
+        let k = self.watch.watched(lp).position(|&(e, fw)| self.edges.get(e).is_some_and(|e| (if fw { e.start } else { e.end }) == v))?;
+        Some(self.watch.watched(lp.iter().skip(k).chain(lp.iter().take(k))).copied().collect())
     }
 
     /// The middle of the widest range of angles no arc blocks; None when they block all.
-    fn widest_clear(arcs: &[Arc], fallback: f64) -> Option<f64> {
+    fn widest_clear(&self, arcs: &[Arc], fallback: f64) -> Option<f64> {
         if arcs.is_empty() {
             return Some(fallback);
         }
-        if arcs.iter().any(|a| a.len >= TAU) {
+        if self.watch.watched(arcs).any(|a| a.len >= TAU) {
             return None;
         }
         // walk once round from the first arc's start, the arcs in order: a gap wherever the next starts past all
@@ -968,7 +977,7 @@ impl Sealed<'_> {
         let start = sorted.first()?.lo;
         let mut reach = start;
         let mut best: Option<(f64, f64)> = None;
-        let gaps = sorted.iter().map(|a| (a.lo, a.lo + a.len)).chain(std::iter::once((start + TAU, start + TAU)));
+        let gaps = self.watch.watched(&sorted).map(|a| (a.lo, a.lo + a.len)).chain(std::iter::once((start + TAU, start + TAU)));
         for (lo, hi) in gaps {
             if lo > reach && best.is_none_or(|b| lo - reach > b.1 - b.0) {
                 best = Some((reach, lo));
@@ -989,25 +998,26 @@ impl Sealed<'_> {
             // along the axis the face lies above `from` and below `to`
             let mean = |li: usize| -> Option<f64> {
                 let vs = self.loop_points(loops.get(li)?, round, tol)?;
-                Some(vs.iter().map(|&(p, _)| round.height(p)).sum::<f64>() / vs.len().max(1) as f64)
+                Some(self.watch.watched(&vs).map(|&(p, _)| round.height(p)).sum::<f64>() / vs.len().max(1) as f64)
             };
             if mean(from)? >= mean(to)? {
                 return None;
             }
         }
         let arcs = self.blocked(round, way, &loops, &[from, to], tol)?;
-        let clear = |a: f64| !arcs.iter().any(|x| x.holds(a));
+        let watch = self.watch;
+        let clear = |a: f64| !watch.watched(&arcs).any(|x| x.holds(a));
         let angle = |s: &Self, v: usize| s.vertex(v).map(|p| round.angle(way, p));
         let (vf, vt) = (self.loop_vertices(fi, from), self.loop_vertices(fi, to));
         // 1. a vertex of each on one closing line
         let mut pick: Option<(End, End, f64)> = None;
-        'pairs: for &(_, a) in &vf {
+        'pairs: for &(_, a) in watch.watched(&vf) {
             let (Some(pa), Some(ua)) = (self.vertex(a), angle(self, a)) else { continue };
             if !clear(ua) {
                 continue;
             }
             let r = round.radius(way, pa);
-            for &(_, b) in &vt {
+            for &(_, b) in watch.watched(&vt) {
                 let (Some(pb), Some(ub)) = (self.vertex(b), angle(self, b)) else { continue };
                 let d = wrap(ub - ua);
                 if d.abs() * r <= tol && clear(ub) && norm(sub(pa, pb)) > tol {
@@ -1027,7 +1037,7 @@ impl Sealed<'_> {
                         continue;
                     }
                     let vs = if src == from { &vf } else { &vt };
-                    for &(_, v) in vs {
+                    for &(_, v) in watch.watched(vs) {
                         let (Some(p), Some(u)) = (self.vertex(v), angle(self, v)) else { continue };
                         if !clear(u) {
                             continue;
@@ -1049,7 +1059,7 @@ impl Sealed<'_> {
         // 3. both where the widest clear range's middle crosses them
         if pick.is_none() {
             let fallback = vf.first().and_then(|&(_, v)| angle(self, v)).map_or(0.0, |u| u + PI);
-            let u = Self::widest_clear(&arcs, fallback)?;
+            let u = self.widest_clear(&arcs, fallback)?;
             let mf = self.crossing(fi, from, round, way, u)?;
             let mt = self.crossing(fi, to, round, way, u)?;
             if norm(sub(mf.p, mt.p)) <= tol {
@@ -1090,7 +1100,7 @@ impl Sealed<'_> {
             Kind::Cone(apex) => {
                 // a loop round a cone's axis parts its nappe into the disc round the apex and the rest, out to no
                 // end: the face is the disc, on the side of the loop the apex is on
-                let mean = pts.iter().map(|&(p, _)| round.height(p)).sum::<f64>() / pts.len().max(1) as f64;
+                let mean = self.watch.watched(&pts).map(|&(p, _)| round.height(p)).sum::<f64>() / pts.len().max(1) as f64;
                 if (round.height(apex) - mean) * s as f64 <= 0.0 {
                     return None;
                 }
@@ -1100,13 +1110,14 @@ impl Sealed<'_> {
             _ => return None,
         };
         let arcs = self.blocked(round, Way::Axis, &loops, &[li], tol)?;
-        let clear = |a: f64| !arcs.iter().any(|x| x.holds(a));
+        let watch = self.watch;
+        let clear = |a: f64| !watch.watched(&arcs).any(|x| x.holds(a));
         // the clear vertex farthest from the axis, where the loop's angle turns slowest (the first of those as far
         // within the tolerance): a seam beside a stretch that swings round close to the pole is one a reader may
         // not follow
         let mut pick: Option<(End, f64)> = None;
         let mut far = f64::NEG_INFINITY;
-        for &(_, v) in &self.loop_vertices(fi, li) {
+        for (_, v) in watch.watched(self.loop_vertices(fi, li)) {
             let Some(p) = self.vertex(v) else { continue };
             let (u, r) = (round.angle(Way::Axis, p), round.radius(Way::Axis, p));
             if clear(u) && norm(sub(p, pole)) > tol && r > far + tol {
@@ -1116,7 +1127,7 @@ impl Sealed<'_> {
         }
         if pick.is_none() {
             let fallback = pts.first().map_or(0.0, |&(p, _)| round.angle(Way::Axis, p));
-            let u = Self::widest_clear(&arcs, fallback)?;
+            let u = self.widest_clear(&arcs, fallback)?;
             let m = self.crossing(fi, li, round, Way::Axis, u)?;
             pick = Some((self.end_at(fi, li, m, w)?, u));
         }

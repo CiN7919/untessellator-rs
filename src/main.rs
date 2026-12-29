@@ -48,7 +48,7 @@ Options:
                     checks fail) is not written: the rest is, the reasons are said, and the exit code is 4. A mesh
                     that is no solid (open, not manifold, a body enclosing no volume) is refused first, before
                     painting, its defects counted, and nothing is written. The solid is checked as it is built
-                    (the B-rep check): its file is read back and checked. Refused with edges shorter than its
+                    (the B-rep check), as its file would read back. Refused with edges shorter than its
                     tolerance, it states a finer one where that makes it valid. Otherwise the faces on surfaces at
                     its defects are given up (left as facets) and it is built again, round by round, while the
                     checks blame faces
@@ -430,34 +430,25 @@ fn run(
     let mut blockers: Vec<String> = Vec::new();
     if solid {
         // bodies painted apart are built apart, each at its own tolerance, unless one alone is refused; checked
-        // (step 8), the file the check judged of the solid it returns is the solid's where it was built whole
-        let judge = untessellator::step::StepJudge::new(stem);
-        let judged = |b: &untessellator::brep::Brep| judge.judge(b);
+        // (step 8) in memory, round by round
         let solid_built = if let Some(budget) = brep_check {
-            pipeline::solid_checked(&mesh, &painted, &bodies, (&judged, budget), &watch).map(|(b, whole, done)| (b, whole, Some(done)))
+            pipeline::solid_checked(&mesh, &painted, &bodies, budget, &watch).map(|(b, whole, done)| (b, whole, Some(done)))
         } else {
             pipeline::solid(&mesh, &painted, &bodies, &watch).map(|(b, whole)| (b, whole, None))
         };
         match solid_built {
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Ok((b, whole, done)) => {
-                let last = done.filter(|d| d.judged_whole).and_then(|d| judge.take(d.checked.kept));
-                let (text, seams, omitted, verdict) = match last {
-                    Some((w, v)) => (w.text, w.seams, w.omitted, Some(v)),
-                    None => {
-                        let (text, seams, omitted) = untessellator::step::write_reported(&b, stem);
-                        (text, seams, omitted, None)
-                    }
-                };
+                let (text, seams, omitted) = untessellator::step::write_reported(&b, stem);
                 // the solid as the file holds it, read back from the text, measured and checked before it is
-                // written (the check's verdict, where it judged this file); allowed whatever it is and told
-                // nothing, it is read back and measured alone, not checked
-                let (model, measured, checks) = if allow_invalid && quiet && verdict.is_none() {
+                // written, whatever the check found of it in memory; not asked to check it, allowed whatever it is
+                // and told nothing, it is read back and measured alone
+                let (model, measured, checks) = if allow_invalid && quiet && done.is_none() {
                     let model = untessellator::step::read(&text);
                     let measured = model.as_ref().map(untessellator::step::measure).map_err(Clone::clone);
                     (model, measured, None)
                 } else {
-                    let v = verdict.unwrap_or_else(|| untessellator::step::judge(&text, &omitted));
+                    let v = untessellator::step::judge(&text, &omitted);
                     blockers = v.blockers;
                     let measured = match (&v.model, v.measure) {
                         (Err(e), _) => Err(e.clone()),
@@ -475,7 +466,7 @@ fn run(
                     let voids: usize = m.bodies.iter().map(|b| b.shells.iter().filter(|s| s.void).count()).sum();
                     (c, m.bodies.len(), voids)
                 });
-                built = Some((b, seams, omitted, measured, checked, whole, done.map(|d| d.checked)));
+                built = Some((b, seams, omitted, measured, checked, whole, done));
             }
             Err(e) => failed = Some(format!("no solid: {e}")),
         }

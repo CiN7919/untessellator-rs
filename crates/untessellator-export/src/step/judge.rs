@@ -10,8 +10,9 @@
 
 use super::Omitted;
 use super::checks::{Checks, check};
-use super::measure::{Measure, measure};
+use super::measure::{Measure, measure, record};
 use super::read::{Model, read};
+use untessellator_core::solid::Part;
 
 /// A STEP file as read back, measured and checked, and why it is no valid solid.
 #[derive(Clone, Debug)]
@@ -44,58 +45,19 @@ pub fn judge(text: &str, omitted: &Omitted) -> Verdict {
         }
         Ok(m) => (Some(measure(m)), Some(check(m))),
     };
-    if let Some(ms) = &measured {
-        blockers.extend(measure_blockers(ms));
+    if let (Some(ms), Ok(m)) = (&measured, &model) {
+        blockers.extend(ms.gaps.blockers(|part| match part {
+            Part::Edge(e) => format!("edge #{}", record(&m.edge_records, e)),
+            Part::Face(f) => format!("face #{}", record(&m.face_records, f)),
+            Part::Vertex(v) => format!("vertex #{}", record(&m.vertex_records, v)),
+            Part::Body(b) => format!("body #{}", b.map_or(0, |b| record(&m.body_records, b))),
+        }));
     }
     if !omitted.is_empty() {
         blockers.push(format!("the file leaves out {omitted}"));
     }
     if let Some(c) = &checks {
-        let (defects, kinds) = c.failing();
-        if defects > 0 {
-            blockers.push(format!(
-                "the checks find {defects} {} of {kinds} {}",
-                if defects == 1 { "defect" } else { "defects" },
-                if kinds == 1 { "kind" } else { "kinds" }
-            ));
-        }
+        blockers.extend(c.blocker());
     }
     Verdict { model, measure: measured, checks, blockers }
-}
-
-/// What the measure finds that makes the file no solid: no body, bodies not closed, the largest gap of a vertex from
-/// its edge's curve and of an edge from its face's surface where past the tolerance.
-fn measure_blockers(ms: &Measure) -> Vec<String> {
-    let mut out = Vec::new();
-    if ms.bodies.is_empty() {
-        out.push("read back with no body".to_string());
-        return out;
-    }
-    let open: Vec<_> = ms.bodies.iter().filter(|b| !b.closed).collect();
-    if !open.is_empty() {
-        let edges: usize = open.iter().map(|b| b.open_edges).sum();
-        out.push(format!(
-            "{} not closed ({edges} {} not used once each way)",
-            match (open.len(), ms.bodies.len()) {
-                (_, 1) => "the body is".to_string(),
-                (1, all) => format!("1 of {all} bodies is"),
-                (n, all) => format!("{n} of {all} bodies are"),
-            },
-            if edges == 1 { "edge" } else { "edges" }
-        ));
-    }
-    let worst = |gap: fn(&super::measure::BodyMeasure) -> f64| ms.bodies.iter().map(gap).fold(0.0, f64::max);
-    let (vertex, edge) = (worst(|b| b.vertex_gap), worst(|b| b.edge_gap));
-    if vertex > ms.tolerance {
-        out.push(format!("a vertex {vertex:.3e} mm from its edge's end, past the file's tolerance {:.1e} mm", ms.tolerance));
-    }
-    if edge > ms.tolerance {
-        let at = ms.bodies.iter().find(|b| b.edge_gap == edge).and_then(|b| b.edge_gap_at);
-        let at = at.map_or(String::new(), |(e, f, p)| {
-            let e = e.map_or(String::new(), |e| format!("edge #{e} of "));
-            format!(": {e}face #{f} at ({:.4}, {:.4}, {:.4})", p[0], p[1], p[2])
-        });
-        out.push(format!("an edge {edge:.3e} mm from its face's surface, past the file's tolerance {:.1e} mm{at}", ms.tolerance));
-    }
-    out
 }

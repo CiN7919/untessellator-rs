@@ -58,11 +58,12 @@ impl Checks {
 
     /// How many of each kind.
     pub fn counts(&self) -> BTreeMap<DefectKind, usize> {
-        let mut out = BTreeMap::new();
-        for d in &self.defects {
-            *out.entry(d.kind).or_default() += 1;
-        }
-        out
+        solid::checks::counts(self.defects.iter().map(|d| d.kind))
+    }
+
+    /// Why the defects make it no valid solid, in a line; None where none of them fails one.
+    pub fn blocker(&self) -> Option<String> {
+        solid::checks::blocker(&self.counts())
     }
 
     /// The defects that fail a solid, and how many kinds of them (none: [`Checks::valid`]).

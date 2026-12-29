@@ -11,13 +11,13 @@ fn of(b: &brep::Brep) -> Model {
 }
 
 /// A test part's solid, the part moved `by` first.
-fn part(name: &str, by: [f64; 3]) -> Model {
+fn part(name: &str, by: [f64; 3]) -> brep::Brep {
     let moved =
         stl::load(&testdata().join(format!("{name}.stl"))).unwrap().chunks(3).flat_map(|c| [c[0] + by[0], c[1] + by[1], c[2] + by[2]]).collect();
     let mesh = Mesh::new(moved).unwrap();
     let regions = painting::surfaces(&mesh, &Watch::none()).unwrap();
     let painted = painting::painted(&mesh, &regions, &Watch::none()).unwrap();
-    of(&brep::build(&mesh, &painted).unwrap())
+    brep::build(&mesh, &painted).unwrap()
 }
 
 /// Two models as one, of both one's bodies and the other's.
@@ -43,9 +43,9 @@ fn joined(mut a: Model, b: Model) -> Model {
     a
 }
 
-/// The models the checks are watched and counted on: curved parts, one of many flat faces, two bodies through each
-/// other, and one with faces on B-splines.
-pub fn all() -> Vec<(&'static str, Model)> {
+/// The solids the checks are watched and counted on: curved parts, one with seams among them, one of many flat faces, and
+/// one with faces on B-splines.
+pub fn solids() -> Vec<(&'static str, brep::Brep)> {
     let faceted = gridded::strips(16, 3, 0.5);
     let waved = patched::waved(&patched::wave, 24);
     let top = vec![(waved.facets(patched::Side::Top, |_| true), patched::Paint::Patch, patched::plane(patched::Side::Top))];
@@ -53,8 +53,16 @@ pub fn all() -> Vec<(&'static str, Model)> {
     vec![
         ("SampleBracket", part("SampleBracket", [0.0; 3])),
         ("countersunk-plate", part("countersunk-plate", [0.0; 3])),
-        ("many flat faces", of(&brep::build(&faceted, &gridded::unpainted(&faceted)).unwrap())),
-        ("two bodies", joined(part("countersunk-plate", [0.0; 3]), part("countersunk-plate", [3.7, 2.3, 1.1]))),
-        ("a freeform face", of(&brep::build(&waved.mesh, &painted).unwrap())),
+        ("ball-seat", part("ball-seat", [0.0; 3])),
+        ("many flat faces", brep::build(&faceted, &gridded::unpainted(&faceted)).unwrap()),
+        ("a freeform face", brep::build(&waved.mesh, &painted).unwrap()),
     ]
+}
+
+/// Their models, and one of two bodies through each other.
+pub fn all() -> Vec<(&'static str, Model)> {
+    let mut out: Vec<_> = solids().iter().map(|(name, b)| (*name, of(b))).collect();
+    let plate = |by| of(&part("countersunk-plate", by));
+    out.push(("two bodies", joined(plate([0.0; 3]), plate([3.7, 2.3, 1.1]))));
+    out
 }

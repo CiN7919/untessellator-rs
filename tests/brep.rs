@@ -99,6 +99,7 @@ fn solid(positions: Vec<f64>) -> Result<brep::Brep, String> {
     let b = brep::build(&mesh, &painted)?;
     assert_eq!(b.faults(&Watch::none()).unwrap(), vec![], "the solid built has faults");
     read_back(&b).unwrap_or_else(|e| panic!("the STEP written reads back otherwise: {e}"));
+    assert_eq!(common::filed::differs(&b), None);
     Ok(b)
 }
 
@@ -1145,6 +1146,7 @@ fn built(soup: &Soup, surfaces: &[Option<Surface>]) -> Result<brep::Brep, String
     let b = brep::build(&soup.mesh(), &hand(&soup.labels, surfaces))?;
     assert_eq!(b.faults(&Watch::none()).unwrap(), vec![], "the solid built has faults");
     read_back(&b).unwrap_or_else(|e| panic!("the STEP written reads back otherwise: {e}"));
+    assert_eq!(common::filed::differs(&b), None);
     Ok(b)
 }
 
@@ -3883,6 +3885,7 @@ fn merged_solid(mesh: &Mesh, painted: &painting::Painted) -> brep::Brep {
 fn close_solid(b: brep::Brep) -> brep::Brep {
     assert_eq!(b.faults(&Watch::none()).unwrap(), vec![], "the solid built has faults");
     read_back(&b).unwrap_or_else(|e| panic!("the STEP written reads back otherwise: {e}"));
+    assert_eq!(common::filed::differs(&b), None);
     b
 }
 
@@ -3901,6 +3904,7 @@ fn closest(b: &brep::Brep) -> f64 {
 fn failing(b: &brep::Brep) -> std::collections::BTreeMap<&'static str, usize> {
     let (text, _, omitted) = step::write_reported(b, "merged");
     let v = step::judge(&text, &omitted);
+    assert_eq!((common::filed::differs(b), judged(b).valid), (None, v.valid()));
     let mut kinds = std::collections::BTreeMap::new();
     for d in v.checks.as_ref().map_or(&[][..], |c| &c.defects[..]).iter().filter(|d| d.kind.fails()) {
         *kinds.entry(d.kind.name()).or_insert(0) += 1;
@@ -4103,6 +4107,7 @@ fn every_record_of_a_file_names_its_faces() {
         let b = brep::build(&mesh, &painted).unwrap();
         let w = step::write_mapped(&b, name);
         assert!(w.omitted.is_empty(), "{name}");
+        assert_eq!(common::filed::differs(&b), None, "{name}");
         let m = step::read(&w.text).unwrap();
         let mut seen = vec![0usize; b.faces.len()];
         for (f, &record) in m.faces.iter().zip(&m.face_records) {
@@ -4150,7 +4155,7 @@ fn checked_by(
         let blames = blames(b);
         brep::Judged { valid: blames.is_empty(), blames, line: "made".into() }
     };
-    let check = brep::Check::new(&judge, budget, "8");
+    let check = brep::Check::by(&judge, budget, "8");
     brep::build_checked(mesh, painted, &check, &Watch::none()).unwrap()
 }
 
@@ -4306,27 +4311,28 @@ fn apart_checked(m: &Mesh, painted: &painting::Painted, check: &brep::Check) -> 
     brep::build_apart_checked(painted, &[body], check, &Watch::none()).unwrap()
 }
 
+/// The core's verdict on the solid in memory.
+fn judged(b: &brep::Brep) -> brep::Judged {
+    untessellator::solid::judge::judge(b, &Watch::none()).unwrap()
+}
+
 /// Edges shorter than the solid's tolerance (a strip's ends, 1.5 and 0.6 x the mesh's): the same solid is valid
-/// stating a tolerance under them, and no face is given up; the judge's last file is that solid's.
+/// stating a tolerance under them, and no face is given up; its file is valid.
 #[test]
 fn a_solid_with_edges_shorter_than_its_tolerance_states_a_finer_one() {
     for share in [1.5, 0.6] {
         let (m, painted) = a_strip_on_the_top(share, 1e-3);
         let plain = brep::build(&m, &painted).unwrap();
-        let j = step::StepJudge::new("made");
-        assert!(!j.judge(&plain).valid);
-        let j = step::StepJudge::new("made");
-        let judge = |b: &brep::Brep| j.judge(b);
-        let check = brep::Check::new(&judge, brep::CHECK_BUDGET, "8");
+        assert!(!judged(&plain).valid);
+        let check = brep::Check::new(brep::CHECK_BUDGET, "8");
         let (b, c) = brep::build_checked(&m, &painted, &check, &Watch::none()).unwrap();
         assert_eq!((c.rounds, c.given_up, c.ended, c.kept, b.demoted), (1, 0, brep::Ended::Clean, true, plain.demoted));
         assert_eq!(b.surface_faces(), plain.surface_faces());
         let ends = |e: &brep::Edge| norm(sub(b.vertices[e.start], b.vertices[e.end]));
         let least = b.edges.iter().filter(|e| e.start != e.end).map(ends).fold(f64::INFINITY, f64::min);
         assert!(b.tolerance < least && b.tolerance > 0.8 * least && b.tolerance < plain.tolerance, "{} {least} {}", b.tolerance, plain.tolerance);
-        let (written, verdict) = j.take(c.kept).unwrap();
+        let verdict = step::judge(&step::write(&b, "made"), &Default::default());
         assert!(verdict.valid(), "{verdict:?}");
-        assert_eq!(written.text, step::write(&b, "made"));
         // the solid is the one first built but for the tolerance it states
         assert_eq!(step::write(&brep::Brep { tolerance: plain.tolerance, ..b }, "made"), step::write(&plain, "made"));
     }
@@ -4343,7 +4349,7 @@ fn a_finer_tolerance_that_repairs_nothing_is_not_kept() {
         judged.borrow_mut().push(b.tolerance);
         brep::Judged { valid: false, blames: Vec::new(), line: "made".into() }
     };
-    let check = brep::Check::new(&judge, 0.5, "8");
+    let check = brep::Check::by(&judge, 0.5, "8");
     let (b, c) = brep::build_checked(&m, &painted, &check, &Watch::none()).unwrap();
     assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (1, 0, brep::Ended::NothingToGiveUp, false));
     assert_eq!((b.tolerance, judged.borrow().len()), (plain.tolerance, 2));
@@ -4356,32 +4362,27 @@ fn a_finer_tolerance_that_repairs_nothing_is_not_kept() {
 
 /// A solid whose file the checks refuse (a strip a little wider than the tolerance, on a plane of its own: its
 /// corners at either end lie closer than the checks' tolerance, vertices that coincide) is repaired by the check
-/// through the STEP judge, where no finer tolerance may be stated (built apart): the strip is given up as facets, and the file is valid; the judge keeps the last round's
-/// file and verdict.
+/// where no finer tolerance may be stated (built apart): the strip is given up as facets, and the file is valid.
 #[test]
 fn a_solid_the_checks_refuse_is_repaired_by_giving_up_a_face() {
     let (m, painted) = a_strip_on_the_top(1.5, 1e-3);
     let plain = brep::build(&m, &painted).unwrap();
-    let j = step::StepJudge::new("made");
-    let first = j.judge(&plain);
+    let first = judged(&plain);
     assert!(!first.blames.is_empty() && first.line.starts_with("the checks find"), "{}", first.line);
-    let judge = |b: &brep::Brep| j.judge(b);
-    let check = brep::Check::new(&judge, brep::CHECK_BUDGET, "8");
+    let check = brep::Check::new(brep::CHECK_BUDGET, "8");
     let (b, c) = apart_checked(&m, &painted, &check);
     assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (2, 1, brep::Ended::Clean, true));
     assert!(c.share() > 0.0 && c.share() < brep::CHECK_BUDGET, "{}", c.share());
     assert_eq!((plain.surface_faces(), b.surface_faces()), (8, 7));
     let [d] = &b.demotions[..] else { panic!("{:?}", b.demotions) };
     assert!(matches!(&d.reason, brep::Reason::Check(k) if first.blames.iter().any(|x| &x.kind == k)), "{:?}", d.reason);
-    let (written, verdict) = j.take(c.kept).unwrap();
+    let written = step::write(&b, "made");
+    let verdict = step::judge(&written, &Default::default());
     assert!(verdict.valid(), "{verdict:?}");
-    assert_eq!(written.text, step::write(&b, "made"));
-    assert_ne!(written.text, step::write(&plain, "made"));
+    assert_ne!(written, step::write(&plain, "made"));
     close_solid(b);
     // with no budget the strip may not go: the solid as first built, refused
-    let j = step::StepJudge::new("made");
-    let judge = |b: &brep::Brep| j.judge(b);
-    let check = brep::Check::new(&judge, 0.0, "8");
+    let check = brep::Check::new(0.0, "8");
     let (b, c) = apart_checked(&m, &painted, &check);
     assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (1, 0, brep::Ended::Budget, false));
     assert_eq!(step::write(&b, "made"), step::write(&plain, "made"));
@@ -4392,17 +4393,13 @@ fn a_solid_the_checks_refuse_is_repaired_by_giving_up_a_face() {
 #[test]
 fn a_strip_narrower_than_the_tolerance_given_up_stays_refused() {
     let (m, painted) = a_strip_on_the_top(0.6, 1e-3);
-    let j = step::StepJudge::new("made");
-    let judge = |b: &brep::Brep| j.judge(b);
-    let check = brep::Check::new(&judge, 0.05, "8");
+    let check = brep::Check::new(0.05, "8");
     let (b, c) = apart_checked(&m, &painted, &check);
     assert_eq!((c.given_up, c.ended, c.kept), (1, brep::Ended::Budget, false));
     // not repaired: the solid and its file as first built, the unchecked ones
     let plain = step::write(&brep::build(&m, &painted).unwrap(), "made");
     assert_eq!(step::write(&b, "made"), plain);
-    let (written, verdict) = j.take(c.kept).unwrap();
-    assert!(!verdict.valid());
-    assert_eq!(written.text, plain);
+    assert!(!step::judge(&plain, &Default::default()).valid());
 }
 
 /// A box whose top is unpainted facets, with a patch of them finer than the solid's tolerance (a grid of cells
@@ -4442,7 +4439,7 @@ fn a_solid_not_valid_with_nothing_blamed_is_not_kept() {
         Some(f) => brep::Judged { valid: false, blames: vec![blamed("loop-open", vec![f], vec![])], line: "made".into() },
         None => brep::Judged { valid: false, blames: Vec::new(), line: "not closed".into() },
     };
-    let check = brep::Check::new(&judge, 0.5, "8");
+    let check = brep::Check::by(&judge, 0.5, "8");
     let (b, c) = brep::build_checked(&mesh, &painted, &check, &Watch::none()).unwrap();
     assert_eq!((c.rounds, c.given_up, c.ended, c.kept, b.demoted), (2, 1, brep::Ended::NothingToGiveUp, false, 0));
     assert_eq!(step::write(&b, "a"), plain);
@@ -4557,12 +4554,12 @@ fn the_check_gives_up_faces_that_leave_the_mesh() {
         let plain = brep::build(&m, &painted).unwrap();
         let off = plain.off_mesh(&m, &none).unwrap();
         assert!(!off.is_empty(), "{around} x {up}: nothing to repair");
-        let (b, c) = brep::build_checked(&m, &painted, &brep::Check::new(&judge, 0.15, "8"), &none).unwrap();
+        let (b, c) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 0.15, "8"), &none).unwrap();
         assert_eq!((c.ended, c.kept, b.off_mesh(&m, &none).unwrap()), (brep::Ended::Clean, true, vec![]), "{around} x {up}");
         assert!(c.given_up > 0 && c.share() < 0.15, "{around} x {up}: {c:?}");
         let why = |d: &&brep::Demotion| matches!(&d.reason, brep::Reason::Check(k) if brep::Stray::NAMES.contains(&k.as_str()));
         assert_eq!(b.demotions.iter().filter(why).count(), c.given_up, "{around} x {up}");
-        let (b, c) = brep::build_checked(&m, &painted, &brep::Check::new(&judge, 0.0, "8"), &none).unwrap();
+        let (b, c) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 0.0, "8"), &none).unwrap();
         assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (1, 0, brep::Ended::Budget, false), "{around} x {up}");
         assert_eq!(step::write(&b, "a"), step::write(&plain, "a"), "{around} x {up}");
     }
@@ -4579,10 +4576,10 @@ fn the_first_valid_solid_is_kept_where_the_mesh_is_not_reached() {
         given.borrow_mut().push(b.demoted);
         brep::Judged { valid: given.borrow().len() > 1, blames: Vec::new(), line: "made".into() }
     };
-    let (_, all) = brep::build_checked(&m, &painted, &brep::Check::new(&judge, 1.0, "8"), &none).unwrap();
+    let (_, all) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 1.0, "8"), &none).unwrap();
     assert_eq!((all.rounds, all.given_up, all.ended), (3, 2, brep::Ended::Clean));
     given.borrow_mut().clear();
-    let (b, c) = brep::build_checked(&m, &painted, &brep::Check::new(&judge, 0.99 * all.share(), "8"), &none).unwrap();
+    let (b, c) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 0.99 * all.share(), "8"), &none).unwrap();
     assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (2, 1, brep::Ended::Budget, true));
     assert!(c.area > 0.0 && c.area < all.area);
     assert!(!b.off_mesh(&m, &none).unwrap().is_empty());
@@ -4597,7 +4594,7 @@ fn a_solid_stating_a_finer_tolerance_is_still_brought_onto_the_mesh() {
     let (m, painted) = common::gridded::painted_loft(96, 8, 0.3, 1e-2);
     let plain = brep::build(&m, &painted).unwrap();
     let judge = |b: &brep::Brep| brep::Judged { valid: b.tolerance < plain.tolerance, blames: Vec::new(), line: "made".into() };
-    let (b, c) = brep::build_checked(&m, &painted, &brep::Check::new(&judge, 0.5, "8"), &none).unwrap();
+    let (b, c) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 0.5, "8"), &none).unwrap();
     assert!(c.rounds > 1, "ended at the finer tolerance: {c:?}");
     assert_eq!((c.given_up, c.ended, c.kept, b.demoted), (0, brep::Ended::NothingToGiveUp, true, plain.demoted));
     assert!(b.tolerance < plain.tolerance && !b.off_mesh(&m, &none).unwrap().is_empty());

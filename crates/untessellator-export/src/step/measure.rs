@@ -17,10 +17,11 @@
 //! closed-form solids in the tests.
 
 use super::read::{Body, Curve, Face, Loop, Model, Surface};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::f64::consts::{PI, TAU};
 use untessellator_core::geom::{V3, add, cross, dot, norm, normalize, perp, scale, sub};
-use untessellator_core::solid::curves::{Bbox, SAMPLES, anchored, at, breaks, directions, domain, param, run, tolerance, wrap};
+use untessellator_core::solid::curves::{Bbox, SAMPLES, at, breaks, directions, domain, wrap};
+use untessellator_core::solid::gaps::{BodyGaps, Followed, Gaps, gaps};
 use untessellator_core::solid::params::Param;
 use untessellator_core::watch::Watch;
 
@@ -45,6 +46,8 @@ pub struct Measure {
     /// The distance the gaps are judged by: the file's uncertainty, else 1e-6 of the model's size.
     pub tolerance: f64,
     pub bodies: Vec<BodyMeasure>,
+    /// The bodies' gaps as the core finds them, their parts by the model's indices.
+    pub gaps: Gaps,
 }
 
 /// One body's measure, in millimetres.
@@ -129,25 +132,24 @@ impl Measure {
 /// The points the measure samples along each edge of the model (its curve from its start vertex to its end, each
 /// smooth piece at SAMPLES points); none for an edge whose run along its curve is not found.
 pub fn edge_points(m: &Model) -> Vec<Vec<V3>> {
-    let watch = Watch::none();
-    m.edges
-        .iter()
-        .map(|e| {
-            let c = anchored(m, e);
-            run(m, e, &c, &watch).map(|r| sample(&c, &r, &watch)).unwrap_or_default()
-        })
-        .collect()
+    followed(m, &Watch::none()).samples
 }
 
 /// Every body's measure.
 pub fn measure(m: &Model) -> Measure {
     let watch = Watch::none();
-    let curves: Vec<Curve> = m.edges.iter().map(|e| anchored(m, e)).collect();
-    let runs: Vec<Result<Vec<(f64, f64)>, String>> = m.edges.iter().zip(&curves).map(|(e, c)| run(m, e, c, &watch)).collect();
-    let samples: Vec<Vec<V3>> = curves.iter().zip(&runs).map(|(c, r)| r.as_ref().map(|r| sample(c, r, &watch)).unwrap_or_default()).collect();
-    let (tolerance, _) = tolerance(m, &watch);
-    let cx = Cx { m, g: Gauss::new(), curves, runs, samples, tol: tolerance, watch };
-    Measure { tolerance, bodies: m.bodies.iter().enumerate().map(|(i, b)| cx.body(b, record(&m.body_records, i))).collect() }
+    let along = followed(m, &watch);
+    let gaps = gaps(m, &along, &watch).expect("a watch that never says to stop");
+    let Followed { curves, runs, samples } = along;
+    let cx = Cx { m, g: Gauss::new(), curves, runs, samples, tol: gaps.tolerance, watch };
+    let bodies = m.bodies.iter().zip(&gaps.bodies).enumerate().map(|(i, (b, g))| cx.body(b, record(&m.body_records, i), g)).collect();
+    Measure { tolerance: gaps.tolerance, bodies, gaps }
+}
+
+/// The model's edges followed, by a watch that never says to stop.
+#[allow(clippy::expect_used, reason = "the watch never stops, and has no quota")]
+fn followed(m: &Model, watch: &Watch) -> Followed {
+    Followed::of(m, watch).expect("a watch that never says to stop")
 }
 
 /// The record of the thing at `i` of a list (0: none).
@@ -196,20 +198,20 @@ struct FaceSum {
 }
 
 impl Cx<'_> {
-    /// The body `b`, read from the record `id`.
-    fn body(&self, b: &Body, id: u64) -> BodyMeasure {
+    /// The body `b`, read from the record `id`, its gaps `g`.
+    fn body(&self, b: &Body, id: u64, g: &BodyGaps) -> BodyMeasure {
         let mut out = BodyMeasure {
             record: id,
             sheet: b.sheet,
             shells: b.shells.len(),
             voids: b.shells.iter().filter(|s| s.void).count(),
-            closed: !b.shells.is_empty(),
-            open_edges: 0,
+            closed: g.closed,
+            open_edges: g.open_edges,
             faces: BTreeMap::new(),
-            vertex_gap: 0.0,
-            edge_gap: 0.0,
-            edge_gap_at: None,
-            gap_unmeasured: 0,
+            vertex_gap: g.vertex_gap,
+            edge_gap: g.edge_gap,
+            edge_gap_at: g.edge_gap_at.map(|(e, f, p)| (e.and_then(|e| self.m.edge_records.get(e).copied()), record(&self.m.face_records, f), p)),
+            gap_unmeasured: g.unmeasured,
             face_panels: 0,
             bbox: None,
             area: Ok(0.0),
@@ -223,50 +225,26 @@ impl Cx<'_> {
             }
         };
         for sh in &b.shells {
-            let mut uses: HashMap<usize, (u32, u32)> = HashMap::new();
-            if sh.faces.is_empty() {
-                out.closed = false;
-            }
             for &(fi, turned) in &sh.faces {
-                let Some(f) = self.m.faces.get(fi) else {
-                    out.closed = false;
-                    continue;
-                };
+                let Some(f) = self.m.faces.get(fi) else { continue };
                 *out.faces.entry(f.surface.type_name()).or_default() += 1;
                 let id = record(&self.m.face_records, fi);
                 let lp = match self.loops(f) {
                     Ok(lp) => lp,
                     Err(e) => {
-                        out.closed = false;
-                        out.open_edges += 1;
                         let why = format!("face #{id}: {e}");
                         fail(&mut out.area, why.clone());
                         fail(&mut out.volume, why);
                         continue;
                     }
                 };
-                for &(e, fwd) in &lp.uses {
-                    let u = uses.entry(e).or_default();
-                    if fwd != turned {
-                        u.0 += 1;
-                    } else {
-                        u.1 += 1;
-                    }
+                for &(e, _) in &lp.uses {
                     if edges_seen.insert(e) {
-                        self.edge_into(e, &mut out.vertex_gap, &mut bbox);
+                        self.edge_into(e, &mut bbox);
                     }
                 }
                 for &p in &lp.points {
                     bbox.add(p);
-                }
-                match self.gap(f, &lp) {
-                    Some((g, at)) => {
-                        if g > out.edge_gap {
-                            out.edge_gap = g;
-                            out.edge_gap_at = at.map(|(e, p)| (e.and_then(|e| self.m.edge_records.get(e).copied()), id, p));
-                        }
-                    }
-                    None => out.gap_unmeasured += 1,
                 }
                 self.g.start();
                 let sum = self.face(f, &lp);
@@ -289,11 +267,6 @@ impl Cx<'_> {
                         fail(&mut out.volume, why);
                     }
                 }
-            }
-            let open = uses.values().filter(|&&u| u != (1, 1)).count();
-            out.open_edges += open;
-            if open > 0 {
-                out.closed = false;
             }
         }
         out.bbox = bbox.get();
@@ -354,67 +327,17 @@ impl Cx<'_> {
         Ok(out)
     }
 
-    /// The edge's vertices' distance from its curve, and its extent, into the body's.
-    fn edge_into(&self, e: usize, gap: &mut f64, bbox: &mut Bbox) {
+    /// The edge's vertices and its extent, into the body's box.
+    fn edge_into(&self, e: usize, bbox: &mut Bbox) {
         let (Some(edge), Some(curve)) = (self.m.edges.get(e), self.curves.get(e)) else { return };
         for v in [edge.start, edge.end] {
-            let Some(&p) = self.m.vertices.get(v) else { continue };
-            bbox.add(p);
-            if let Some((q, _)) = param(curve, p, &self.watch).and_then(|t| at(curve, t)) {
-                *gap = gap.max(norm(sub(p, q)));
+            if let Some(&p) = self.m.vertices.get(v) {
+                bbox.add(p);
             }
         }
         if let Some(Ok(run)) = self.runs.get(e) {
             extent(curve, run, bbox, &self.watch);
         }
-    }
-
-    /// The largest distance of the face's edges' sampled points from its surface, with the edge (none for a vertex
-    /// loop's vertex) and the point it is at; None for a surface that cannot be measured.
-    #[allow(clippy::type_complexity, reason = "a distance and where it is")]
-    fn gap(&self, f: &Face, lp: &Loops) -> Option<(f64, Option<(Option<usize>, V3)>)> {
-        let mut worst = (0.0f64, None);
-        let mut each = |d: &dyn Fn(V3) -> Option<f64>| -> Option<()> {
-            for &(e, _) in &lp.uses {
-                for &p in self.samples.get(e)? {
-                    let g = d(p)?;
-                    if g > worst.0 {
-                        worst = (g, Some((Some(e), p)));
-                    }
-                }
-            }
-            for &p in &lp.points {
-                let g = d(p)?;
-                if g > worst.0 {
-                    worst = (g, Some((None, p)));
-                }
-            }
-            Some(())
-        };
-        match (&f.surface, f.surface.analytic()) {
-            // a torus's points are r from its tube's centre circle, which meets each half-plane through the axis
-            // twice (at ±R from it): the nearer counts, as on a spindle torus's inner part it is the far one
-            (Surface::Torus { frame, major, minor }, _) => each(&|p| {
-                let d = sub(p, frame.origin);
-                let (z, rho) = (dot(d, frame.axis), norm(cross(d, frame.axis)));
-                Some(((rho - major).hypot(z) - minor).abs().min(((rho + major).hypot(z) - minor).abs()))
-            })?,
-            (_, Some(s)) => each(&|p| Some(s.distance(p).abs()))?,
-            (_, None) => {
-                // each point found from the last one's place on the surface (neighbours along an edge), the grid
-                // searched only where that lands farther than the placing tolerance (as `place` takes it: a file's
-                // uncertainty may be below what its coordinates hold)
-                let ps = Param::of(&f.surface)?;
-                let last = std::cell::Cell::new(None);
-                let near = self.tol.max(1e-3);
-                each(&|p| {
-                    let (u, v, d) = ps.invert(p, last.get(), near, &self.watch)?;
-                    last.set(Some((u, v)));
-                    Some(d)
-                })?
-            }
-        }
-        Some(worst)
     }
 
     /// The integral round the face's loops of `form(p, dp)` (each piece split where `cut` is crossed, see `split`).
@@ -914,27 +837,6 @@ impl Gauss {
         }
         Ok(total)
     }
-}
-
-/// Points along the edge's run (and at the run's ends).
-fn sample(c: &Curve, run: &[(f64, f64)], watch: &Watch) -> Vec<V3> {
-    let mut out = Vec::new();
-    for &(a, b) in run {
-        let mut ts = vec![a];
-        ts.extend(breaks(c, a, b, watch));
-        ts.push(b);
-        for w in ts.windows(2) {
-            for i in 0..SAMPLES {
-                if let Some((p, _)) = at(c, w[0] + (w[1] - w[0]) * i as f64 / SAMPLES as f64) {
-                    out.push(p);
-                }
-            }
-        }
-        if let Some((p, _)) = at(c, b) {
-            out.push(p);
-        }
-    }
-    out
 }
 
 /// The edge's extent into the box: its ends, a circle's extremes along each axis where its run reaches them, and

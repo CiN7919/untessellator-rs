@@ -46,7 +46,7 @@ use super::curves::{Bbox, SAMPLES, anchored, at, breaks, param, run, tolerance, 
 use super::params::Feet;
 use super::surfaces::{apex, bend, meet, off, polar, poles, segment_distance};
 use super::tree::Tree;
-use super::{BSplineCurve, Curve, Loop, Model, Surface};
+use super::{Curve, Loop, Model, Surface};
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
@@ -303,6 +303,39 @@ impl Checks {
     pub fn valid(&self) -> bool {
         !self.defects.iter().any(|d| d.kind.fails())
     }
+
+    /// How many of each kind.
+    pub fn counts(&self) -> BTreeMap<DefectKind, usize> {
+        counts(self.defects.iter().map(|d| d.kind))
+    }
+
+    /// Why the defects make it no valid solid, in a line; None where none of them fails one.
+    pub fn blocker(&self) -> Option<String> {
+        blocker(&self.counts())
+    }
+}
+
+/// How many of each kind there are among `kinds`.
+pub fn counts(kinds: impl Iterator<Item = DefectKind>) -> BTreeMap<DefectKind, usize> {
+    let mut out = BTreeMap::new();
+    for k in kinds {
+        *out.entry(k).or_default() += 1;
+    }
+    out
+}
+
+/// Why defects of these `counts` make a solid no valid one, in a line: how many of them fail it, of how many kinds. None
+/// where none does.
+pub fn blocker(counts: &BTreeMap<DefectKind, usize>) -> Option<String> {
+    let failing = || counts.iter().filter(|(k, _)| k.fails());
+    let (defects, kinds) = (failing().map(|(_, n)| n).sum::<usize>(), failing().count());
+    (defects > 0).then(|| {
+        format!(
+            "the checks find {defects} {} of {kinds} {}",
+            if defects == 1 { "defect" } else { "defects" },
+            if kinds == 1 { "kind" } else { "kinds" }
+        )
+    })
 }
 
 /// The defects of every body of the model, judged by its own tolerance, or by `tol` where one is given (in
@@ -380,15 +413,6 @@ struct Judged {
     charts: HashMap<usize, Chart>,
 }
 
-/// What a curve's copy holds beside itself.
-fn curve_bytes(c: &Curve) -> usize {
-    match c {
-        Curve::BSpline(BSplineCurve { control, weights, knots, .. }) => vec_bytes(control) + weights.as_ref().map_or(0, vec_bytes) + vec_bytes(knots),
-        Curve::Polyline(ps) => vec_bytes(ps),
-        _ => 0,
-    }
-}
-
 /// The points along an edge's run and its end: each smooth piece in `steps` steps, or as many more (up to STEPS) as
 /// keep the polygon through them within `sag` of the curve, so that two loops farther apart than that stay apart
 /// as polygons.
@@ -459,7 +483,7 @@ impl<'a> Ck<'a> {
         let mut curves: Vec<Curve> = Vec::with_capacity(m.edges.len());
         for e in watch.watched(&m.edges) {
             let c = anchored(m, e);
-            kept += size_of::<Curve>() + curve_bytes(&c);
+            kept += size_of::<Curve>() + c.bytes();
             curves.push(c);
             held.set(kept);
         }

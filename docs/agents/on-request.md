@@ -11,7 +11,7 @@ builds, and for `--record`, when asked: it builds both alike (only the files the
 neither rebuilds nor enters `.git`, and clones share builds and runs), runs the CLI once per part under `perf stat`
 (`ci/equivalence.sh`'s parts and hints, the classic and the NG flow, `PERF_ONLY` to filter; with `--solid` in
 `PERF_FLAGS` SolidCraft is never started, and a build that knows `--allow-invalid` is given it, so that both write
-every STEP file; a build with the B-rep check runs it, writing and checking the STEP file each round, so its solids'
+every STEP file; a build with the B-rep check runs it, judging the solid each round, so its solids'
 work on refused parts is not a like-for-like comparison with a build from before) and compares user-space instructions, branches and cycles, part by part
 and in total. Its reports go to `target/perf`.
 - **Noise floor**: the base runs twice, the work once. A part changed only beyond 3x the larger of its own two base

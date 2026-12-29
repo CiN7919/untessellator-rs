@@ -20,7 +20,7 @@
 
 use super::*;
 use std::collections::BTreeSet;
-use untessellator::step::{Omitted, StepJudge, Verdict};
+use untessellator::step::{Omitted, Verdict};
 use untessellator::watch::{Error, Watch, default_quota};
 use untessellator::{brep, pipeline};
 
@@ -116,22 +116,12 @@ fn status_of(dir: &Path, tol: Option<f64>) -> Result<Status, String> {
         Ok(done) => done,
         Err(e) => return Ok(Status::failed("error", kind_of(&e))),
     };
-    let judge = StepJudge::new("input");
-    let judged = |b: &brep::Brep| judge.judge(b);
-    let (b, last, given) = match pipeline::solid_checked(&done.mesh, &done.painted, &done.bodies, (&judged, brep::CHECK_BUDGET), &watch) {
-        Ok((b, _, c)) => {
-            let given = (c.checked.kept && c.checked.given_up > 0).then(|| (c.checked.given_up, c.checked.share()));
-            (b, if c.judged_whole { judge.take(c.checked.kept) } else { None }, given)
-        }
+    let (b, given) = match pipeline::solid_checked(&done.mesh, &done.painted, &done.bodies, brep::CHECK_BUDGET, &watch) {
+        Ok((b, _, c)) => (b, (c.kept && c.given_up > 0).then(|| (c.given_up, c.share()))),
         Err(e) => return Ok(Status::failed("error", kind_of(&e))),
     };
-    let (verdict, omitted) = match last {
-        Some((w, v)) => (v, w.omitted),
-        None => {
-            let (text, _, omitted) = untessellator::step::write_reported(&b, "input");
-            (untessellator::step::judge(&text, &omitted), omitted)
-        }
-    };
+    let (text, _, omitted) = untessellator::step::write_reported(&b, "input");
+    let verdict = untessellator::step::judge(&text, &omitted);
     let mut diag = others(&verdict, &omitted);
     let kinds = verdict.checks.as_ref().map(|c| c.counts()).unwrap_or_default();
     diag.extend(kinds.keys().filter(|k| k.fails() || k.warns()).map(|k| k.name().to_string()));

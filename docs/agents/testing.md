@@ -37,7 +37,8 @@ as one does, and fix it.
 5. The unit tests: every crate's, `tests/fits.rs` (each fitter recovers an exact primitive), `tests/explore/`
    (exploring on meshes made by `crates/untessellator-shapes`; known faults as ignored tests),
    `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, each STEP read back and measured by
-   `step::read` and `step::measure`; the B-rep check with a made judge, and a made solid the STEP judge repairs),
+   `step::read` and `step::measure`; the B-rep check with a made judge, and a made solid it repairs; each solid's model in
+   memory the one its file reads back as),
    `tests/memory.rs`, `tests/patch/` (patches), `tests/step_gate.rs` (the CLI's STEP gate: an invalid file not written unless
    `--allow-invalid`, the B-rep check told and `--no-brep-check` building once, a valid solid the same either
    way), and the gallery's own: every

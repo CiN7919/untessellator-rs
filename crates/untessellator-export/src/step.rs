@@ -4,7 +4,7 @@
 //!
 //! A face that winds round its closed surface (a band round a cylinder, cone, sphere or torus, a cap round a sphere's
 //! pole or a cone's apex) is written with a seam, as STEP's writers give one and its readers expect: one edge along
-//! the surface's closing direction used twice in the face's one loop, once each way (`seams`). The seams are the
+//! the surface's closing direction used twice in the face's one loop, once each way (the core's `brep::seams`). The seams are the
 //! file's, not the solid's: the `Brep` is written as it is otherwise, its edges split only where a seam ends on one.
 //!
 //! A file is judged before it is handed on (`judge`): read back, measured and checked, with what makes it no valid
@@ -15,9 +15,8 @@ mod checks;
 mod judge;
 mod measure;
 mod read;
-mod seams;
 
-pub use blame::{StepJudge, as_facets, blame};
+pub use blame::as_facets;
 pub use checks::{Checks, Defect, DefectKind, check, check_at, mesh_crosses};
 pub use judge::{Verdict, judge};
 pub use measure::{BodyMeasure, Measure, edge_points, measure};
@@ -28,92 +27,14 @@ use super::report::joined;
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Write};
 use untessellator_core::brep::{Brep, EdgeCurve, FaceSurface, Frame};
-use untessellator_core::geom::{V3, add, cross, finite3, norm, scale};
+use untessellator_core::geom::{V3, norm};
 use untessellator_core::nurbs::extrusion_of;
-
-/// The seams a STEP file was given: seam edges added to faces that wind round their surface, and the faces winding
-/// round theirs that no seam was found for (written with their loops alone, as legal STEP; a reader adds their
-/// seams itself).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Seams {
-    pub added: usize,
-    pub left: usize,
-}
-
-/// What a STEP file left out of the solid it was written from ([`write_reported`]): the least that keeps the file
-/// valid STEP, whatever the model holds. A solid [`Brep::faults`] finds nothing wrong with loses nothing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Omitted {
-    /// Vertices, curves and surfaces left out for a number in them that is not finite, and the tolerance.
-    pub not_finite: usize,
-    /// Edges' curves that cannot be written: a number not finite, a direction of no length, a frame's reference
-    /// direction along its axis, a radius not positive, a line's length negative, a B-spline record that is not well
-    /// formed (its degree, control points, knots and their multiplicities as STEP asks).
-    pub curves: usize,
-    /// Faces' surfaces that cannot be written: as curves; a cone's radius negative or its half angle outside
-    /// (0, pi/2), a torus's radii not positive, a B-spline surface whose net is not its two counts' product or
-    /// whose knots either way are not formed as a curve's must be.
-    pub surfaces: usize,
-    /// Edges not written: a vertex or the curve it names missing or not written.
-    pub edges: usize,
-    /// Loops not written: empty, or naming an edge not written. The face keeps the others.
-    pub loops: usize,
-    /// Faces not written: their surface not written, none of their loops written, no loop on a surface that is not
-    /// closed (a whole sphere or torus has none), or their shell missing or not written.
-    pub faces: usize,
-    /// Shells not written: their body missing, a second outer shell of it, a void of a body not written, or no face
-    /// written.
-    pub shells: usize,
-    /// Bodies with no solid written: no outer shell written, or no shell at all.
-    pub bodies: usize,
-    /// The tolerance is not finite and positive: the file's uncertainty is [`FALLBACK_TOLERANCE`] instead.
-    pub tolerance: bool,
-    /// No solid at all: the file holds the shape's representation with its placement alone.
-    pub no_solid: bool,
-}
-
-/// The file's uncertainty when the solid's tolerance is not finite and positive.
-pub const FALLBACK_TOLERANCE: f64 = 1e-6;
+pub use untessellator_core::solid::of_brep::{FALLBACK_TOLERANCE, Omitted, Seams};
+use untessellator_core::solid::of_brep::{lay, multiplicities, swept_profile, whole_sphere, whole_torus};
+use untessellator_core::watch::Watch;
 
 /// The product's name when the one given has no character a STEP string may hold as it is.
 pub const FALLBACK_NAME: &str = "solid";
-
-impl Omitted {
-    /// Nothing left out.
-    pub fn is_empty(&self) -> bool {
-        *self == Omitted::default()
-    }
-}
-
-impl Display for Omitted {
-    /// What was left out, the counts that are not 0: "3 edges, 1 loop, 2 faces (2 numbers not finite)"; empty when
-    /// nothing was.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let counts = [
-            (self.bodies, "body", "bodies"),
-            (self.shells, "shell", "shells"),
-            (self.faces, "face", "faces"),
-            (self.loops, "loop", "loops"),
-            (self.edges, "edge", "edges"),
-            (self.surfaces, "surface", "surfaces"),
-            (self.curves, "curve", "curves"),
-        ];
-        let mut parts: Vec<String> =
-            counts.iter().filter(|c| c.0 > 0).map(|&(n, one, many)| format!("{n} {}", if n == 1 { one } else { many })).collect();
-        if self.tolerance {
-            parts.push(format!("the tolerance ({} written)", r(FALLBACK_TOLERANCE)));
-        }
-        if self.no_solid {
-            parts.push("every solid".into());
-        }
-        write!(f, "{}", parts.join(", "))?;
-        match self.not_finite {
-            0 => Ok(()),
-            1 => write!(f, " (1 number not finite)"),
-            n => write!(f, " ({n} numbers not finite)"),
-        }
-    }
-}
 
 /// Each face, edge and vertex record of a STEP file ([`write_mapped`]) with the solid's faces it belongs to: a face's
 /// record, that face; an edge's, the faces either side of it; a vertex's, the faces round it. The records the file
@@ -182,209 +103,20 @@ pub fn write_without_seams(brep: &Brep, name: &str) -> String {
     written(brep, name, false).0
 }
 
-/// Why a value cannot be written.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Unwritable {
-    /// A number in it is not finite.
-    NotFinite,
-    /// Otherwise not what STEP takes.
-    Malformed,
-}
-
-fn finite(ok: bool) -> Result<(), Unwritable> {
-    if ok { Ok(()) } else { Err(Unwritable::NotFinite) }
-}
-
-fn formed(ok: bool) -> Result<(), Unwritable> {
-    if ok { Ok(()) } else { Err(Unwritable::Malformed) }
-}
-
-/// A DIRECTION: of some length.
-fn direction(d: V3) -> Result<(), Unwritable> {
-    finite(finite3(d))?;
-    formed(norm(d) > 0.0)
-}
-
-/// An AXIS2_PLACEMENT_3D: its directions of some length, the reference direction not along the axis.
-fn placement(f: &Frame) -> Result<(), Unwritable> {
-    finite(finite3(f.origin))?;
-    direction(f.axis)?;
-    direction(f.ref_dir)?;
-    formed(norm(cross(f.axis, f.ref_dir)) > 1e-12 * norm(f.axis) * norm(f.ref_dir))
-}
-
-/// A length that must be positive (a radius).
-fn length(x: f64) -> Result<(), Unwritable> {
-    finite(x.is_finite())?;
-    formed(x > 0.0)
-}
-
-fn surface_writable(s: &FaceSurface) -> Result<(), Unwritable> {
-    match s {
-        FaceSurface::Plane { frame } => placement(frame),
-        FaceSurface::Cylinder { frame, radius } | FaceSurface::Sphere { frame, radius } => {
-            placement(frame)?;
-            length(*radius)
-        }
-        FaceSurface::Cone { frame, radius, half_angle } => {
-            placement(frame)?;
-            finite(radius.is_finite() && half_angle.is_finite())?;
-            formed(*radius >= 0.0 && *half_angle > 0.0 && *half_angle < std::f64::consts::FRAC_PI_2)
-        }
-        FaceSurface::Torus { frame, major, minor } => {
-            placement(frame)?;
-            length(*major)?;
-            length(*minor)
-        }
-        FaceSurface::BSpline { degree, count, control, knots } => {
-            finite(control.iter().all(|&p| finite3(p)) && knots.iter().flatten().all(|k| k.is_finite()))?;
-            // STEP's B_SPLINE_SURFACE_WITH_KNOTS: each way as a B-spline curve's knots, and the control points a
-            // full net of count[0] rows of count[1]
-            formed(count[0].checked_mul(count[1]) == Some(control.len()))?;
-            knots_formed(degree[0], count[0], &knots[0])?;
-            knots_formed(degree[1], count[1], &knots[1])
-        }
-    }
-}
-
-/// A B-spline's degree `d` and knots for `n` control points as STEP asks: a degree of at least 1, more control
-/// points than it, as many knots as they and the degree ask, the knots going up, each distinct knot's multiplicity
-/// at most the degree + 1 at the ends and the degree inside.
-fn knots_formed(d: usize, n: usize, knots: &[f64]) -> Result<(), Unwritable> {
-    formed(d >= 1 && n > d && n.checked_add(d + 1) == Some(knots.len()))?;
-    formed(knots.windows(2).all(|w| w[0] <= w[1]))?;
-    let mult = multiplicities(knots);
-    let last = mult.len().saturating_sub(1);
-    formed(mult.len() >= 2 && mult.iter().enumerate().all(|(i, &(_, m))| m <= if i == 0 || i == last { d + 1 } else { d }))
-}
-
-fn curve_writable(c: &EdgeCurve) -> Result<(), Unwritable> {
-    match c {
-        EdgeCurve::Line { origin, dir, length } => {
-            finite(finite3(*origin) && length.is_finite())?;
-            direction(*dir)?;
-            formed(*length >= 0.0)
-        }
-        EdgeCurve::Circle { frame, radius } => {
-            placement(frame)?;
-            length(*radius)
-        }
-        EdgeCurve::BSpline { degree, control, knots } => {
-            finite(control.iter().all(|&p| finite3(p)) && knots.iter().all(|k| k.is_finite()))?;
-            // STEP's B_SPLINE_CURVE_WITH_KNOTS
-            knots_formed(*degree, control.len(), knots)
-        }
-    }
-}
-
-/// The distinct knots, each with its multiplicity.
-fn multiplicities(knots: &[f64]) -> Vec<(f64, usize)> {
-    let mut out: Vec<(f64, usize)> = Vec::new();
-    for &k in knots {
-        match out.last_mut() {
-            Some((u, m)) if *u == k => *m += 1,
-            _ => out.push((k, 1)),
-        }
-    }
-    out
-}
-
 fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams, Omitted, Records) {
-    let mut om = Omitted::default();
+    let watch = Watch::none();
+    // what the file holds of the solid, sealed
+    let laid = lay(brep, seamed, &watch);
+    let sealed = &laid.sealed;
     let mut records = Records::default();
-    let mut count = |bad: Unwritable, kind: &mut usize| {
-        *kind += 1;
-        if bad == Unwritable::NotFinite {
-            om.not_finite += 1;
-        }
-    };
-    // the faces whose surface can be written: the others are neither seamed nor written
-    let mut surfaces = 0;
-    let surface_ok: Vec<bool> = brep.faces.iter().map(|f| surface_writable(&f.surface).map_err(|bad| count(bad, &mut surfaces)).is_ok()).collect();
-    let sealed = seams::seal(brep, seamed, &surface_ok);
-    // the vertices and curves that can be written (a seam's own are), and so the edges: an edge naming a vertex or
-    // curve the solid has not or that cannot be written is not written, a loop naming such an edge is left out of its
-    // face, and a face left with none of the loops it had is left out: never a reference to nothing
-    let mut curves = 0;
-    let curve_ok: Vec<bool> = sealed.curves.iter().map(|c| curve_writable(c.curve()).map_err(|bad| count(bad, &mut curves)).is_ok()).collect();
-    let vertex_ok: Vec<bool> = sealed.vertices.iter().map(|&p| finite3(p)).collect();
-    om.not_finite += vertex_ok.iter().filter(|ok| !**ok).count();
-    (om.surfaces, om.curves) = (surfaces, curves);
-    let ok = |flags: &[bool], i: usize| flags.get(i).copied().unwrap_or(false);
-    let edge_ok: Vec<bool> = sealed.edges.iter().map(|e| ok(&vertex_ok, e.start) && ok(&vertex_ok, e.end) && ok(&curve_ok, e.curve)).collect();
-    om.edges = edge_ok.iter().filter(|ok| !**ok).count();
-    // each face's loops written, and whether it can be: on its surface, by loops or as the whole of a closed one
-    let mut kept: Vec<Vec<&Vec<(usize, bool)>>> = Vec::with_capacity(brep.faces.len());
-    let mut face_ok: Vec<bool> = Vec::with_capacity(brep.faces.len());
-    for (fi, (f, loops)) in brep.faces.iter().zip(&sealed.loops).enumerate() {
-        let lps: Vec<&Vec<(usize, bool)>> = loops.iter().filter(|lp| !lp.is_empty() && lp.iter().all(|&(e, _)| ok(&edge_ok, e))).collect();
-        om.loops += loops.len() - lps.len();
-        let whole = loops.is_empty() && matches!(f.surface, FaceSurface::Sphere { .. } | FaceSurface::Torus { .. });
-        face_ok.push(ok(&surface_ok, fi) && (!lps.is_empty() || whole));
-        kept.push(lps);
-    }
-    // each body's outer shell (its first) and voids, by body; a shell of a body the solid has not, or a second outer
-    // shell of one, is not written
-    let mut shell_faces = vec![0usize; brep.shells.len()];
-    for f in brep.faces.iter().zip(&face_ok).filter(|(_, ok)| **ok).map(|(f, _)| f) {
-        if let Some(n) = shell_faces.get_mut(f.shell) {
-            *n += 1;
-        }
-    }
-    let mut by_body: BTreeMap<usize, (Option<usize>, Vec<usize>)> = BTreeMap::new();
-    for (s, sh) in brep.shells.iter().enumerate().filter(|(_, sh)| sh.body < brep.bodies) {
-        let (outer, voids) = by_body.entry(sh.body).or_default();
-        if sh.void {
-            voids.push(s);
-        } else if outer.is_none() {
-            *outer = Some(s);
-        }
-    }
-    // a body's shells written when its outer shell has a face, each with one
-    let has_face = |s: &usize| shell_faces.get(*s).is_some_and(|&n| n > 0);
-    let mut shell_ok = vec![false; brep.shells.len()];
-    let mut solids_of: Vec<(usize, Vec<usize>)> = Vec::new();
-    for (outer, voids) in by_body.values() {
-        let Some(outer) = outer.filter(has_face) else { continue };
-        let voids: Vec<usize> = voids.iter().copied().filter(has_face).collect();
-        for &s in std::iter::once(&outer).chain(&voids) {
-            if let Some(x) = shell_ok.get_mut(s) {
-                *x = true;
-            }
-        }
-        solids_of.push((outer, voids));
-    }
-    om.bodies = brep.bodies.saturating_sub(solids_of.len());
-    om.shells = shell_ok.iter().filter(|ok| !**ok).count();
-    for (f, x) in brep.faces.iter().zip(face_ok.iter_mut()) {
-        *x &= ok(&shell_ok, f.shell);
-    }
-    om.faces = face_ok.iter().filter(|ok| !**ok).count();
-    om.no_solid = solids_of.is_empty();
-
     let mut w = Step::default();
-    let tol = if brep.tolerance.is_finite() && brep.tolerance > 0.0 {
-        brep.tolerance
-    } else {
-        om.tolerance = true;
-        om.not_finite += usize::from(!brep.tolerance.is_finite());
-        FALLBACK_TOLERANCE
-    };
-    let ctx = w.header(name, tol);
-    // each edge's faces (a seam's: the face it closes, twice), and so each vertex's
-    let mut edge_faces: Vec<Vec<usize>> = vec![Vec::new(); sealed.edges.len()];
-    for (fi, loops) in sealed.loops.iter().enumerate() {
-        for &(e, _) in loops.iter().flatten() {
-            if let Some(at) = edge_faces.get_mut(e) {
-                at.push(fi);
-            }
-        }
-    }
+    let ctx = w.header(name, laid.tolerance);
+    let edge_faces = laid.edge_faces(&watch);
     // each vertex's entity, written when an edge first reaches it, and each curve's, when an edge first runs on it
     let mut vertex_ent: Vec<Option<usize>> = vec![None; sealed.vertices.len()];
     let mut curve_ent: Vec<Option<usize>> = vec![None; sealed.curves.len()];
     let mut edge_ent: Vec<Option<usize>> = Vec::with_capacity(sealed.edges.len());
-    for (e, &good) in sealed.edges.iter().zip(&edge_ok) {
+    for (e, &good) in sealed.edges.iter().zip(&laid.edge_ok) {
         let (Some(pa), Some(pb), Some(src)) = (sealed.vertices.get(e.start), sealed.vertices.get(e.end), sealed.curves.get(e.curve)) else {
             edge_ent.push(None);
             continue;
@@ -424,15 +156,16 @@ fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams, Omitted, Re
         edge_ent.push(Some(ent));
     }
     let mut shells: Vec<Vec<usize>> = vec![Vec::new(); brep.shells.len()];
-    for (fi, ((f, loops), lps)) in brep.faces.iter().zip(&sealed.loops).zip(&kept).enumerate() {
-        if !ok(&face_ok, fi) {
+    for (fi, ((f, loops), kept)) in brep.faces.iter().zip(&sealed.loops).zip(&laid.kept).enumerate() {
+        if laid.face_ok.get(fi) != Some(&true) {
             continue;
         }
         // a void's closed shell is written facing out of its cavity, as STEP's closed shells face, and turned round
         // by the ORIENTED_CLOSED_SHELL that makes it a void: each face's sense and loops reversed
         let void = brep.shells.get(f.shell).is_some_and(|sh| sh.void);
-        let written: Vec<Vec<(usize, bool)>> = lps
+        let written: Vec<Vec<(usize, bool)>> = kept
             .iter()
+            .filter_map(|&l| loops.get(l))
             .filter_map(|lp| lp.iter().map(|&(e, fw)| edge_ent.get(e).copied().flatten().map(|x| (x, fw))).collect::<Option<Vec<_>>>())
             .collect();
         // a sphere turned to the axis its face's loops go round (its seam's)
@@ -463,16 +196,16 @@ fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams, Omitted, Re
         }
     }
     // each body: its outer shell, its voids, and the solid
-    let mut solids = Vec::with_capacity(solids_of.len());
-    for (outer, voids) in solids_of {
+    let mut solids = Vec::with_capacity(laid.solids.len());
+    for (outer, voids) in &laid.solids {
         let closed = |w: &mut Step, s: usize| {
             let faces = shells.get(s).map_or(&[][..], Vec::as_slice);
             w.add(format_args!("CLOSED_SHELL('',({}))", joined(faces.iter().map(|&f| Ref(f)), ",")))
         };
-        let outer = closed(&mut w, outer);
+        let outer = closed(&mut w, *outer);
         let voids: Vec<Ref> = voids
-            .into_iter()
-            .map(|s| {
+            .iter()
+            .map(|&s| {
                 let c = closed(&mut w, s);
                 Ref(w.add(format_args!("ORIENTED_CLOSED_SHELL('',*,#{c},.F.)")))
             })
@@ -484,7 +217,7 @@ fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams, Omitted, Re
         }));
     }
     w.footer(ctx, &solids);
-    (w.text, Seams { added: sealed.seams, left: sealed.left }, om, records)
+    (w.text, laid.seams(), laid.omitted, records)
 }
 
 /// A reference to an entity: `#` and its number.
@@ -500,7 +233,7 @@ fn b(v: bool) -> &'static str {
     if v { ".T." } else { ".F." }
 }
 
-/// A STEP real: always with a decimal point.
+/// A STEP real: always with a decimal point. (The core's `solid::of_brep::filed` rounds a number as this does.)
 fn r(x: f64) -> String {
     if x == 0.0 { "0.".into() } else { format!("{x:.15E}") }
 }
@@ -581,20 +314,16 @@ impl Step {
     fn whole(&mut self, s: &FaceSurface, along: bool) -> Option<(usize, Vec<usize>)> {
         match s {
             FaceSurface::Sphere { frame, radius } => {
-                let c = self.point(add(frame.origin, scale(frame.axis, *radius)));
+                let c = self.point(whole_sphere(frame, *radius));
                 let v = self.add(format_args!("VERTEX_POINT('',#{c})"));
                 let lp = self.add(format_args!("VERTEX_LOOP('',#{v})"));
                 Some((self.add(format_args!("FACE_BOUND('',#{lp},.T.)")), vec![v]))
             }
             FaceSurface::Torus { frame, major, minor } => {
-                let c = self.point(add(frame.origin, scale(frame.ref_dir, major + minor)));
+                let (p, parallel, meridian) = whole_torus(frame, *major, *minor);
+                let c = self.point(p);
                 let v = self.add(format_args!("VERTEX_POINT('',#{c})"));
-                // the parallel round the axis, and the meridian round the tube: both start at the vertex and run
-                // the way their parameter grows (the meridian's axis, the reference direction cross the axis)
-                let parallel = self.curve(&EdgeCurve::Circle { frame: *frame, radius: major + minor });
-                let tube =
-                    Frame { origin: add(frame.origin, scale(frame.ref_dir, *major)), axis: cross(frame.ref_dir, frame.axis), ref_dir: frame.ref_dir };
-                let meridian = self.curve(&EdgeCurve::Circle { frame: tube, radius: *minor });
+                let (parallel, meridian) = (self.curve(&parallel), self.curve(&meridian));
                 let p = self.add(format_args!("EDGE_CURVE('',#{v},#{v},#{parallel},.T.)"));
                 let m = self.add(format_args!("EDGE_CURVE('',#{v},#{v},#{meridian},.T.)"));
                 let oes: Vec<Ref> = [(p, true), (m, true), (p, false), (m, false)]
@@ -633,8 +362,7 @@ impl Step {
             // u runs along the profile and v along the sweep either way, so the normal is the net's own
             FaceSurface::BSpline { degree, count, control, knots } if extrusion_of(*degree, *count, control).is_some() => {
                 let along = extrusion_of(*degree, *count, control).unwrap_or_default();
-                let profile =
-                    EdgeCurve::BSpline { degree: degree[0], control: control.iter().copied().step_by(2).collect(), knots: knots[0].clone() };
+                let profile = swept_profile(degree[0], control, &knots[0], &Watch::none());
                 let (c, d) = (self.curve(&profile), self.dir(along));
                 let v = self.add(format_args!("VECTOR('',#{d},{})", r(norm(along))));
                 self.add(format_args!("SURFACE_OF_LINEAR_EXTRUSION('',#{c},#{v})"))
@@ -644,7 +372,7 @@ impl Step {
                 let rows: Vec<String> =
                     control.chunks(count[1].max(1)).map(|row| format!("({})", joined(row.iter().map(|&c| Ref(self.point(c))), ","))).collect();
                 let [(mu, ku), (mv, kv)] = [&knots[0], &knots[1]].map(|k| {
-                    let m = multiplicities(k);
+                    let m = multiplicities(k, &Watch::none());
                     (joined(m.iter().map(|x| x.1), ","), joined(m.iter().map(|x| r(x.0)), ","))
                 });
                 self.add(format_args!(
@@ -690,3 +418,6 @@ impl Step {
         }
     }
 }
+
+#[cfg(test)]
+mod records_tests;

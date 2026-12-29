@@ -10,8 +10,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use untessellator_core::brep::Frame;
-use untessellator_core::geom::{V3, add, cross, dot, norm, perp, scale, sub};
+use untessellator_core::geom::{V3, add, cross, norm, scale};
 use untessellator_core::solid;
+use untessellator_core::solid::of_brep::frame_of;
 pub use untessellator_core::solid::{BSplineCurve, BSplineSurface, Body, Bound, Curve, Edge, Face, Loop, Shell, Surface};
 
 /// The faults kept word for word (the rest only counted).
@@ -462,14 +463,6 @@ impl Xf {
         let inv = Xf { r, t: [0.0; 3] };
         Xf { r, t: scale(inv.dir(self.t), -1.0) }
     }
-}
-
-/// A placement's frame from its axis and a direction toward its reference direction (made square to the axis; any
-/// square direction where it is along the axis or absent).
-fn frame_of(origin: V3, axis: V3, toward: Option<V3>) -> Frame {
-    let along = |t: V3| sub(t, scale(axis, dot(t, axis)));
-    let r = toward.map(along).filter(|r| norm(*r) > 1e-12).unwrap_or_else(|| perp(axis));
-    Frame { origin, axis, ref_dir: scale(r, 1.0 / norm(r)) }
 }
 
 /// The geometry's units and placement for one copy of a body.

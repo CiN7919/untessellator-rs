@@ -1403,10 +1403,8 @@ pub fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> 
     };
     // of bodies painted apart, each body's solid of its own mesh at its own tolerance, the solids put together; the
     // whole mesh's where one of them alone is refused (`whole`: why). Checked as it is built (the B-rep check, as the
-    // command line's --solid): each round written, read back and checked, the faces its defects are blamed on given up
-    let judge = step::StepJudge::new(name);
-    let judged = |b: &brep::Brep| judge.judge(b);
-    let (b, whole, done) = match pipeline::solid_checked(mesh, painted, kept.bodies(), (&judged, budget), &watch) {
+    // command line's --solid): each round judged in memory, the faces its defects are blamed on given up
+    let (b, whole, c) = match pipeline::solid_checked(mesh, painted, kept.bodies(), budget, &watch) {
         Ok(built) => built,
         Err(e @ untessellator_core::watch::Error::Refused(_)) => {
             // where the mesh is no solid, as far as its defects say (none for a refusal of another kind)
@@ -1416,21 +1414,12 @@ pub fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> 
         Err(e) => return Err(refused(e.to_string())),
     };
     // the solid as the file holds it, read back from the text written, measured and checked: what makes it no valid
-    // solid, as the command line judges it (the page asks before downloading such a file). Built whole, the check
-    // judged that file already; of bodies built apart it judged each body's, and the solid of them all is written and
-    // judged here
-    let (step::Written { text, omitted, records, .. }, verdict) = match judge.take(done.checked.kept).filter(|_| done.judged_whole) {
-        Some(judged) => judged,
-        None => {
-            let w = step::write_mapped(&b, name);
-            let verdict = step::judge(&w.text, &w.omitted);
-            (w, verdict)
-        }
-    };
+    // solid, as the command line judges it (the page asks before downloading such a file)
+    let step::Written { text, omitted, records, .. } = step::write_mapped(&b, name);
+    let verdict = step::judge(&text, &omitted);
     // a valid solid may still not be the part: its corners and edges off the mesh (none told where stopped)
     let off = b.off_mesh(mesh, &watch).unwrap_or_default();
     let found = found_json((&verdict, &off), &records, &b, painted);
-    let c = done.checked;
     let curves = b.curve_counts();
     let line = format!(
         "{}, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines)",

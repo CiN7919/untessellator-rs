@@ -223,6 +223,10 @@ fn stops_at_any_ask<T: std::fmt::Debug>(name: &str, least: usize, run: &dyn Fn(&
         asks.fetch_add(1, Ordering::Relaxed);
         false
     };
+    // each run starts at the same count of the thread's iterations, which goes on from one watch to the next: it then asks
+    // as often as the others
+    let afresh = || Watch::none().ticks(usize::MAX);
+    afresh();
     run(&Watch::new(&count, &|_| {})).unwrap();
     let total = asks.load(Ordering::Relaxed);
     assert!(total > least, "{name}: only {total} asks");
@@ -237,6 +241,7 @@ fn stops_at_any_ask<T: std::fmt::Debug>(name: &str, least: usize, run: &dyn Fn(&
             }
             yes
         };
+        afresh();
         let got = run(&Watch::new(&stop, &|_| {}));
         assert_eq!(got.err(), Some(Error::Cancelled), "{name}: stopped at ask {n} of {total}");
         let after = when.lock().unwrap().map_or(Duration::ZERO, |w| w.elapsed());
@@ -304,7 +309,7 @@ fn the_located_faults_stop_when_told() {
 }
 
 /// The checks of a solid (solid::check), of curved faces, many flat ones, two bodies through each other and a freeform
-/// one, and whether a mesh passes through itself (solid::mesh_crosses): stopped at any ask they are cancelled, soon.
+/// one, the verdict on a solid in memory (solid::judge), and whether a mesh passes through itself (solid::mesh_crosses): stopped at any ask they are cancelled, soon.
 #[test]
 fn the_solids_checks_stop_when_told() {
     use untessellator::solid;
@@ -313,6 +318,12 @@ fn the_solids_checks_stop_when_told() {
         assert!(found.valid(), "{name}: {:?}", found.defects);
         assert_eq!(found.defects.iter().any(|d| d.kind == solid::DefectKind::BodiesCross), name == "two bodies", "{name}");
         stops_at_any_ask(name, 3, &|w| solid::check(&m, None, w));
+    }
+    // a solid in memory judged: its seams, its model, its gaps and its checks
+    for (name, b) in common::models::solids() {
+        assert!(solid::judge::judge(&b, &Watch::none()).unwrap().valid, "{name}");
+        stops_at_any_ask(name, 3, &|w| solid::judge::judge(&b, w));
+        stops_at_any_ask(name, 1, &|w| solid::of_brep::of_brep(&b, w).map(|made| made.seams));
     }
     let m = common::gridded::strips(16, 3, 0.5);
     stops_at_any_ask("a mesh through itself", 1, &|w| {
@@ -347,14 +358,14 @@ fn a_checked_solid_stops_when_told() {
             .collect(),
         line: String::new(),
     };
-    let check = brep::Check::new(&judge, 0.5, "8");
+    let check = brep::Check::by(&judge, 0.5, "8");
     let (_, c) = brep::build_checked(&m, &painted, &check, &Watch::none()).unwrap();
     assert!(c.rounds > 2 && c.given_up > 1, "{c:?}");
     stops_at_any_ask("a checked solid", 10, &|w| brep::build_checked(&m, &painted, &check, w).map(|(s, _)| s.faces.len()));
     // a loft whose faces leave the mesh, given up for that
     let (m, painted) = common::gridded::painted_loft(32, 12, 0.0, 2e-3);
     let judge = |_: &brep::Brep| brep::Judged { valid: true, ..Default::default() };
-    let check = brep::Check::new(&judge, 0.5, "8");
+    let check = brep::Check::by(&judge, 0.5, "8");
     let (_, c) = brep::build_checked(&m, &painted, &check, &Watch::none()).unwrap();
     assert!(c.rounds > 2 && c.given_up > 1, "{c:?}");
     stops_at_any_ask("a solid brought onto its mesh", 10, &|w| brep::build_checked(&m, &painted, &check, w).map(|(s, _)| s.faces.len()));
