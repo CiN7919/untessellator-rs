@@ -429,7 +429,7 @@ pub(super) fn along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: FaceTol)
         let allowed = match face {
             FaceTol::Within(f) => f.max(tol),
             FaceTol::Chord | FaceTol::ChordAtLeast(_) => {
-                let sag = chord_sag(s, a, b);
+                let sag = chord_sag(s, a, b, mesh.rounding);
                 // half the angle the chord spans of its curve: its half length over the curve's radius, the radius
                 // from the sag (r = (h^2 + g^2) / 2g)
                 let half = 0.5 * norm(sub(b, a));

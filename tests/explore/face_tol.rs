@@ -74,7 +74,7 @@ fn against(mesh: &Mesh, s: &Surface, point: f64, floor: f64) -> (f64, f64, f64) 
             let p = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
             (0..3).all(|k| {
                 let (a, b) = (p[k], p[(k + 1) % 3]);
-                let allowed = (point + CHORD_SAG_MARGIN * chord_sag(s, a, b)).max(floor);
+                let allowed = (point + CHORD_SAG_MARGIN * chord_sag(s, a, b, mesh.rounding)).max(floor);
                 s.distance(a).abs() <= point && s.distance(scale(add(a, b), 0.5)).abs() <= allowed
             })
         })

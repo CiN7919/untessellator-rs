@@ -248,11 +248,16 @@ pub enum FaceTol {
 /// a surface's curvature changes along a chord (a torus's, a cone's), and a fit leaves its corners a little off.
 pub const CHORD_SAG_MARGIN: f64 = 1.5;
 
+/// How many times the corners' rounding a chord may be longer than one of a quarter turn and still be told as one
+/// ([`chord_sag`]): its two ends' and the radius's.
+const QUARTER_ROUNDINGS: f64 = 2.0;
+
 /// The sag of the chord from `a` to `b` of `s`: how far its midpoint lies from the surface were its ends on it, by the
 /// surface's curvature along the chord's direction where its midpoint falls on it (a cylinder curves round its axis,
 /// not along it). A chord spanning more than a quarter turn of that curve (a cap's edge across a rim) is no chord of
-/// it: no sag.
-pub fn chord_sag(s: &Surface, a: V3, b: V3) -> f64 {
+/// it: no sag. One of a quarter turn is a chord, told to the mesh's `rounding` ([`Mesh::rounding`]): a curve cut in
+/// four has such chords, and its corners' rounding must not decide which of them is one.
+pub fn chord_sag(s: &Surface, a: V3, b: V3, rounding: f64) -> f64 {
     let (m, e) = (scale(add(a, b), 0.5), sub(b, a));
     let len = norm(e);
     if len <= 0.0 || !len.is_finite() {
@@ -293,7 +298,10 @@ pub fn chord_sag(s: &Surface, a: V3, b: V3) -> f64 {
         return 0.0;
     }
     let (r, half) = (1.0 / k, 0.5 * len);
-    if half > r * std::f64::consts::FRAC_1_SQRT_2 * (1.0 + 1e-9) {
+    // the chord's length and the radius are each known to about the corners' rounding (a curve no larger than that has
+    // no chords to tell)
+    let quarter = r * std::f64::consts::FRAC_1_SQRT_2 * (1.0 + 1e-9) + QUARTER_ROUNDINGS * rounding;
+    if half > quarter || half >= r {
         return 0.0;
     }
     r - (r * r - half * half).sqrt()
@@ -316,7 +324,7 @@ pub(crate) fn lies_along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: Fac
         let allowed = match face {
             FaceTol::Within(f) => f.max(tol),
             FaceTol::Chord | FaceTol::ChordAtLeast(_) => {
-                let sag = chord_sag(s, a, b);
+                let sag = chord_sag(s, a, b, mesh.rounding);
                 // half the angle the chord spans of its curve: its half length over the curve's radius, the radius
                 // from the sag (r = (h^2 + g^2) / 2g)
                 let half = 0.5 * norm(sub(b, a));
@@ -696,7 +704,7 @@ mod tests {
         // 20 degrees round a unit cylinder: its circumferential edge sags 1 - cos(10), the one along the axis none
         let mesh = mesh_of(&[chord(20.0)]);
         let p = [mesh.corner(0, 0), mesh.corner(0, 1), mesh.corner(0, 2)];
-        let sags: Vec<f64> = (0..3).map(|k| chord_sag(&CYLINDER, p[k], p[(k + 1) % 3])).collect();
+        let sags: Vec<f64> = (0..3).map(|k| chord_sag(&CYLINDER, p[k], p[(k + 1) % 3], mesh.rounding)).collect();
         assert!(sags.iter().any(|&g| (g - (1.0 - 10.0f64.to_radians().cos())).abs() < 2e-3), "{sags:?}");
         assert!(holds_face(0, &mesh, &CYLINDER, 1e-9, FaceTol::Chord));
         // a coarse quarter-turn chord too: it sags as a chord of the circle does
@@ -710,6 +718,32 @@ mod tests {
         // a cylinder too flat for the chord: its midpoint lies off by more than the chord's sag on it
         let wide = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0, 0.0, 0.0], radius: 1.05 };
         assert!(!lies_along(0, &coarse, &wide, 1e-9, FaceTol::Chord));
+    }
+
+    #[test]
+    fn a_quarter_turn_chord_is_one_however_its_corners_are_rounded() {
+        // a quarter of a cylinder of radius 3.25, 1000 along the part, its corners stored to single precision: turned a
+        // little at a time, the chord comes out longer than a quarter turn's about as often as shorter
+        let at = |y: f64| Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0, y, 0.0], radius: 3.25 };
+        let stored = |deg: f64, z: f64, y: f64| [3.25 * deg.to_radians().cos(), y + 3.25 * deg.to_radians().sin(), z].map(|x| f64::from(x as f32));
+        let (mut longer, mut shorter) = (0, 0);
+        for i in 0..90 {
+            let (from, y) = (f64::from(i), 1000.0 + 90.0 * f64::from(i % 7));
+            let mesh = mesh_of(&[[stored(from, 0.0, y), stored(from + 90.0, 0.0, y), stored(from + 45.0, 1.0, y)]]);
+            let len = norm(sub(mesh.corner(0, 1), mesh.corner(0, 0)));
+            if len > 3.25 * std::f64::consts::SQRT_2 * (1.0 + 1e-9) {
+                longer += 1
+            } else {
+                shorter += 1
+            }
+            assert!(lies_along(0, &mesh, &at(y), 1e-3, FaceTol::Chord), "from {from}, at {y}: {len}");
+            // a chord clearly past a quarter turn is still none
+            let past = mesh_of(&[[stored(from, 0.0, y), stored(from + 91.0, 0.0, y), stored(from + 45.0, 1.0, y)]]);
+            assert!(!lies_along(0, &past, &at(y), 1e-3, FaceTol::Chord), "91 degrees from {from}, at {y}");
+        }
+        assert!(longer > 10 && shorter > 10, "{longer} longer, {shorter} shorter");
+        // a curve smaller than the rounding: no chord, and no number that is none
+        assert_eq!(chord_sag(&CYLINDER, [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], 10.0), 0.0);
     }
 
     #[test]

@@ -1071,7 +1071,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                     (0..3).fold(most, |most, k| {
                         let (a, b) = (p[k], p[(k + 1) % 3]);
                         let mid = h.surface.distance(scale(add(a, b), 0.5)).abs();
-                        most.max(mid - chord_sag(&h.surface, a, b))
+                        most.max(mid - chord_sag(&h.surface, a, b, self.mesh.rounding))
                     })
                 });
                 Some((past, f, true))
