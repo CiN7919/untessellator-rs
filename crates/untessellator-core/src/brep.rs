@@ -803,6 +803,9 @@ fn faces_of(
         });
         // the round: laid out (merges included) and assembled, and each face's candidate
         let built = (|| -> Result<(Brep, Vec<usize>), Error> {
+            // the borders between the faces, brought up to date for each face given up
+            let mut borders: Option<Borders> = None;
+            let mut held_borders = watch.charge("the solid's borders");
             let (layout, cand_of) = loop {
                 watch.check()?;
                 let mut tri_face = vec![NONE; f.tv.len()];
@@ -821,7 +824,11 @@ fn faces_of(
                     cand_of.push(NONE);
                 }
                 // stopped, the layout may fail for want of what it did not reach: the watch says why first
-                let laid = lay_out(verts, (&f.tv, &f.twin, &fan, &around), tri_face, surfaces, tol, &mut snapped, watch);
+                let on = |t: usize| tri_face.get(t).copied().filter(|&g| matches!(surfaces.get(g), Some(Some(_))));
+                let now = borders.get_or_insert_with(|| Borders::of(&f.tv, &f.twin, &fan, verts.len(), on, watch));
+                held_borders.set(now.bytes());
+                watch.check()?;
+                let laid = lay_out(verts, (&f.tv, &f.twin, &fan, &around), tri_face, surfaces, now, tol, &mut snapped, watch);
                 watch.check()?;
                 match laid? {
                     Ok(l) => {
@@ -842,6 +849,7 @@ fn faces_of(
                         at = sources(&f.src);
                         held.set(vec_bytes(&at) + f.src.len() * size_of::<usize>() + vec_bytes(&taken));
                         fan = fans(&f.tv, &f.twin, watch);
+                        borders = None;
                         around = Around::of(&f.tv, verts.len(), watch);
                         for &v in watch.watched(&changed) {
                             if let Some(s) = snapped.get_mut(v) {
@@ -859,6 +867,9 @@ fn faces_of(
                             Some(&c) => {
                                 keep[c] = false;
                                 missed[c] = Some(at);
+                                if let Some(b) = &mut borders {
+                                    b.give_up(&cands[c].tris, &f.tv, &f.twin, &fan, watch);
+                                }
                                 for &t in watch.watched(&cands[c].tris) {
                                     for i in f.tv.get(t).copied().unwrap_or_default() {
                                         if let Some(s) = snapped.get_mut(i as usize) {
@@ -1081,7 +1092,7 @@ fn faces_of(
 /// The faces' topology and geometry; Ok(Err((faces, at))) when some corner or edge cannot lie on all its faces'
 /// surfaces near the mesh (the faces concerned, one of which should become facets, and the corner's point or the
 /// edge's middle vertex).
-/// `fan`: each half-edge's fan ([`fans`]); `around`: each vertex's facets. `snapped`: each vertex where an earlier
+/// `fan`: each half-edge's fan ([`fans`]); `around`: each vertex's facets; `borders`: of these faces. `snapped`: each vertex where an earlier
 /// layout moved it onto the surfaces it lies on, as it is moved again where those are the same (None: to be moved;
 /// those moved here are kept in it).
 /// Stopped by `watch`, it may fail for want of what it did not reach: the caller checks the watch first.
@@ -1091,6 +1102,7 @@ fn lay_out<'a>(
     (tv, twin, fan, around): (&[[u32; 3]], &[usize], &[usize], &Around),
     tri_face: Vec<usize>,
     surfaces: Vec<Option<On<'a>>>,
+    borders: &Borders,
     tol: f64,
     snapped: &mut [Option<V3>],
     watch: &Watch,
@@ -1118,43 +1130,19 @@ fn lay_out<'a>(
         }
         f
     };
-    // the boundary half-edges leaving each vertex
-    let mut out = vec![0u32; nv];
-    // its tables by vertex (boundary, place) and by half-edge (edge, the fan's leaving boundary and corner): charged
-    // once made, as they are made the same size each time
+    // its tables by vertex (place) and by half-edge (edge, the fan's corner): charged once made, as they are made the
+    // same size each time
     let mut held = watch.charge("the solid's layout");
-    let per_vertex = size_of::<u32>() + size_of::<V3>();
-    let per_half_edge = size_of::<usize>() + size_of::<u32>() + size_of::<bool>();
-    if held.set(nv.saturating_mul(per_vertex) + (tv.len() * 3).saturating_mul(per_half_edge)) {
+    let per_half_edge = size_of::<usize>() + size_of::<bool>();
+    if held.set(nv.saturating_mul(size_of::<V3>()) + (tv.len() * 3).saturating_mul(per_half_edge)) {
         return Err(stopped());
-    }
-    for h in watch.indices(tv.len() * 3).filter(|&h| boundary(h)) {
-        out[he_from(h)] += 1;
     }
     let nh = tv.len() * 3;
-    if fan.len() != nh {
+    // stopped: the fans, or the borders, may be partial
+    if fan.len() != nh || borders.leaving.len() != nh || borders.out.len() != nv || watch.stopped() {
         return Err(stopped());
     }
-    // a fan's boundary half-edges leaving its vertex, and whether it is a corner (by the fan's first half-edge)
-    let mut leaving = vec![0u32; nh];
-    let mut corner = vec![false; nh];
-    for h in watch.indices(nh) {
-        let r = fan[h];
-        if r == NONE {
-            continue;
-        }
-        if boundary(h) {
-            leaving[r] += 1;
-        }
-        corner[r] |= surfaces[face(h)].is_none();
-    }
-    for r in watch.indices(nh).filter(|&h| fan[h] == h) {
-        corner[r] |= !(leaving[r] == 0 || leaving[r] == 2);
-    }
-    // stopped: the fans may be partial
-    if watch.stopped() {
-        return Err(stopped());
-    }
+    let out = &borders.out;
     // the fan of a vertex a half-edge arrives at, and of the one it leaves
     let fan_to = |h: usize| fan[h / 3 * 3 + (h % 3 + 1) % 3];
     let next_in_facet = |h: usize| h / 3 * 3 + (h % 3 + 1) % 3;
@@ -1205,6 +1193,12 @@ fn lay_out<'a>(
         }
     }
 
+    // whether each fan is a corner (by its first half-edge)
+    let mut corner = vec![false; nh];
+    for r in watch.indices(nh).filter(|&h| fan[h] == h) {
+        corner[r] = borders.facet[r] || !(borders.leaving[r] == 0 || borders.leaving[r] == 2);
+    }
+
     // edges: chains of boundary half-edges between corners, each with its twin chain
     let mut he_edge = vec![NONE; tv.len() * 3];
     let mut chains: Vec<Vec<usize>> = Vec::new(); // vertices, forward
@@ -1245,38 +1239,40 @@ fn lay_out<'a>(
     // surfaces are within the tolerance of each other, is moved through them; a loop's own vertex moves onto it
     // Two faces on one surface (or on coincident ones facing opposite ways) meet everywhere, in no curve: their edge
     // is the polyline through the mesh's vertices. A closed chain is no line, whatever line its points lie along.
+    // Each edge's points then lie on both its surfaces. No edge asks for another's: one that fails ends it there.
     let mut known: Vec<Option<Curve>> = Vec::with_capacity(chains.len());
     let mut same: Vec<bool> = Vec::with_capacity(chains.len());
-    for (c, &(fa, fb)) in watch.watched(chains.iter().zip(&sides)) {
-        // a chain has two vertices at least (it is made from a half-edge's two)
-        let (Some(&va), Some(&vb)) = (c.first(), c.last()) else {
-            same.push(false);
-            known.push(None);
-            continue;
-        };
-        let p: Vec<V3> = watch.watched(c).map(|&v| pos[v]).collect();
-        let one = geo[fa].zip(geo[fb]).is_some_and(|(a, b)| same_on(&a, &b));
-        same.push(one);
-        let k = if one { None } else { geo[fa].zip(geo[fb]).and_then(|(a, b)| meeting_curve(&a, &b, &p, tol, watch)) };
-        let Some(k) = k.filter(|k| !(va == vb && matches!(k, Curve::Line { .. }))) else {
-            known.push(None);
-            continue;
-        };
-        if va == vb && out[va] == 2 {
-            pos[va] = k.project(pos[va]);
-        }
-        known.push(k.through(pos[va], pos[vb], tol));
-    }
-
-    // each edge's points on both its surfaces
     let mut edges = Vec::with_capacity(chains.len());
-    for (((c, &(fa, fb)), k), &one) in watch.watched(chains.iter().zip(&sides).zip(&known).zip(&same)) {
+    for (c, &(fa, fb)) in watch.watched(chains.iter().zip(&sides)) {
         let mut p: Vec<V3> = watch.watched(c).map(|&v| pos[v]).collect();
         // stopped: p may be short
         if watch.stopped() {
             return Err(stopped());
         }
+        // a chain has two vertices at least (it is made from a half-edge's two)
+        let (Some(&va), Some(&vb)) = (c.first(), c.last()) else {
+            same.push(false);
+            known.push(None);
+            edges.push(p);
+            continue;
+        };
+        let one = geo[fa].zip(geo[fb]).is_some_and(|(a, b)| same_on(&a, &b));
+        same.push(one);
+        let k = if one { None } else { geo[fa].zip(geo[fb]).and_then(|(a, b)| meeting_curve(&a, &b, &p, tol, watch)) };
+        let k = k.filter(|k| !(va == vb && matches!(k, Curve::Line { .. }))).and_then(|k| {
+            if va == vb && out[va] == 2 {
+                pos[va] = k.project(pos[va]);
+            }
+            k.through(pos[va], pos[vb], tol)
+        });
+        known.push(k);
         let last = p.len().saturating_sub(1);
+        // a loop's own vertex may have moved
+        for (i, v) in [(0, va), (last, vb)] {
+            if let Some(q) = p.get_mut(i) {
+                *q = pos[v];
+            }
+        }
         match (geo[fa], geo[fb], k) {
             _ if one => edges.push(p),
             (_, _, Some(k)) => {
@@ -1468,6 +1464,72 @@ fn fans(tv: &[[u32; 3]], twin: &[usize], watch: &Watch) -> Vec<usize> {
         }
     }
     fan
+}
+
+/// The boundary half-edges, those between two faces, counted at the vertices; and the fans a facet given up is in.
+struct Borders {
+    /// By vertex: the boundary half-edges leaving it.
+    out: Vec<u32>,
+    /// By fan (its first half-edge): the boundary half-edges leaving its vertex.
+    leaving: Vec<u32>,
+    /// By fan: whether one of its facets is on no surface, a face of its own.
+    facet: Vec<bool>,
+    /// By facet: of the face being given up (all false between).
+    within: Vec<bool>,
+}
+
+impl Borders {
+    /// The borders of the faces `on` tells, by facet (None: a face of its own, on no surface). Stopped by `watch`,
+    /// they are partial.
+    fn of(tv: &[[u32; 3]], twin: &[usize], fan: &[usize], nv: usize, on: impl Fn(usize) -> Option<usize>, watch: &Watch) -> Borders {
+        let nh = tv.len() * 3;
+        let mut b = Borders { out: vec![0; nv], leaving: vec![0; nh], facet: vec![false; nh], within: vec![false; tv.len()] };
+        for h in watch.indices(nh) {
+            let face = on(h / 3);
+            let boundary = face.is_none() || twin.get(h).is_some_and(|&g| on(g / 3) != face);
+            b.count(h, boundary, face.is_none(), tv, fan);
+        }
+        b
+    }
+
+    /// Half-edge `h`: a boundary, and of a facet on no surface.
+    fn count(&mut self, h: usize, boundary: bool, facet: bool, tv: &[[u32; 3]], fan: &[usize]) {
+        if boundary && let Some(n) = tv.get(h / 3).and_then(|t| self.out.get_mut(t[h % 3] as usize)) {
+            *n += 1;
+        }
+        let Some(&r) = fan.get(h) else { return };
+        if boundary && let Some(n) = self.leaving.get_mut(r) {
+            *n += 1;
+        }
+        if let Some(f) = self.facet.get_mut(r) {
+            *f |= facet;
+        }
+    }
+
+    /// The face of the facets `tris` given up, each a face of its own now: the half-edges between two of them, none
+    /// a boundary till now, are boundaries; no other changes.
+    fn give_up(&mut self, tris: &[usize], tv: &[[u32; 3]], twin: &[usize], fan: &[usize], watch: &Watch) {
+        for &t in watch.watched(tris) {
+            if let Some(w) = self.within.get_mut(t) {
+                *w = true;
+            }
+        }
+        for &t in watch.watched(tris) {
+            for h in 3 * t..3 * t + 3 {
+                let inner = twin.get(h).and_then(|g| self.within.get(g / 3)).is_some_and(|&w| w);
+                self.count(h, inner, true, tv, fan);
+            }
+        }
+        for &t in watch.watched(tris) {
+            if let Some(w) = self.within.get_mut(t) {
+                *w = false;
+            }
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        vec_bytes(&self.out) + vec_bytes(&self.leaving) + vec_bytes(&self.facet) + vec_bytes(&self.within)
+    }
 }
 
 /// The solid from its layout: each edge's curve and each face's surface placed, the vertices numbered as the edges
@@ -3715,6 +3777,49 @@ mod tests {
         }
         let total = t[p.len() - 1];
         t.iter().map(|v| v / total).collect()
+    }
+
+    /// The faces of a torus's facets given up one after another, some of patches, some of facets here and there: the
+    /// borders kept up to date are those counted anew.
+    #[test]
+    fn borders_kept_as_faces_are_given_up_are_those_counted_anew() {
+        let (n, m, faces) = (24, 18, 30);
+        let at = |i: usize, j: usize| ((i % n) * m + j % m) as u32;
+        let mut tv = Vec::new();
+        for (i, j) in (0..n).flat_map(|i| (0..m).map(move |j| (i, j))) {
+            let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            tv.extend([[a, b, c], [a, c, d]]);
+        }
+        let ends = |h: usize| (tv[h / 3][h % 3], tv[h / 3][(h % 3 + 1) % 3]);
+        let by_ends: HashMap<(u32, u32), usize> = (0..3 * tv.len()).map(|h| (ends(h), h)).collect();
+        let twin: Vec<usize> = (0..3 * tv.len()).map(ends).map(|(a, b)| by_ends[&(b, a)]).collect();
+        let watch = Watch::none();
+        let fan = fans(&tv, &twin, &watch);
+        let mut s = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut face: Vec<Option<usize>> = (0..tv.len())
+            .map(|t| {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                let patch = t / 2 / m / 6 * 6 + t / 2 % m / 3;
+                match s % 10 {
+                    0 => None,
+                    1 | 2 => Some(24 + (s >> 32) as usize % 6),
+                    _ => Some(patch),
+                }
+            })
+            .collect();
+        let anew = |face: &[Option<usize>]| Borders::of(&tv, &twin, &fan, n * m, |t| face[t], &watch);
+        let mut kept = anew(&face);
+        for g in (0..faces).map(|k| k * 7 % faces) {
+            let tris: Vec<usize> = (0..tv.len()).filter(|&t| face[t] == Some(g)).collect();
+            assert!(!tris.is_empty());
+            kept.give_up(&tris, &tv, &twin, &fan, &watch);
+            face.iter_mut().filter(|f| **f == Some(g)).for_each(|f| *f = None);
+            let new = anew(&face);
+            assert_eq!((&kept.out, &kept.leaving, &kept.facet, &kept.within), (&new.out, &new.leaving, &new.facet, &new.within), "face {g}");
+        }
+        assert!(kept.out.iter().all(|&k| k == 6) && kept.facet.iter().filter(|&&f| f).count() == n * m);
     }
 
     /// A plane and a cylinder tangent to it along a line, from a point 10 x tol off both: snapped onto both, within
