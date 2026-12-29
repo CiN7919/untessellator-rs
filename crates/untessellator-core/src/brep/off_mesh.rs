@@ -3,6 +3,8 @@
 //! from the boundary the mesh has. Its corners, and points along its edges' curves as they are written, are measured
 //! from the nearest facet of the mesh.
 
+use std::ops::Range;
+
 use super::super::geom::{V3, add, cross, dot, finite3, norm, scale, sub};
 use super::super::hashing::HashMap;
 use super::super::mesh::Mesh;
@@ -81,7 +83,7 @@ impl Brep {
         let mut held = watch.charge("the solid against its mesh");
         let mut out = Vec::new();
         for (v, &p) in watch.watched(self.vertices.iter().enumerate()) {
-            let (gap, _) = boxes.nearest(p, |_| true, watch);
+            let gap = boxes.past(p, reach, watch);
             if gap.is_finite() && gap > reach {
                 out.push(OffMesh { what: Stray::Corner(v), at: p, gap, allowed: reach, bulge: 0.0 });
             }
@@ -98,6 +100,8 @@ impl Brep {
                 }
             }
         }
+        // each face's places in the tree, listed once an edge asks for its own faces' facets
+        let places = std::cell::OnceCell::new();
         let stands = Stands { facet_face: &self.facet_face, mesh };
         for (e, (edge, &faces)) in watch.watched(self.edges.iter().zip(&sides).enumerate()) {
             if !faces.iter().any(|&f| self.faces.get(f).is_some_and(Face::on_surface)) {
@@ -108,14 +112,14 @@ impl Brep {
             // its faces' surfaces, made once, where they are asked
             let on = std::cell::OnceCell::new();
             along(&edge.curve, ends, edge.start == edge.end, watch, |p| {
-                let (gap, _) = boxes.nearest(p, |_| true, watch);
+                let gap = boxes.past(p, reach, watch);
                 // what its surfaces stand off is asked only where it matters
                 if !gap.is_finite() || gap <= reach || worst.is_some_and(|w| gap - reach <= w.gap - w.allowed) {
                     return;
                 }
                 // the facets there of its own faces: another face's, or another body's, may be nearer
-                let own = |t: usize| self.facet_face.get(t).is_some_and(|f| faces.contains(f));
-                let (_, t) = boxes.nearest(p, own, watch);
+                let places = places.get_or_init(|| Places::of(&boxes, &self.facet_face, self.faces.len(), watch));
+                let (_, t) = boxes.nearest_of(p, faces, places, watch);
                 let on = on.get_or_init(|| faces.map(|f| self.faces.get(f).and_then(|f| Asked::of(f, watch))));
                 let bulge = stands.off(t, faces, on, watch);
                 let allowed = reach + bulge;
@@ -297,6 +301,53 @@ fn to_box(p: V3, [lo, hi]: [V3; 2]) -> f64 {
     (0..3).map(|k| (lo[k] - p[k]).max(p[k] - hi[k]).max(0.0).powi(2)).sum()
 }
 
+/// The places in the tree's order of each face's facets, rising: whether a box holds any of a face's.
+struct Places<'a> {
+    facet_face: &'a [usize],
+    /// Face f's places are `at[from[f]..from[f + 1]]`; after the faces', those of the facets in none.
+    from: Vec<usize>,
+    at: Vec<usize>,
+    _held: Charge<'a, 'a>,
+}
+
+impl<'a> Places<'a> {
+    /// Empty where the watch stops it: the caller checks that before it uses what was found.
+    fn of(boxes: &Boxes, facet_face: &'a [usize], faces: usize, watch: &'a Watch<'a>) -> Places<'a> {
+        let mut held = watch.charge("the faces' places among the mesh's boxes");
+        if held.set((faces + 2 + boxes.order.len()) * size_of::<usize>()) {
+            return Places { facet_face, from: Vec::new(), at: Vec::new(), _held: held };
+        }
+        let face = |t: usize| facet_face.get(t).map_or(faces, |&f| f.min(faces));
+        let mut from = vec![0; faces + 2];
+        for &(_, t) in watch.watched(&boxes.order) {
+            from[face(t) + 1] += 1;
+        }
+        for f in watch.indices(faces + 1) {
+            from[f + 1] += from[f];
+        }
+        let mut at = vec![0; boxes.order.len()];
+        // each face's next place to fill: `from` moved on by one face as it fills, and moved back after
+        if !watch.stopped() {
+            for (i, &(_, t)) in watch.watched(boxes.order.iter().enumerate()) {
+                let next = &mut from[face(t)];
+                at[*next] = i;
+                *next += 1;
+            }
+            from.rotate_right(1);
+            from[0] = 0;
+        }
+        Places { facet_face, from, at, _held: held }
+    }
+
+    /// Whether some facet of face `f` is at one of the places `run`.
+    fn any(&self, f: usize, run: &Range<usize>) -> bool {
+        let f = f.min(self.from.len().saturating_sub(2));
+        let (Some(&a), Some(&b)) = (self.from.get(f), self.from.get(f + 1)) else { return false };
+        let own = self.at.get(a..b).unwrap_or_default();
+        own.get(own.partition_point(|&i| i < run.start)).is_some_and(|&i| i < run.end)
+    }
+}
+
 impl<'a> Boxes<'a> {
     fn of(mesh: &'a Mesh, watch: &'a Watch<'a>) -> Result<Boxes<'a>, Error> {
         let facet = |t: usize| {
@@ -332,8 +383,30 @@ impl<'a> Boxes<'a> {
         Ok(Boxes { mesh, order, boxes, leaves, _held: held })
     }
 
-    /// The distance from `p` to the nearest facet `of` those asked for, and that facet (infinite and NONE for none).
-    fn nearest(&self, p: V3, of: impl Fn(usize) -> bool, watch: &Watch) -> (f64, usize) {
+    /// The distance from `p` to the nearest facet (infinite for none) where that is past `reach`; else the distance to
+    /// one no farther than that, the first come upon: most points are by the mesh, and how near is not asked.
+    fn past(&self, p: V3, reach: f64, watch: &Watch) -> f64 {
+        self.search(p, |_| true, |_| true, reach, watch).0
+    }
+
+    /// The distance from `p` to the nearest facet of the two `faces`, and that facet (infinite and NONE for none).
+    fn nearest_of(&self, p: V3, faces: [usize; 2], places: &Places, watch: &Watch) -> (f64, usize) {
+        let own = |t: usize| places.facet_face.get(t).is_some_and(|f| faces.contains(f));
+        let holds = |run: Range<usize>| faces.iter().any(|&f| places.any(f, &run));
+        self.search(p, own, holds, f64::NEG_INFINITY, watch)
+    }
+
+    /// The places in the tree's order that box `k` holds (some past its end, in the last ones).
+    fn run(&self, k: usize) -> Range<usize> {
+        let level = k.checked_ilog2().unwrap_or(0);
+        let wide = (self.leaves >> level) * LEAF;
+        let from = (k - (1 << level)) * wide;
+        from..from + wide
+    }
+
+    /// The nearest facet to `p` `of` those asked for, or the first come upon no farther than `enough`. `holds`:
+    /// whether some of those asked for may be at the places told: a box without any is passed over, however near.
+    fn search(&self, p: V3, of: impl Fn(usize) -> bool, holds: impl Fn(Range<usize>) -> bool, enough: f64, watch: &Watch) -> (f64, usize) {
         let mut best = (f64::INFINITY, NONE);
         let far = |k: usize| self.boxes.get(k).map_or(f64::INFINITY, |&b| to_box(p, b));
         // the boxes still to look in, each with the square of its distance: two a level at most
@@ -342,7 +415,7 @@ impl<'a> Boxes<'a> {
             if watch.ticks(1) {
                 break;
             }
-            if !(d < best.0 * best.0) {
+            if !(d < best.0 * best.0) || !holds(self.run(k)) {
                 continue;
             }
             if k >= self.leaves {
@@ -353,6 +426,9 @@ impl<'a> Boxes<'a> {
                         best = (d, t);
                     }
                 }
+                if best.0 <= enough {
+                    break;
+                }
                 continue;
             }
             let (a, b) = ((far(2 * k), 2 * k), (far(2 * k + 1), 2 * k + 1));
@@ -362,3 +438,7 @@ impl<'a> Boxes<'a> {
         best
     }
 }
+
+#[cfg(test)]
+#[path = "off_mesh_tests.rs"]
+mod tests;
