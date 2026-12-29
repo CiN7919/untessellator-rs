@@ -154,10 +154,10 @@ fn walls(m: &Mesh, noise: f64) -> (Vec<Wall>, Vec<usize>) {
                     continue;
                 }
                 tried[i] = true;
-                if !next.contains_key(&q) {
-                    next.insert(q, Vec::new());
+                next.entry(q).or_insert_with(|| {
                     line.push(q);
-                }
+                    Vec::new()
+                });
                 let at = next.get_mut(&p).unwrap();
                 if !at.iter().any(|x| x.0 == q) {
                     at.push((q, i));
@@ -195,9 +195,9 @@ fn walls(m: &Mesh, noise: f64) -> (Vec<Wall>, Vec<usize>) {
     }
     // the ends of an open profile: the farthest corner of its first and last panel
     let mut member: HashMap<usize, Vec<usize>> = HashMap::new();
-    for t in 0..m.count {
-        if taken.contains_key(&panel[t]) {
-            member.entry(panel[t]).or_default().push(t);
+    for (t, &p) in panel.iter().enumerate() {
+        if taken.contains_key(&p) {
+            member.entry(p).or_default().push(t);
         }
     }
     for w in &mut out {
@@ -316,8 +316,8 @@ fn probe() {
         }
         let secs = t0.elapsed().as_secs_f64();
         let mut member: HashMap<usize, Vec<usize>> = HashMap::new();
-        for t in 0..m.count {
-            member.entry(panel[t]).or_default().push(t);
+        for (t, &p) in panel.iter().enumerate() {
+            member.entry(p).or_default().push(t);
         }
         // each run that is neither, a face to be; and which wall each facet is in
         let mut wall_of = vec![usize::MAX; m.count];
