@@ -41,15 +41,23 @@ pub struct OffMesh {
     pub at: V3,
     /// How far that is from the mesh.
     pub gap: f64,
-    /// How far it might have been.
+    /// How far it might have been: what any corner or edge may be, and `bulge`.
     pub allowed: f64,
+    /// What of that is for the edge's surfaces standing off the mesh's facets there (0 for a corner).
+    pub bulge: f64,
 }
 
 impl OffMesh {
     /// Where it is and how far off, in words.
     pub fn says(&self) -> String {
         let [x, y, z] = self.at;
-        format!("at ({x:.3}, {y:.3}, {z:.3}), {:.3e} mm off the mesh, {:.1e} mm allowed", self.gap, self.allowed)
+        let bulge = match self.what {
+            Stray::Edge(_) if self.bulge > 1e-3 * self.allowed => {
+                format!(", {:.1e} of it for its surfaces standing off the facets there", self.bulge)
+            }
+            _ => String::new(),
+        };
+        format!("at ({x:.3}, {y:.3}, {z:.3}), {:.3e} mm off the mesh, {:.1e} mm allowed{bulge}", self.gap, self.allowed)
     }
 }
 
@@ -59,21 +67,22 @@ const ALONG_SPAN: usize = 4;
 
 impl Brep {
     /// The solid's corners and edges off `mesh`, the one it was built of: the corners first, then the edges, each by
-    /// index. A corner may be SHORT_REACH tolerances from the mesh, as a face's own vertices may be from its surface.
+    /// index. A corner may be SHORT_REACH tolerances (the mesh's, or the solid's where wider) from the mesh, as a face's own vertices may be from its surface.
     /// An edge may be that, and what its two faces' surfaces stand off the mesh's own facets there: a coarse mesh's
     /// are chords of a curved face, and its edges bulge past them. Edges between two facets run along the mesh.
     ///
     /// # Errors
     /// [`Error::Cancelled`] when the watch said to stop, [`Error::OverQuota`] when its quota was passed.
     pub fn off_mesh(&self, mesh: &Mesh, watch: &Watch) -> Result<Vec<OffMesh>, Error> {
-        let reach = SHORT_REACH * self.tolerance;
+        // the tolerance it was built to: the one it states may be finer, for edges shorter than that
+        let reach = SHORT_REACH * self.tolerance.max(mesh.exact());
         let boxes = Boxes::of(mesh, watch)?;
         let mut held = watch.charge("the solid against its mesh");
         let mut out = Vec::new();
         for (v, &p) in watch.watched(self.vertices.iter().enumerate()) {
-            let (gap, _) = boxes.nearest(p, watch);
+            let (gap, _) = boxes.nearest(p, |_| true, watch);
             if gap.is_finite() && gap > reach {
-                out.push(OffMesh { what: Stray::Corner(v), at: p, gap, allowed: reach });
+                out.push(OffMesh { what: Stray::Corner(v), at: p, gap, allowed: reach, bulge: 0.0 });
             }
             held.at(v, || vec_bytes(&out));
         }
@@ -98,15 +107,19 @@ impl Brep {
             // its faces' surfaces, made once, where they are asked
             let on = std::cell::OnceCell::new();
             along(&edge.curve, ends, edge.start == edge.end, watch, |p| {
-                let (gap, t) = boxes.nearest(p, watch);
+                let (gap, _) = boxes.nearest(p, |_| true, watch);
                 // what its surfaces stand off is asked only where it matters
                 if !gap.is_finite() || gap <= reach || worst.is_some_and(|w| gap - reach <= w.gap - w.allowed) {
                     return;
                 }
-                let allowed =
-                    reach + stands.off(t, faces, on.get_or_init(|| faces.map(|f| self.faces.get(f).and_then(|f| Asked::of(f, watch)))), watch);
+                // the facets there of its own faces: another face's, or another body's, may be nearer
+                let own = |t: usize| self.facet_face.get(t).is_some_and(|f| faces.contains(f));
+                let (_, t) = boxes.nearest(p, own, watch);
+                let on = on.get_or_init(|| faces.map(|f| self.faces.get(f).and_then(|f| Asked::of(f, watch))));
+                let bulge = stands.off(t, faces, on, watch);
+                let allowed = reach + bulge;
                 if gap > allowed && worst.is_none_or(|w| gap - allowed > w.gap - w.allowed) {
-                    worst = Some(OffMesh { what: Stray::Edge(e), at: p, gap, allowed });
+                    worst = Some(OffMesh { what: Stray::Edge(e), at: p, gap, allowed, bulge });
                 }
             });
             out.extend(worst);
@@ -191,10 +204,15 @@ struct Stands<'a> {
     mesh: &'a Mesh,
 }
 
+/// The sine of 60 degrees: where two surfaces cross at that, a point on one, moved along it onto the other, goes the
+/// distance between them over this.
+const ACROSS: f64 = 0.866_025_403_784_438_6;
+
 impl Stands<'_> {
     /// How far the surfaces `on` of the two faces `of` an edge stand off the mesh's facets at facet `t`, it and those
-    /// across its edges: each surface at the farthest of its own facets' edges' middles, the two together (surfaces
-    /// that cross at 60 degrees or more meet no farther off than that; those that hardly slope from each other may).
+    /// across its edges: each surface at the farthest of its own facets' edges' middles, the two together, over
+    /// ACROSS (surfaces that cross at 60 degrees or more meet no farther off than that; those that hardly slope from
+    /// each other may).
     fn off(&self, t: usize, of: [usize; 2], on: &[Option<Asked>; 2], watch: &Watch) -> f64 {
         let mut far = [0.0_f64; 2];
         let beside = self.mesh.edges(t).iter().map(|e| e.neighbor);
@@ -211,7 +229,7 @@ impl Stands<'_> {
                 }
             }
         }
-        far[0] + far[1]
+        (far[0] + far[1]) / ACROSS
     }
 }
 
@@ -276,8 +294,8 @@ impl<'a> Boxes<'a> {
         Ok(Boxes { mesh, order, boxes, leaves, _held: held })
     }
 
-    /// The distance from `p` to the nearest facet, and that facet (infinite and NONE for a mesh of none).
-    fn nearest(&self, p: V3, watch: &Watch) -> (f64, usize) {
+    /// The distance from `p` to the nearest facet `of` those asked for, and that facet (infinite and NONE for none).
+    fn nearest(&self, p: V3, of: impl Fn(usize) -> bool, watch: &Watch) -> (f64, usize) {
         let mut best = (f64::INFINITY, NONE);
         let far = |k: usize| self.boxes.get(k).map_or(f64::INFINITY, |&b| to_box(p, b));
         // the boxes still to look in, each with the square of its distance: two a level at most
@@ -291,7 +309,7 @@ impl<'a> Boxes<'a> {
             }
             if k >= self.leaves {
                 let from = (k - self.leaves) * LEAF;
-                for &(_, t) in self.order.iter().skip(from).take(LEAF) {
+                for &(_, t) in self.order.iter().skip(from).take(LEAF).filter(|&&(_, t)| of(t)) {
                     let d = norm(nearest_on_triangle([0, 1, 2].map(|c| sub(self.mesh.corner(t, c), p))));
                     if d < best.0 {
                         best = (d, t);

@@ -4499,7 +4499,49 @@ fn a_solids_corners_and_edges_off_its_mesh_are_told() {
     let v = (0..b.vertices.len()).max_by(|&x, &y| far(b.vertices[x]).total_cmp(&far(b.vertices[y]))).unwrap();
     b.vertices[v] = add(b.vertices[v], scale([1.0, 1.0, 1.0], 100.0 * b.tolerance));
     let off = b.off_mesh(&mesh, &none).unwrap();
+    // within what the mesh's tolerance allows, whatever finer one the solid states
+    let (was, tol) = (b.vertices[v], b.tolerance);
+    b.vertices[v] = sub(was, scale([1.0, 1.0, 1.0], 99.0 * tol));
+    b.tolerance = 0.01 * tol;
+    assert_eq!(b.off_mesh(&mesh, &none).unwrap(), vec![]);
+    (b.vertices[v], b.tolerance) = (was, tol);
     let corner = off.iter().find(|o| o.what == brep::Stray::Corner(v)).unwrap();
     assert!(corner.gap > 99.0 * b.tolerance && corner.gap < 174.0 * b.tolerance, "{corner:?}");
     assert!(b.faces_at(corner.what, &none).len() >= 3);
+}
+
+/// Two coarse cylinders end to end, a gap of a few tolerances between them and one turned by half a side: the corners
+/// of each lie by the middles of the other's rim, nearer it than its own chords. The rims bulge past their own faces'
+/// facets as they should, whatever other facets are near: nothing is off the mesh.
+#[test]
+fn an_edge_is_allowed_what_its_own_faces_stand_off() {
+    let n = 24;
+    let (one, triangles) = prism(n);
+    let (sin, cos) = (std::f64::consts::PI / n as f64).sin_cos();
+    let turned = one.iter().map(|p| [cos * p[0] - sin * p[1], sin * p[0] + cos * p[1], p[2] + 20.01]);
+    let positions: Vec<V3> = one.iter().copied().chain(turned).collect();
+    let k = one.len() as u32;
+    let both: Vec<[u32; 3]> = triangles.iter().copied().chain(triangles.iter().map(|t| t.map(|i| i + k))).collect();
+    let mesh = mesh_of(&positions, &both);
+    let b = brep::build(&mesh, &common::hints::painted(&mesh)).unwrap();
+    assert_eq!((b.bodies, b.surface_faces(), b.facet_faces()), (2, 6, 0));
+    assert!(0.01 > 5.0 * b.tolerance, "the gap is within what any edge may be off");
+    assert_eq!(b.off_mesh(&mesh, &Watch::none()).unwrap(), vec![]);
+}
+
+/// A coarse cone cut square to its axis, its side 65 degrees from its ends: a rim stands farther off its chords than
+/// the cone does, by the sine of that. It is where the two surfaces meet, and nothing is off the mesh.
+#[test]
+fn an_edge_of_surfaces_not_square_to_each_other_is_on_the_mesh() {
+    let (mut positions, triangles) = prism(24);
+    let narrower = 25.0_f64.to_radians().tan() / 10.0;
+    for p in &mut positions {
+        p[2] *= 0.4;
+        let share = 1.0 - narrower * p[2];
+        (p[0], p[1]) = (share * p[0], share * p[1]);
+    }
+    let mesh = mesh_of(&positions, &triangles);
+    let b = untessellator::reconstruct(&positions, &triangles, 1e-3).unwrap().brep;
+    assert_eq!((b.surface_faces(), b.facet_faces()), (3, 0));
+    assert_eq!(b.off_mesh(&mesh, &Watch::none()).unwrap(), vec![]);
 }

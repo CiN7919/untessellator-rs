@@ -1,8 +1,8 @@
 # What `untessellator --solid` makes of the annotated set's parts (those whose original faces are all analytic).
 # Written by ci/status.sh --update; the columns are explained in tests/gallery/status.rs.
-# 630 parts: 511 clean, 53 warning, 18 invalid, 46 error, 2 skipped; 63795 of 67804 original faces whole; 1139 given up, in 65 parts
+# 630 parts: 510 clean, 54 warning, 18 invalid, 46 error, 2 skipped; 63795 of 67804 original faces whole; 1139 given up, in 65 parts
 part	step	faces	comment
-00000002_001	clean	38/44	1 given up (3.47%)
+00000002_001	warning	38/44	1 given up (3.47%), edge-off-mesh
 00000005_000	clean	60/60	-
 00000006_001	clean	15/15	-
 00000007_000	clean	3/3	-
@@ -61,7 +61,7 @@ part	step	faces	comment
 00000112_004	clean	35/36	-
 00000113_005	clean	47/98	-
 00000114_006	warning	305/405	21 given up (9.84%), edges-overlap, loop-thin
-00000115_007	warning	173/187	4 given up (0.04%), edges-overlap, loop-thin
+00000115_007	warning	173/187	4 given up (0.04%), edge-off-mesh, edges-overlap, loop-thin
 00000116_008	clean	92/92	-
 00000117_009	clean	65/65	-
 00000118_010	clean	552/552	-
@@ -111,10 +111,10 @@ part	step	faces	comment
 00000185_002	clean	203/203	-
 00000186_003	clean	118/118	-
 00000187_004	clean	56/56	-
-00000188_005	invalid	8/45	edge-turns-back, edges-overlap, faces-cross, gap-past-edge, loop-thin, vertices-coincide
-00000189_000	invalid	4885/5871	edge-off, edge-turns-back, edges-overlap, faces-cross, gap-past-edge, loop-direction, loop-open, loop-thin
+00000188_005	invalid	8/45	corner-off-mesh, edge-off-mesh, edge-turns-back, edges-overlap, faces-cross, gap-past-edge, loop-thin, vertices-coincide
+00000189_000	invalid	4885/5871	corner-off-mesh, edge-off, edge-off-mesh, edge-turns-back, edges-overlap, faces-cross, gap-past-edge, loop-direction, loop-open, loop-thin
 00000190_000	clean	6/6	-
-00000194_000	invalid	4885/5870	edge-off, edge-turns-back, edges-overlap, faces-cross, gap-past-edge, loop-direction, loop-open, loop-thin
+00000194_000	invalid	4885/5870	corner-off-mesh, edge-off, edge-off-mesh, edge-turns-back, edges-overlap, faces-cross, gap-past-edge, loop-direction, loop-open, loop-thin
 00000211_000	clean	101/101	-
 00000212_000	clean	34/34	-
 00000215_002	warning	33/42	1 given up (0.00%), edges-overlap
@@ -165,7 +165,7 @@ part	step	faces	comment
 00000299_004	error	-	refused
 00000302_000	warning	22/32	21 given up (2.06%), edges-overlap, loop-thin
 00000303_000	error	-	refused
-00000304_000	invalid	310/340	edge-turns-back, edges-overlap, faces-cross, loop-direction, loop-on-pole, loop-thin, vertices-coincide
+00000304_000	invalid	310/340	edge-off-mesh, edge-turns-back, edges-overlap, faces-cross, loop-direction, loop-on-pole, loop-thin, vertices-coincide
 00000312_007	clean	75/75	-
 00000315_010	clean	8/8	-
 00000316_011	clean	8/8	-
@@ -181,7 +181,7 @@ part	step	faces	comment
 00000329_000	clean	12/12	-
 00000330_001	clean	61/61	-
 00000331_002	clean	11/11	-
-00000332_000	invalid	3/9	cone-apex, edge-off, edge-turns-back, edges-overlap, gap-past-edge, loop-open, loop-thin
+00000332_000	invalid	3/9	cone-apex, corner-off-mesh, edge-off, edge-off-mesh, edge-turns-back, edges-overlap, gap-past-edge, loop-open, loop-thin
 00000333_000	error	-	refused
 00000334_000	warning	652/742	82 given up (0.93%), edges-overlap, loop-thin
 00000335_000	clean	121/121	-
@@ -330,7 +330,7 @@ part	step	faces	comment
 00000639_004	clean	34/34	-
 00000642_002	clean	16/16	-
 00000643_000	clean	11/11	-
-00000648_000	invalid	625/863	edge-off, edge-turns-back, edges-overlap, faces-cross, gap-past-edge, loop-thin, vertices-coincide
+00000648_000	invalid	625/863	corner-off-mesh, edge-off, edge-off-mesh, edge-turns-back, edges-overlap, faces-cross, gap-past-edge, loop-thin, vertices-coincide
 00000651_001	error	-	refused
 00000652_000	warning	98/119	6 given up (0.31%), edges-overlap, loop-thin
 00000653_001	clean	42/45	-
@@ -362,8 +362,8 @@ part	step	faces	comment
 00000686_002	clean	18/18	-
 00000695_000	clean	6/6	-
 00000696_000	clean	6/6	-
-00000697_000	warning	55/234	30 given up (7.91%), edges-overlap, loop-thin
-00000698_001	warning	51/202	29 given up (8.31%), edges-overlap, loop-thin
+00000697_000	warning	55/234	30 given up (7.91%), corner-off-mesh, edge-off-mesh, edges-overlap, loop-thin
+00000698_001	warning	51/202	29 given up (8.31%), corner-off-mesh, edge-off-mesh, edges-overlap, loop-thin
 00000699_000	clean	10/10	-
 00000701_000	warning	43/53	7 given up (0.55%), edges-overlap, loop-thin
 00000704_000	clean	18/18	-
@@ -554,7 +554,7 @@ part	step	faces	comment
 00001053_002	clean	36/36	-
 00001055_000	error	-	refused
 00001057_000	clean	28/28	-
-00001059_000	invalid	182/183	edges-overlap, faces-cross, loop-thin
+00001059_000	invalid	182/183	edge-off-mesh, edges-overlap, faces-cross, loop-thin
 00001062_000	invalid	33/33	loop-direction
 00001063_000	clean	69/69	-
 00001064_001	clean	23/23	-
