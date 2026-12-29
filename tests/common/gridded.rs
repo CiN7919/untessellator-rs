@@ -97,3 +97,16 @@ pub fn painted_loft(around: usize, up: usize, turn: f64, rel: f64) -> (Mesh, pai
     let painted = painting::painted(&m, &regions, &Watch::none()).unwrap();
     (m, painted)
 }
+
+/// A box of `cells` cells a side on each face, with 64 small boxes inside it that touch nothing: so many points asked
+/// about that whether they are inside it is told over a tree of its facets.
+pub fn boxes_in_a_box(cells: usize) -> Mesh {
+    let mut soup = gridded_box([&lines(cells, &[]), &lines(cells, &[]), &lines(cells, &[])]);
+    let small = gridded_box([&lines(1, &[]), &lines(1, &[]), &lines(1, &[])]);
+    let side = cells as f64;
+    for i in 0..64 {
+        let o = [i % 4, i / 4 % 4, i / 16].map(|k| side * (0.15 + 0.2 * k as f64));
+        soup.extend(small.iter().enumerate().map(|(k, x)| o[k % 3] + 0.05 * side * x));
+    }
+    Mesh::new(soup).unwrap()
+}

@@ -409,7 +409,7 @@ Not in the studio, in the core:
 | `certainty.rs` | how likely a surface is what its facets are of, a level by kind (RFC 0003) |
 | `nurbs.rs` | a B-spline surface (`Nurbs`: clamped, non-rational): its points and derivatives, the nearest point, its lines and grid to draw; the B-spline basis |
 | `patch.rs`, `patch/` | faces made by hand: the space a seam or crease closes (`space`) and a B-spline surface fitted to it (`fit`), with guides (`fit_guided`; `guides.rs`, `cut.rs`, `walls.rs`, `found.rs`), or a linear extrusion (`fit_extruded`; `extruded.rs`); `fill.rs`, `pinch.rs` and `even.rs` deal with holes, pinched borders and uneven nets |
-| `brep.rs`, `brep/` | the painted part as a B-rep solid: the builder, facet vertices merged (`merge.rs`), its seams (`seams.rs`), the model checked (`faults.rs`), and measured against its mesh (`off_mesh.rs`) |
+| `brep.rs`, `brep/` | the painted part as a B-rep solid: the builder, which shells are inside which (`inside.rs`), facet vertices merged (`merge.rs`), its seams (`seams.rs`), the model checked (`faults.rs`), and measured against its mesh (`off_mesh.rs`) |
 | `solid.rs`, `solid/` | a solid as its checks see it, whatever it was made from, all by index (`solid::Model`); made from a solid in memory as its file would read back (`of_brep.rs`), its gaps (`gaps.rs`), and the verdict on it with the faces to blame (`judge.rs`); the checks (`checks.rs`: `solid::check`), a face's loops in its surface's parameters (`chart.rs`), its edges' curves and its surfaces followed (`curves.rs`, `params.rs`, `surfaces.rs`) |
 | `validate.rs` | bugs and warnings besides deviation (`untessellator-validate`) |
 | `watch.rs` | stopping, progress and the memory ledger |

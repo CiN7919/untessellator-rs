@@ -17,6 +17,7 @@ use super::surface::{Kind, Surface};
 use super::watch::{ASK_EVERY, Charge, Error, Stage, Watch, map_bytes, vec_bytes};
 
 mod faults;
+mod inside;
 mod merge;
 mod off_mesh;
 pub mod seams;
@@ -2325,7 +2326,7 @@ fn bodies_of(shell: Vec<usize>, twin: Vec<usize>, outside: &[usize], watch: &Wat
 /// body's skin bounds no cavity, so it is left a body, overlapping); given the other way inside a void, a cavity
 /// in empty space, it means nothing as one and is left a body too. So no shell given as material is subtracted.
 /// One shell is inside another when its box is within the other's and a point of it is inside the other
-/// ([`within`]). The pairs whose boxes nest are found by a sweep along the axis the boxes overlap least on, each
+/// ([`inside::Shells::within`]). The pairs whose boxes nest are found by a sweep along the axis the boxes overlap least on, each
 /// shell weighed only against those whose span on it holds the start of its own.
 fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], given_out: &[bool], tol: f64, watch: &Watch) -> Vec<usize> {
     let n = watch.watched(part).max().map_or(0, |s| s + 1);
@@ -2361,6 +2362,7 @@ fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], given_out: &[bool], tol:
     let mut order: Vec<usize> = watch.indices(n).collect();
     order.sort_by(|&p, &q| cmp_f64(boxes[p].0[axis], boxes[q].0[axis]).then(p.cmp(&q)));
     let (mut active, mut begun): (Vec<usize>, usize) = (Vec::new(), 0);
+    let mut asked = inside::Shells::new(verts, tv, &members, tol, watch);
     // (inner, outer): which shells are inside which
     let mut inside: Vec<(usize, usize)> = Vec::new();
     for (i, &a) in watch.watched(order.iter().enumerate()) {
@@ -2374,7 +2376,7 @@ fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], given_out: &[bool], tol:
         }
         active.retain(|&b| boxes[b].1[axis] >= start);
         for &b in watch.watched(&active) {
-            if a != b && holds(a, b) && within(verts, tv, &members[a], &members[b], tol, watch) {
+            if a != b && holds(a, b) && asked.within(a, b) {
                 inside.push((a, b));
             }
         }
@@ -2405,13 +2407,14 @@ fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], given_out: &[bool], tol:
         let p = parent[s];
         root_out[s] = if p == NONE { given_out[s] } else { root_out[p] };
         void[s] = p != NONE && given_out[s] != root_out[s] && !void[p] && {
-            let (_, out) = sides(verts, tv, &members[s], &members[p], tol, watch);
+            let (_, out) = asked.sides(s, p);
             !out
         };
     }
     if watch.stopped() || !watch.watched(&void).any(|v| *v) {
         return Vec::new();
     }
+    drop(asked);
     let mut outside = vec![NONE; tv.len()];
     held.set(vec_bytes(&members) + vec_bytes(&outside) + vec_bytes(&boxes) + vec_bytes(&inside) + 4 * n * size_of::<usize>());
     for s in watch.indices(n).filter(|&s| void[s]) {
@@ -2421,52 +2424,6 @@ fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], given_out: &[bool], tol:
         }
     }
     if watch.stopped() { Vec::new() } else { outside }
-}
-
-/// Whether the closed shell of facets `inner` is inside the closed, outward shell `outer`. Closed shells that do
-/// not cross lie each wholly on one side of the other but where they touch, so one point of `inner` off `outer`
-/// tells: farther than `tol` from it, `outer`'s winding number there is whole, 1 inside and 0 outside. A point on
-/// `outer` (where the shells touch) winds by any fraction (a half on a face, less or more on an edge or at a
-/// corner) and tells nothing: then the next of some points spread over `inner` (facets' centres) is taken. Not
-/// inside when none tells.
-fn within(verts: &[V3], tv: &[[u32; 3]], inner: &[usize], outer: &[usize], tol: f64, watch: &Watch) -> bool {
-    told(verts, tv, inner, outer, tol, watch).find_map(|w| w).unwrap_or(false)
-}
-
-/// Whether any of the points [`within`] spreads over `inner` lies inside `outer`, and whether any lies outside:
-/// both where the two shells cross.
-fn sides(verts: &[V3], tv: &[[u32; 3]], inner: &[usize], outer: &[usize], tol: f64, watch: &Watch) -> (bool, bool) {
-    told(verts, tv, inner, outer, tol, watch).flatten().fold((false, false), |(i, o), w| (i || w, o || !w))
-}
-
-/// At each of the points spread over `inner` (some of its facets' centres), what `outer`'s winding number tells:
-/// Some(inside) off `outer`, None on it (or once `watch` stopped).
-fn told<'a>(
-    verts: &'a [V3],
-    tv: &'a [[u32; 3]],
-    inner: &'a [usize],
-    outer: &'a [usize],
-    tol: f64,
-    watch: &'a Watch,
-) -> impl Iterator<Item = Option<bool>> + 'a {
-    const POINTS: usize = 16;
-    inner.iter().step_by((inner.len() / POINTS).max(1)).take(POINTS + 1).map(move |&t| {
-        let [a, b, c] = tv[t].map(|i| verts[i as usize]);
-        let (w, gap) = winding(verts, tv, outer, scale(add(add(a, b), c), 1.0 / 3.0), watch);
-        (!watch.stopped() && gap > tol && (w - w.round()).abs() <= 0.25).then(|| (w - 1.0).abs() <= 0.25)
-    })
-}
-
-/// The number of times the closed facets `tris` wind round `p` (their solid angles seen from it over 4 pi, each by
-/// Van Oosterom and Strackee's formula), and how near p comes to them.
-fn winding(verts: &[V3], tv: &[[u32; 3]], tris: &[usize], p: V3, watch: &Watch) -> (f64, f64) {
-    let (angle, gap) = watch.watched(tris).fold((0.0, f64::INFINITY), |(angle, gap), &t| {
-        let [a, b, c] = tv[t].map(|i| sub(verts[i as usize], p));
-        let (la, lb, lc) = (norm(a), norm(b), norm(c));
-        let den = la * lb * lc + dot(a, b) * lc + dot(a, c) * lb + dot(b, c) * la;
-        (angle + 2.0 * dot(a, cross(b, c)).atan2(den), gap.min(norm(nearest_on_triangle([a, b, c]))))
-    });
-    (angle / (4.0 * std::f64::consts::PI), gap)
 }
 
 /// The point of the triangle `[a, b, c]` nearest the origin (by the region of the triangle the origin faces: a
@@ -4262,16 +4219,16 @@ mod tests {
         let (mut verts, mut tv) = l_prism();
         let w = Watch::none();
         let outer: Vec<usize> = (0..tv.len()).collect();
-        let (inside, gap) = winding(&verts, &tv, &outer, [2.0, 2.0, 0.5], &w);
+        let (inside, gap) = inside::winding(&verts, &tv, &outer, [2.0, 2.0, 0.5], &w);
         assert!((inside - 1.0).abs() < 1e-9 && gap > 0.4, "{inside} {gap}");
-        let (on_edge, gap) = winding(&verts, &tv, &outer, [5.0, 5.0, 0.5], &w);
+        let (on_edge, gap) = inside::winding(&verts, &tv, &outer, [5.0, 5.0, 0.5], &w);
         assert!((on_edge - 0.75).abs() < 1e-9 && gap < 1e-12, "{on_edge} {gap}");
         // two facets of another shell: the first's centre on the concave edge, the second's in the notch
         let n = verts.len() as u32;
         verts.extend([[4.5, 5.5, 0.5], [5.5, 4.5, 0.5], [5.0, 5.0, 0.5], [6.0, 7.0, 0.5], [8.0, 7.0, 0.5], [7.0, 7.0, 0.5]]);
         tv.extend([[n, n + 1, n + 2], [n + 3, n + 4, n + 5]]);
-        let inner = [tv.len() - 2, tv.len() - 1];
-        assert!(!within(&verts, &tv, &inner, &outer, 1e-9, &w));
+        let members = [vec![tv.len() - 2, tv.len() - 1], outer];
+        assert!(!inside::Shells::new(&verts, &tv, &members, 1e-9, &w).within(0, 1));
     }
 
     #[test]

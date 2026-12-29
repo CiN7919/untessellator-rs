@@ -302,12 +302,14 @@ fn the_border_finder_is_counted() {
 #[test]
 fn the_located_faults_are_counted() {
     let _alone = alone();
+    // many shells within one, told inside it over a tree of its facets
+    let boxes = common::gridded::boxes_in_a_box(40);
     for name in PARTS {
         let m = mesh(name);
         let painted = paint(false, &m, &Watch::none()).unwrap();
         let open = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()[9..].to_vec()).unwrap();
         let solid = brep::build(&m, &painted).unwrap();
-        let runs: [(&str, &dyn Fn(&Watch) -> Result<usize, Error>); 7] = [
+        let runs: [(&str, &dyn Fn(&Watch) -> Result<usize, Error>); 8] = [
             ("conflicts located", &|w| brep::conflicts_located(&m, &painted, FaceTol::Chord, w).map(|(c, l)| c.border + l.vertices.len())),
             ("defects located", &|w| brep::defects_located(&open, w).map(|d| d.open.len())),
             ("solid's faults", &|w| solid.faults(w).map(|f| f.len())),
@@ -315,6 +317,7 @@ fn the_located_faults_are_counted() {
             ("solid built", &|w| brep::build_watched(&m, &painted, w).map(|b| b.faces.len())),
             ("bodies told", &|w| brep::bodies_watched(&m, w).map(|b| b.count)),
             ("pieces told", &|w| brep::bodies_watched(&open, w).map(|b| b.count)),
+            ("boxes in a box told", &|w| brep::bodies_watched(&boxes, w).map(|b| b.count)),
         ];
         for (what, run) in runs {
             let start = NOW.load(Relaxed);

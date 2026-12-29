@@ -306,6 +306,10 @@ fn the_located_faults_stop_when_told() {
         assert!(pieces.count == 1 && pieces.refused.is_some(), "{name}: {} pieces, {:?}", pieces.count, pieces.refused);
         stops_at_any_ask(name, 3, &|w| brep::bodies_watched(&open, w));
     }
+    // many shells within one, told inside it over a tree of its facets
+    let m = common::gridded::boxes_in_a_box(40);
+    assert_eq!(brep::bodies(&m).count, 65);
+    stops_at_any_ask("boxes in a box", 3, &|w| brep::bodies_watched(&m, w));
 }
 
 /// The checks of a solid (solid::check), of curved faces, many flat ones, two bodies through each other and a freeform
