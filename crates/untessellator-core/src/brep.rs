@@ -1199,65 +1199,49 @@ fn lay_out<'a>(
         corner[r] = borders.facet[r] || !(borders.leaving[r] == 0 || borders.leaving[r] == 2);
     }
 
-    // edges: chains of boundary half-edges between corners, each with its twin chain
+    // edges: chains of boundary half-edges between corners, each with its twin chain, and each worked out as it is
+    // found. No edge asks for another's: one that fails ends the layout there, the rest not looked for.
+    // The edges whose surfaces meet in a known line or circle (a tangent one too: a fillet's) run through both its ends:
+    // corners stay where their surfaces put them, and a tangent curve, which is only known to the band where the two
+    // surfaces are within the tolerance of each other, is moved through them; a loop's own vertex moves onto it.
+    // Two faces on one surface (or on coincident ones facing opposite ways) meet everywhere, in no curve: their edge
+    // is the polyline through the mesh's vertices. A closed chain is no line, whatever line its points lie along.
+    // Each edge's points then lie on both its surfaces.
     let mut he_edge = vec![NONE; tv.len() * 3];
-    let mut chains: Vec<Vec<usize>> = Vec::new(); // vertices, forward
     let mut sides: Vec<(usize, usize)> = Vec::new(); // the faces left of the chain forward, and backward
     let mut ends_he: Vec<(usize, usize)> = Vec::new(); // its first and last half-edge forward
-    let mut chain_from = |h0: usize, corner: &[bool], he_edge: &mut Vec<usize>| -> Result<(), String> {
-        let f = face(h0);
-        let mut pts = vec![he_from(h0), he_to(h0)];
+    let mut ends: Vec<(usize, usize)> = Vec::new(); // its first and last vertex
+    let mut known: Vec<Option<Curve>> = Vec::new();
+    let mut same: Vec<bool> = Vec::new();
+    let mut edges: Vec<Vec<V3>> = Vec::new();
+    let mut c: Vec<usize> = Vec::new(); // the chain's vertices, forward
+    // from the corners first, then the loops without any: one of a loop's vertices starts it
+    for (h0, loops) in watch.indices(nh).map(|h| (h, false)).chain(watch.indices(nh).map(|h| (h, true))) {
+        if !boundary(h0) || fan[h0] == NONE || he_edge[h0] != NONE || !(loops || corner[fan[h0]]) {
+            continue;
+        }
+        corner[fan[h0]] = true;
+        let (fa, fb) = (face(h0), face(twin[h0]));
+        let (va, mut vb) = (he_from(h0), he_to(h0));
+        c.clear();
+        c.extend([va, vb]);
         let mut h = h0;
         while !watch.ticks(1) {
-            he_edge[h] = chains.len();
-            he_edge[twin[h]] = chains.len();
+            he_edge[h] = sides.len();
+            he_edge[twin[h]] = sides.len();
             if corner[fan_to(h)] {
                 break;
             }
             h = turn(h).ok_or("a boundary that does not continue")?;
-            pts.push(he_to(h));
+            vb = he_to(h);
+            c.push(vb);
         }
-        chains.push(pts);
-        sides.push((f, face(twin[h0])));
-        ends_he.push((h0, h));
-        Ok(())
-    };
-    for h in watch.indices(nh) {
-        if boundary(h) && fan[h] != NONE && corner[fan[h]] && he_edge[h] == NONE {
-            chain_from(h, &corner, &mut he_edge)?;
-        }
-    }
-    for h in watch.indices(nh) {
-        if boundary(h) && fan[h] != NONE && he_edge[h] == NONE {
-            corner[fan[h]] = true; // a loop without corners: one of its vertices starts it
-            chain_from(h, &corner, &mut he_edge)?;
-        }
-    }
-
-    // the edges whose surfaces meet in a known line or circle (a tangent one too: a fillet's) through both its ends:
-    // corners stay where their surfaces put them, and a tangent curve, which is only known to the band where the two
-    // surfaces are within the tolerance of each other, is moved through them; a loop's own vertex moves onto it
-    // Two faces on one surface (or on coincident ones facing opposite ways) meet everywhere, in no curve: their edge
-    // is the polyline through the mesh's vertices. A closed chain is no line, whatever line its points lie along.
-    // Each edge's points then lie on both its surfaces. No edge asks for another's: one that fails ends it there.
-    let mut known: Vec<Option<Curve>> = Vec::with_capacity(chains.len());
-    let mut same: Vec<bool> = Vec::with_capacity(chains.len());
-    let mut edges = Vec::with_capacity(chains.len());
-    for (c, &(fa, fb)) in watch.watched(chains.iter().zip(&sides)) {
-        let mut p: Vec<V3> = watch.watched(c).map(|&v| pos[v]).collect();
+        let mut p: Vec<V3> = watch.watched(&c).map(|&v| pos[v]).collect();
         // stopped: p may be short
         if watch.stopped() {
             return Err(stopped());
         }
-        // a chain has two vertices at least (it is made from a half-edge's two)
-        let (Some(&va), Some(&vb)) = (c.first(), c.last()) else {
-            same.push(false);
-            known.push(None);
-            edges.push(p);
-            continue;
-        };
         let one = geo[fa].zip(geo[fb]).is_some_and(|(a, b)| same_on(&a, &b));
-        same.push(one);
         let k = if one { None } else { geo[fa].zip(geo[fb]).and_then(|(a, b)| meeting_curve(&a, &b, &p, tol, watch)) };
         let k = k.filter(|k| !(va == vb && matches!(k, Curve::Line { .. }))).and_then(|k| {
             if va == vb && out[va] == 2 {
@@ -1265,7 +1249,6 @@ fn lay_out<'a>(
             }
             k.through(pos[va], pos[vb], tol)
         });
-        known.push(k);
         let last = p.len().saturating_sub(1);
         // a loop's own vertex may have moved
         for (i, v) in [(0, va), (last, vb)] {
@@ -1274,19 +1257,24 @@ fn lay_out<'a>(
             }
         }
         match (geo[fa], geo[fb], k) {
-            _ if one => edges.push(p),
+            _ if one => {}
             (_, _, Some(k)) => {
                 for q in watch.watched(p.get_mut(1..last).unwrap_or_default()) {
                     *q = k.project(*q);
                 }
-                edges.push(p)
             }
             (Some(a), Some(b), None) => match refine(&p, &[a, b], tol, watch) {
-                Some(q) => edges.push(q),
+                Some(q) => p = q,
                 None => return Ok(Err((vec![fa, fb], verts[c[c.len() / 2]]))),
             },
-            _ => edges.push(p),
+            _ => {}
         }
+        sides.push((fa, fb));
+        ends_he.push((h0, h));
+        ends.push((va, vb));
+        known.push(k);
+        same.push(one);
+        edges.push(p);
     }
 
     // loops: each face's chains, end to start (a chain runs forward on its first side, backward on its second). A
@@ -1298,16 +1286,15 @@ fn lay_out<'a>(
     let nf = surfaces.len();
     let mut by_face: Vec<Vec<(usize, bool)>> = vec![Vec::new(); nf];
     // each chain's place in its two faces' lists
-    let mut place = vec![(NONE, NONE); chains.len()];
+    let mut place = vec![(NONE, NONE); sides.len()];
     for (e, &(fa, fb)) in watch.watched(sides.iter().enumerate()) {
         place[e] = (by_face[fa].len(), by_face[fb].len());
         by_face[fa].push((e, true));
         by_face[fb].push((e, false));
     }
-    // each chain's vertices at its ends: the mesh's, and the fans', which are the solid's
-    let ends: Vec<(usize, usize)> = watch.watched(&chains).map(|c| (c[0], c[c.len() - 1])).collect();
+    // each chain's vertices at its ends in the solid: the fans'
     let fan_ends: Vec<(usize, usize)> = watch.watched(&ends_he).map(|&(h0, h)| (fan[h0], fan_to(h))).collect();
-    // stopped: ends may be short
+    // stopped: they may be short
     if watch.stopped() {
         return Err(stopped());
     }
