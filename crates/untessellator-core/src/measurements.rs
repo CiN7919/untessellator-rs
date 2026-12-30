@@ -127,7 +127,8 @@ pub fn measure(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Deviation {
             share[3] += area;
             continue;
         }
-        let mut seen = HashSet::default();
+        // each corner's distance, asked once: the facets round a corner share it, and a patch is slow to ask
+        let mut seen: HashMap<[u64; 3], f64> = HashMap::default();
         let mut d: Vec<f64> = Vec::new();
         for &t in watch.watched(&g.tris) {
             let Some(&facet_area) = mesh.areas.get(t) else { continue };
@@ -135,16 +136,15 @@ pub fn measure(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Deviation {
             let mut tw = 0.0f64;
             for (k, level) in corners.iter_mut().enumerate() {
                 let q = mesh.corner(t, k);
-                let mut dist = from(q);
-                if dist.is_nan() {
-                    dist = f64::INFINITY; // a NaN distance counts as far
-                }
+                let dist = *seen.entry(exact_key(q)).or_insert_with(|| {
+                    let dist = from(q);
+                    let dist = if dist.is_nan() { f64::INFINITY } else { dist }; // a NaN distance counts as far
+                    d.push(dist);
+                    dist
+                });
                 let rel = dist / diag;
                 *level = rel.log10().clamp(LEVEL_RANGE.0, LEVEL_RANGE.1) as f32;
                 tw = tw.max(rel);
-                if seen.insert(exact_key(q)) {
-                    d.push(dist);
-                }
                 sq += facet_area / 3.0 * rel * rel;
             }
             sq_area += facet_area;
@@ -207,13 +207,14 @@ pub fn patch_face_angle(t: usize, mesh: &Mesh, n: &Nurbs) -> f64 {
     dot(mesh.normals[t], n.normal(mesh.centroids[t])).abs().min(1.0).acos().to_degrees()
 }
 
-/// [`face_distances`] against a patch: each point's distance from its foot on it.
-pub fn patch_face_distances(t: usize, mesh: &Mesh, n: &Nurbs) -> [f64; 6] {
+/// [`face_distances`] against a patch: each point's distance from its foot on it, asked of `from` (which may keep them:
+/// the facets beside `t` ask for the same points).
+pub fn patch_face_distances(t: usize, mesh: &Mesh, mut from: impl FnMut(V3) -> f64) -> [f64; 6] {
     let p = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
     let mut d = [0.0; 6];
     for k in 0..3 {
-        d[2 * k] = n.distance(p[k]).abs();
-        d[2 * k + 1] = n.distance(scale(add(p[k], p[(k + 1) % 3]), 0.5)).abs();
+        d[2 * k] = from(p[k]).abs();
+        d[2 * k + 1] = from(scale(add(p[k], p[(k + 1) % 3]), 0.5)).abs();
     }
     d
 }
@@ -400,14 +401,17 @@ pub(crate) fn all_face_along(tris: &[usize], mesh: &Mesh, s: &Surface, watch: &W
 /// The farthest corner of `tris` from the patch `n`, each from its foot on it (a corner with none: infinitely far).
 /// Stopped by `watch`, what it reached.
 pub(crate) fn patch_worst(tris: &[usize], mesh: &Mesh, n: &Nurbs, watch: &Watch) -> f64 {
+    let mut held = watch.charge("a patch's corners");
+    let mut seen: HashSet<[u64; 3]> = HashSet::default();
     let mut worst = 0.0f64;
     for span in watch.spans(tris.len()) {
         for &t in &tris[span] {
-            for k in 0..3 {
-                let d = n.distance(mesh.corner(t, k)).abs();
+            for q in [0, 1, 2].map(|k| mesh.corner(t, k)).into_iter().filter(|&q| seen.insert(exact_key(q))) {
+                let d = n.distance(q).abs();
                 worst = worst.max(if d.is_nan() { f64::INFINITY } else { d });
             }
         }
+        held.set(seen.capacity() * size_of::<[u64; 3]>());
     }
     worst
 }
