@@ -436,6 +436,14 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     Add seam, lets the active seam go, and with nothing left frames the part as ever. Undo and redo (Ctrl+Z,
     Ctrl+Shift+Z, the buttons) step through every change; Delete removes the active seam; Clear all asks first. The
     lines are kept while the file stays open (leaving the state, a repaint) and dropped with another file.
+    **Suggest seams** (experimental) looks for borders where surfaces meet smoothly and offers them: green the sure ones,
+    violet those with an end joined to a border near by, on the part and in a list, the longest first. A suggestion is no
+    barrier and is not kept with the file. A click on one (on the part with no seam active, its row or its ✓) takes it: it is then a
+    seam like one drawn, over the same edges, one step for Undo; **Take … sure** takes all the green ones, ✕ drops one,
+    **Drop all** the rest. One your seams run along is offered no more. It misses borders, those most where the surface
+    bends alike on both sides, and some it offers are none: look them over. The button cancels while it looks. The
+    worker says where fronts spreading from every facet were stopped (the module's `fronts()`; the Waves view shows such fronts), and
+    `track.js` follows the lines from there, a slice at a time on the page's own thread.
     The seams are barriers to the NG pipeline: no walk of it steps across a seam's edge (the core's
     `painting::Barriers`), so a region ends at a seam that runs from one border of its face to another, or closes on
     itself; round the end of a seam that stops short a walk still goes. **Paint** sends the seams drawn with the file
@@ -451,7 +459,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
 - `navcube.js`: the navigation cube (above), imported alike.
 - `barriers.js`: the Barriers state (above), imported alike; `seam.js`, the mesh read into vertices, edges and folds
   and the seam lines tracked and routed on it: no page and no three.js, so Node imports it too (app.js hands it to
-  barriers.js). `lines.js`: the line tools Barriers and Edit's Patch mode share (the lines' model, their base edges
+  barriers.js). `track.js`: the seam lines found, not drawn (those Barriers suggests), on seam.js, no page in it
+  either (`track.test.mjs`). `lines.js`: the line tools Barriers and Edit's Patch mode share (the lines' model, their base edges
   and stops, the right click's menu (`menuPlan`: what it holds; its Apply and Cancel), the pointer, the drawing, over the caller's state, words and looks), and a patch's facets read
   alone and its curves to the module's words and back; no imports (three.js and seam.js handed to it), so Node tests
   it (`lines.test.mjs`, in the gate).

@@ -126,6 +126,11 @@ export const HINTS = [
   ['#barriersPanel [data-close]', { name: 'Leave Barriers', what: 'Closes Barriers. The seams are kept while the file is open.', when: 'The seams are drawn: Paint again, or use the Bucket in Edit, for them to take effect.' }],
   ['[data-arm]', { what: 'Click an edge where two faces meet: the seam is tracked both ways from it. More clicks hold it on the edges it must follow. Right-click, then Apply, when it is done.', when: 'Two faces meet so smoothly that they are painted as one.', off: 'The edges of the mesh are still being read.' }],
   ['[data-done]', { what: 'Ends the work on this seam and keeps it (Escape too).', when: 'The seam runs where you want it.', off: 'No seam is active.' }],
+  ['[data-suggest]', { what: 'Looks for borders where surfaces meet smoothly and offers them as seams. It misses some, and some it offers are no borders.', when: 'Before drawing seams by hand, to have most of them at once.', off: 'The edges of the mesh are still being read.' }],
+  ['[data-take]', { what: 'Makes this suggestion a seam of yours. Undo takes it back.', when: 'It runs along a border the part has.' }],
+  ['[data-nohint]', { what: 'Drops this suggestion.', when: 'It runs where the part has no border.' }],
+  ['[data-takesure]', { what: 'Makes every sure suggestion (green) a seam, one step for Undo.', when: 'You have looked them over and dropped the wrong ones.', off: 'None of the suggestions is sure.' }],
+  ['[data-nohints]', { what: 'Drops every suggestion. Your seams stay.', when: 'You want none of those left.' }],
   ['#barriersPanel [data-remove]', { name: 'Remove seam', what: 'Removes this seam line.', when: 'It runs in the wrong place, or is no longer needed.' }],
   ['#barriersPanel [data-clear]', { what: 'Removes every seam line. Undo brings them back.', when: 'To draw the seams anew.', off: 'There are no seams.' }],
 

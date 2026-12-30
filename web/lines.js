@@ -64,6 +64,7 @@ export const ICONS = {
   u: '<path d="M4 6h16v12H4z" opacity=".45"/><path d="M4 12c5-3.5 11 3.5 16 0"/>',
   v: '<path d="M4 6h16v12H4z" opacity=".45"/><path d="M12 6c-3.5 4 3.5 8 0 12"/>',
   pencil: '<path d="M4 20l4-1 11-11-3-3L5 16z"/><path d="M14 7l3 3"/>',
+  suggest: '<path d="M4 18c4-1 6-4 8-8s4-6 8-6" stroke-dasharray="3 2.6"/><path d="M17 14v6M14 17h6"/>',
   seam: '<path d="M4 18c4-1 6-4 8-8s4-6 8-6"/><circle cx="8.5" cy="15.6" r="1.7"/><circle cx="15.5" cy="7" r="1.7"/>',
   cancel: '<path d="M6 6l12 12M18 6L6 18"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -485,6 +486,7 @@ export function lineTools(B, o) {
     drop3(B.drawn.hover);
     const h = B.hover;
     if (!h || !o.on()) return;
+    if (h.edges) { wide(B.drawn.hover, segs(h.edges), LOOK.hover, 32); return; }
     if (h.vertex >= 0) { vertexDots(B.drawn.hover, [h.vertex], 0x2ee6ff, 11, 32); return; }
     if (h.edge === undefined || h.edge < 0) return;
     wide(B.drawn.hover, segs([h.edge]), LOOK.hover, 32);
@@ -520,11 +522,11 @@ export function lineTools(B, o) {
   }
   // the line nearest (x, y) on the screen within NEAR_LINE pixels, not behind the part there (`hit`): its id and its
   // edge there, or null
-  function nearLine(x, y, hit, only = null) {
+  function nearLine(x, y, hit, only = null, among = B.res) {
     let best = null, near = NEAR_LINE;
     // a line farther than the facet hit by a hundredth of the part is behind it
     const cam = camera.position, slack = 0.01 * partSize();
-    for (const r of B.res) {
+    for (const r of among) {
       if (only !== null && r.id !== only) continue;
       const s = r.curve?.samples ?? [], at = s.map((q) => new THREE.Vector3(...q.q)), on = at.map(screenAt);
       for (let i = 1; i < s.length; i++) {
@@ -591,7 +593,10 @@ export function lineTools(B, o) {
     // beside the part: the active line let go, but not while lines are being drawn (the menu's Apply ends one)
     if (B.chosen !== null) return hit ? { kind: 'base', id: B.chosen, edge: side() } : B.arm ? null : { kind: 'unchoose' };
     const l = nearLine(x, y, hit);
-    return l ? { kind: 'choose', id: l.id } : null;
+    if (l) return { kind: 'choose', id: l.id };
+    // a line only suggested (`o.hints()`: each { id, verts, edges }), after those there are
+    const hints = o.hints?.() ?? [], h = hints.length ? nearLine(x, y, hit, null, hints) : null;
+    return h ? { kind: 'hint', id: h.id, edges: hints.find((r) => r.id === h.id).edges } : null;
   }
   // what a right click at (x, y) is on, for its menu: a base edge of the active line ({ kind: 'base', id, index,
   // edge }), another edge of it ('edge'), a line not active ('line'), an edge of the mesh on no line ('free': the side
@@ -624,6 +629,7 @@ export function lineTools(B, o) {
     if (!it) { if (!B.arm && B.chosen === null) say(none, false); return; }
     if (it.kind === 'unchoose') { done(); return; }
     if (it.kind === 'choose') { choose(it.id); return; }
+    if (it.kind === 'hint') { o.take(it.id); return; }
     if (it.kind === 'fit') { fitClick(it.vertex); return; }
     if (it.kind === 'point') { addPoint(it.id, it.vertex); return; }
     if (it.edge < 0) return;
@@ -734,7 +740,7 @@ export function lineTools(B, o) {
   function hover(x, y) {
     if (!o.on() || o.busy() || B.menu) return;
     B.hover = intent(x, y);
-    renderer.domElement.style.cursor = B.hover?.kind === 'choose' ? 'pointer' : 'crosshair';
+    renderer.domElement.style.cursor = B.hover?.kind === 'choose' || B.hover?.kind === 'hint' ? 'pointer' : 'crosshair';
     drawHover();
   }
 

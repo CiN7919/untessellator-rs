@@ -692,6 +692,26 @@ pub extern "C" fn borders() -> u32 {
     }
 }
 
+/// Experimental: where fronts from every facet of the input were stopped ([`fronts_of`]): 0 when read (wave_edges and info set), 1 on
+/// an error (info: {"error": ...}).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn fronts() -> u32 {
+    let data = std::mem::take(&mut state().input);
+    let out = mesh_of(&data).and_then(|mesh| fronts_of(&mesh));
+    let mut st = state();
+    let (edges, info, failed) = match out {
+        Ok(edges) => {
+            let n = edges.len() / 8;
+            (edges, format!("{{\"edges\":{n}}}"), 0)
+        }
+        Err(e) => (Vec::new(), format!("{{\"error\":\"{}\"}}", esc(&e)), 1),
+    };
+    st.wave_edges = edges.iter().flat_map(|x| x.to_le_bytes()).collect();
+    st.info = info.into_bytes();
+    failed
+}
+
 /// Experimental: the input's borders read by fronts ([`waves_of`]): 0 when read (wave_edges and info set), 1 on an error
 /// (info: {"error": ...}).
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
@@ -933,6 +953,24 @@ pub fn borders_of(mesh: &Mesh, clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Resu
         classes.join(",")
     );
     Ok((lines, chains, info))
+}
+
+/// Where the fronts from every facet of `mesh` were stopped (untessellator_core::waves, a round more than
+/// [`waves_of`]), for the seams the Barriers state suggests: eight f32 an edge (its two ends; its class, as [`waves_of`]'s; its score, 0 where nothing told).
+pub fn fronts_of(mesh: &Mesh) -> Result<Vec<f32>, String> {
+    let set = waves::Settings { rounds: 3, ..Default::default() };
+    let found = waves::find_with(mesh, &set, &Watch::none()).map_err(|e| e.to_string())?;
+    let class = |c: waves::Class| match c {
+        waves::Class::Inside => 0.0,
+        waves::Class::Crease => 1.0,
+        waves::Class::Stopped => 2.0,
+        waves::Class::Untold => 3.0,
+    };
+    Ok(found
+        .edges
+        .iter()
+        .flat_map(|e| e.ends.iter().flatten().map(|&x| x as f32).chain([class(e.class), e.score.unwrap_or(0.0) as f32]).collect::<Vec<_>>())
+        .collect())
 }
 
 /// The borders of `mesh` read by fronts (untessellator_core::waves::find), for the page: fifteen f32 an edge (its two
@@ -1952,6 +1990,22 @@ pub(crate) fn topped_stl(boxes: &[[f64; 3]], n: usize, wave: &dyn Fn(f64, f64) -
 
 #[cfg(test)]
 mod tests {
+    /// The fronts as the page's suggested seams take them: eight numbers an edge.
+    #[test]
+    fn the_fronts_of_a_file_are_given_an_edge_at_a_time() {
+        use super::{alone, fronts, state};
+        let _one = alone();
+        state().input = std::fs::read("../../testdata/cone-sweep.stl").unwrap();
+        assert_eq!(fronts(), 0);
+        let rows: Vec<f32> = state().wave_edges.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        let (rows, rest) = rows.as_chunks::<8>();
+        assert!(rest.is_empty());
+        assert!(rows.iter().all(|r| (0.0..=3.0).contains(&r[6]) && r[7].is_finite()));
+        assert!(rows.iter().any(|r| r[6] == 2.0) && rows.iter().any(|r| r[6] == 1.0));
+        state().input = b"no mesh".to_vec();
+        assert_eq!((fronts(), state().wave_edges.len()), (1, 0));
+    }
+
     /// The page's Generate: each shape made through the module's calls, read back as a file is, and painted.
     #[test]
     fn a_shape_is_made_from_numbers_and_opened_as_a_file() {

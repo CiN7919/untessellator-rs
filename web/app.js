@@ -15,6 +15,7 @@ import { panShift, pixelAt } from './pan.js';
 import { barrierState } from './barriers.js';
 import * as lines from './lines.js';
 import * as seam from './seam.js';
+import * as track from './track.js';
 import * as curve from './curve.js';
 import * as store from './store.js';
 import { hints } from './hints.js';
@@ -3043,7 +3044,7 @@ edit = editState({ $, S, scene, root, camera, renderer, pixelAt, keptRun, newWor
   facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, seamsShown: () => barriers?.shown() ?? null, edgeLook,
   seam, curve, lines, wideSegments, wideLines, DISC, navKey: () => spaceNav, partSize: () => partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS, seamsNow, edited: () => { keep.touched('painting'); paintButton(); } });
 // ── the Barriers state (barriers.js): seam lines drawn by hand over the part, the mesh's creases shown ──
-barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, curve, lines, meetLeave, brep, editOf: () => edit, partSize: () => partSize, paintTol: () => S.info?.tol || fieldNum('tol') || 0, touched: () => { keep.touched('barriers'); paintButton(); }, cornersHash: store.cornersHash });
+barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, curve, lines, track, fronts: () => labRun('fronts', {}), meetLeave, brep, editOf: () => edit, partSize: () => partSize, paintTol: () => S.info?.tol || fieldNum('tol') || 0, touched: () => { keep.touched('barriers'); paintButton(); }, cornersHash: store.cornersHash });
 stepButton();
 // started: the status says so (until now it read "Starting…", from the page), and the page's errors are each their own
 window.untessellatorStarted = true;
