@@ -57,6 +57,8 @@ const ON_FACE: f64 = 1e-5;
 /// its neighbours' surfaces holding all three corners within this (x the diagonal): it would otherwise cut that face
 /// into pieces scored as faces of their own. (The mesher meshes each face on its own: no triangle spans two.)
 const ON_FACE_GROWN: f64 = 1e-4;
+/// A triangle facing further than this off a surface (degrees) lies across it (lies_across).
+const ACROSS: f64 = 15.0;
 /// Of a STEP whose faces are all analytic, the share of its mesh's sampled triangles that must lie on its surfaces
 /// (all three corners within ON_FACE), else the mesh is of another part. A matched mesh: 95% or more.
 const MATCHED: f64 = 0.9;
@@ -179,6 +181,28 @@ fn same_surface(a: &Surface, b: &Surface, tol: f64) -> bool {
     }
 }
 
+/// Whether triangle `t` lies across `s`: it faces more than ACROSS off every normal `s` has between the triangle's corners
+/// (a chord of a curve, however coarse, faces as the curve does somewhere along it). Not asked of a sliver so thin that
+/// its corners' rounding turns it as far.
+fn lies_across(mesh: &Mesh, t: usize, s: &Surface) -> bool {
+    const STEPS: usize = 8;
+    let p = [0, 1, 2].map(|c| mesh.corner(t, c));
+    let at = p.map(|c| s.normal(c));
+    // as most do at a corner
+    if at.iter().any(|&n| dot(mesh.normals[t], n).abs() >= ACROSS.to_radians().cos()) {
+        return false;
+    }
+    let longest = (0..3).map(|c| norm(sub(p[(c + 1) % 3], p[c]))).fold(0.0, f64::max);
+    let turned = (mesh.rounding * longest).atan2(2.0 * mesh.areas[t]).to_degrees();
+    let faces = |i: usize, j: usize| {
+        let (a, b) = (i as f64 / STEPS as f64, j as f64 / STEPS as f64);
+        let n = [0, 1, 2].map(|k| (1.0 - a - b) * at[0][k] + a * at[1][k] + b * at[2][k]);
+        dot(mesh.normals[t], n).abs() / norm(n).max(f64::MIN_POSITIVE)
+    };
+    let most = (0..=STEPS).flat_map(|i| (0..=STEPS - i).map(move |j| (i, j))).map(|(i, j)| faces(i, j)).fold(0.0, f64::max);
+    most.min(1.0).acos().to_degrees() > ACROSS + turned
+}
+
 /// Label every triangle with its face in the original STEP; none when the STEP is a triangle mesh (not annotated).
 fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
     // the STEP's length unit against the STL's (the files say metres, the meshes are in millimetres): the factor
@@ -232,7 +256,7 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
             None => surfaces.push((*s, 1)),
         }
     }
-    // each triangle on the surface nearest all three corners
+    // each triangle on the surface nearest all three corners, of those it does not lie across
     let mut on = vec![usize::MAX; mesh.count];
     for (t, slot) in on.iter_mut().enumerate() {
         let mut best = tol;
@@ -246,6 +270,16 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
             }
             if d <= best {
                 best = d;
+                *slot = i;
+            }
+        }
+        // the corners of a flat's triangle along the end of a curve lie on the curve as well, and rounding alone says which is
+        // nearer: one lying across its nearest goes on the nearest of those holding its corners that it faces along
+        if surfaces.get(*slot).is_some_and(|(s, _)| lies_across(mesh, t, s)) {
+            let holds = |s: &Surface| (0..3).map(|c| s.distance(mesh.corner(t, c)).abs()).fold(0.0, f64::max);
+            let others = surfaces.iter().enumerate().map(|(i, (s, _))| (i, s, holds(s)));
+            let along = others.filter(|&(_, s, d)| d <= tol && !lies_across(mesh, t, s));
+            if let Some((i, ..)) = along.min_by(|a, b| a.2.total_cmp(&b.2)) {
                 *slot = i;
             }
         }
