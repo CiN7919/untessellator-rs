@@ -258,6 +258,9 @@ const QUARTER_ROUNDINGS: f64 = 2.0;
 /// it: no sag. One of a quarter turn is a chord, told to the mesh's `rounding` ([`Mesh::rounding`]): a curve cut in
 /// four has such chords, and its corners' rounding must not decide which of them is one.
 pub fn chord_sag(s: &Surface, a: V3, b: V3, rounding: f64) -> f64 {
+    if matches!(s, Surface::Plane { .. }) {
+        return 0.0;
+    }
     let (m, e) = (scale(add(a, b), 0.5), sub(b, a));
     let len = norm(e);
     if len <= 0.0 || !len.is_finite() {

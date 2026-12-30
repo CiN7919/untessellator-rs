@@ -23,10 +23,15 @@ pub fn sides(mesh: &Mesh, t: usize) -> [f64; 3] {
     if t >= mesh.count {
         return [0.0; 3];
     }
-    let c = |k: usize| mesh.corner(t, k);
-    let mut s = [norm(sub(c(1), c(0))), norm(sub(c(2), c(1))), norm(sub(c(0), c(2)))];
+    let mut s = edges(mesh, t).map(norm);
     s.sort_unstable_by(f64::total_cmp);
     s
+}
+
+/// Facet `t`'s sides, each from a corner to the next.
+fn edges(mesh: &Mesh, t: usize) -> [V3; 3] {
+    let c = [0, 1, 2].map(|k| mesh.corner(t, k));
+    [0, 1, 2].map(|k| sub(c[(k + 1) % 3], c[k]))
 }
 
 /// How alike facets `f` and `g` are, 0 (unlike) to 1 (the same); 0 for a facet not on the mesh. Their sides sorted by
@@ -70,17 +75,30 @@ pub fn bend(mesh: &Mesh, f: usize, g: usize) -> f64 {
     }
 }
 
-/// The corners facet `t` shares with facet `u` (within a millionth of the diagonal): their numbers 0 to 2 in `t`.
-fn shared(mesh: &Mesh, t: usize, u: usize) -> Vec<usize> {
+/// Which corners of facets `t` and `u` the other has as well (within a millionth of the diagonal).
+fn shared(mesh: &Mesh, t: usize, u: usize) -> [[bool; 3]; 2] {
     let close = 1e-6 * mesh.diagonal;
-    (0..3).filter(|&k| (0..3).any(|j| norm(sub(mesh.corner(t, k), mesh.corner(u, j))) <= close)).collect()
+    let (a, b) = ([0, 1, 2].map(|k| mesh.corner(t, k)), [0, 1, 2].map(|k| mesh.corner(u, k)));
+    let mut all = [[false; 3]; 2];
+    for (k, &p) in a.iter().enumerate() {
+        for (j, &q) in b.iter().enumerate() {
+            if norm(sub(p, q)) <= close {
+                (all[0][k], all[1][j]) = (true, true);
+            }
+        }
+    }
+    all
 }
 
-/// Facet `t`'s side from corner `k` to the next, its direction (unit; zero for none).
-fn side_dir(mesh: &Mesh, t: usize, k: usize) -> V3 {
-    let d = sub(mesh.corner(t, (k + 1) % 3), mesh.corner(t, k));
-    let l = norm(d);
-    if l > 0.0 { [d[0] / l, d[1] / l, d[2] / l] } else { [0.0; 3] }
+/// Which of facet `t`'s sides are its own, not between two corners `shared`, their directions (unit; zero for none).
+fn own_sides(mesh: &Mesh, t: usize, shared: [bool; 3]) -> [Option<V3>; 3] {
+    let e = edges(mesh, t);
+    [0, 1, 2].map(|k| {
+        (!(shared[k] && shared[(k + 1) % 3])).then(|| {
+            let (d, l) = (e[k], norm(e[k]));
+            if l > 0.0 { [d[0] / l, d[1] / l, d[2] / l] } else { [0.0; 3] }
+        })
+    })
 }
 
 /// The least angle (degrees) between a side of facet `f` and a side of facet `g`, as lines (either way along), the
@@ -89,16 +107,15 @@ pub fn parallel(mesh: &Mesh, f: usize, g: usize) -> f64 {
     if f >= mesh.count || g >= mesh.count {
         return 90.0;
     }
-    let (sf, sg) = (shared(mesh, f, g), shared(mesh, g, f));
-    if sf.len() != 2 || sg.len() != 2 {
+    let [sf, sg] = shared(mesh, f, g);
+    if [sf, sg].iter().any(|s| s.iter().filter(|&&k| k).count() != 2) {
         return 90.0;
     }
-    // the sides not shared: those from a corner to the next where not both are shared
-    let own = |s: &[usize]| -> Vec<usize> { (0..3).filter(|&k| !(s.contains(&k) && s.contains(&((k + 1) % 3)))).collect() };
+    let (of, beside) = (own_sides(mesh, f, sf), own_sides(mesh, g, sg));
     let mut best = 0.0f64;
-    for &i in &own(&sf) {
-        for &j in &own(&sg) {
-            best = best.max(dot(side_dir(mesh, f, i), side_dir(mesh, g, j)).abs());
+    for &a in of.iter().flatten() {
+        for &b in beside.iter().flatten() {
+            best = best.max(dot(a, b).abs());
         }
     }
     best.min(1.0).acos().to_degrees()
