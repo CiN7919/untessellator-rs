@@ -1071,3 +1071,51 @@ fn edges_a_little_off_their_surface_still_measure() {
         }
     }
 }
+
+/// A cylinder whose side is stated as a cone of a thousandth's half angle, its apex 10 m away, both its circles as far
+/// off it as that turns it over half the height: what a noisy cylinder painted as a cone comes out as. By the area over
+/// the sine of the half angle its side measured nothing, and the solid a third of its volume. Whole, and halved by a
+/// plane through its axis, where its loop goes round nothing.
+#[test]
+fn a_cone_all_but_a_cylinder_measures_as_one() {
+    let half = 1e-3f64;
+    let side = |w: &mut W| w.cone([0.0; 3], Z, X, R - 0.5 * H * half.tan(), half);
+    let whole = |w: &mut W| {
+        let (v0, v1) = (w.vx([R, 0.0, 0.0]), w.vx([R, 0.0, H]));
+        let (cb, ct) = (w.circle(v0, v0, [0.0; 3], Z, X, R), w.circle(v1, v1, [0.0, 0.0, H], Z, X, R));
+        let s = w.plane([0.0; 3], [0.0, 0.0, -1.0], X);
+        let bottom = w.face(s, true, &[Lp::E(vec![(cb, false)])]);
+        let s = w.plane([0.0, 0.0, H], Z, X);
+        let top = w.face(s, true, &[Lp::E(vec![(ct, true)])]);
+        let s = side(w);
+        let round = w.face(s, true, &[Lp::E(vec![(cb, true)]), Lp::E(vec![(ct, false)])]);
+        w.solid(&[bottom, top, round], &[]);
+    };
+    let halved = |w: &mut W| {
+        let p = [[R, 0.0, 0.0], [-R, 0.0, 0.0], [-R, 0.0, H], [R, 0.0, H]];
+        let v = p.map(|p| w.vx(p));
+        let (cb, ct) = (w.circle(v[0], v[1], [0.0; 3], Z, X, R), w.circle(v[3], v[2], [0.0, 0.0, H], Z, X, R));
+        let (back, up) = (w.line(v[1], v[0], p[1], p[0]), w.line(v[1], v[2], p[1], p[2]));
+        let (over, down) = (w.line(v[2], v[3], p[2], p[3]), w.line(v[3], v[0], p[3], p[0]));
+        let s = w.plane([0.0; 3], [0.0, 0.0, -1.0], X);
+        let bottom = w.face(s, true, &[Lp::E(vec![(back, false), (cb, false)])]);
+        let s = w.plane([0.0, 0.0, H], Z, X);
+        let top = w.face(s, true, &[Lp::E(vec![(ct, true), (over, true)])]);
+        let s = w.plane([0.0; 3], [0.0, -1.0, 0.0], X);
+        let cut = w.face(s, true, &[Lp::E(vec![(back, true), (down, false), (over, false), (up, false)])]);
+        let s = side(w);
+        let round = w.face(s, true, &[Lp::E(vec![(cb, true), (up, true), (ct, false), (down, true)])]);
+        w.solid(&[bottom, top, cut, round], &[]);
+    };
+    let cases: [(&str, &dyn Fn(&mut W), f64); 2] = [("whole", &whole, PI * R * R * H), ("halved", &halved, 0.5 * PI * R * R * H)];
+    for (name, build, volume) in cases {
+        for (turned, inch) in [(false, false), (true, false), (true, true)] {
+            let mut w = W::new(turned, inch);
+            build(&mut w);
+            let ms = measure(&read(&w.text()).unwrap());
+            let v = ms.bodies[0].volume.as_ref().unwrap_or_else(|e| panic!("{name}, turned {turned}, inch {inch}: {e}"));
+            // its edges are 8e-4 of its radius off it
+            assert!((v - volume).abs() <= 1e-4 * volume, "{name}, turned {turned}, inch {inch}: volume {v}, {volume}");
+        }
+    }
+}
