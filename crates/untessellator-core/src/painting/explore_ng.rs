@@ -7,9 +7,9 @@
 
 use super::super::certainty::{Certainty, Evidence, certainty, unlike_weight};
 use super::super::fit_ng::{Rejected, Seen, fit_region_why, refit_region_why, seen_in};
-use super::super::measurements::{chord_sag, face_distances};
+use super::super::measurements::{CHORD_LEAN_SLACK, CHORD_SAG_MARGIN, chord_sag, face_distances};
 use super::super::steps::{Among, By, Change, ClearTest, Deciding, Held, Missed, Scouted, Sought};
-use super::bend_ng::{Autonoise, Bend, Lean, side};
+use super::bend_ng::{Autonoise, Bend, Lean, faces_along, faces_off, side, turned_by_rounding};
 use super::outline_ng::{Roughness, roughness};
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
 use super::spread_ng::{Spread, free_parameters};
@@ -38,6 +38,12 @@ const REFIT_GROWTH: f64 = 2.0;
 /// How many times its fit's deviation a hypothesis holds a facet off it: hardly more than its own lie, so that it takes the
 /// few that nearly fit and is fitted again before it goes farther.
 pub(crate) const HOLD_TIMES: f64 = 1.1;
+/// A facet facing off a surface by no more than this many times what the region's middle facet does, and CHORD_LEAN_SLACK past
+/// it (what a chord's facet may lean by), is one the region is surely of (Walk::outliers).
+const FACING_TIMES: f64 = 3.0;
+/// A facet facing a surface's normal at one of its corners within this (degrees) faces along it, whatever its bin: within
+/// CHORD_LEAN_SLACK of the nearest normal between them.
+const SURELY_ALONG: f64 = 0.9 * CHORD_LEAN_SLACK;
 /// The kinds in the order the walk tries and grows them, the cheapest to fit first (a torus's fit costs some forty times a
 /// plane's). Each has its turn whatever the others hold: the order decides no winner.
 const CHEAPEST: [Kind; KINDS.len()] = [Kind::Plane, Kind::Sphere, Kind::Cylinder, Kind::Cone, Kind::Torus];
@@ -96,6 +102,10 @@ struct Hypothesis {
     born_with: usize,
     /// Its bin's size when its places were last measured.
     measured_at: usize,
+    /// Its bin's size when its outliers were last looked for on its surface as it is (Walk::shed); none yet: 0.
+    shed_at: usize,
+    /// The first facets of its bin seen to face along its surface as it is (bend_ng::faces_along): none of them an outlier.
+    faced: usize,
     /// Its last fit's deviation: the farthest corner of its bin's facets off it as fitted, every one of them, not only
     /// those it was fitted on (a cloud sampled over them past FIT_ON_FACETS).
     dev: f64,
@@ -876,6 +886,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             checked_at: n,
             born_with: n,
             measured_at: n,
+            shed_at: 0,
+            faced: 0,
             dev,
             cap: f64::INFINITY,
             wider: 1.0,
@@ -1010,7 +1022,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         (h.noise, h.spread) = (noise, spread);
         let (n, was_proven) = (h.bin.len(), h.evidence.proven);
         (h.surface, h.evidence, h.dev, h.cap) = (f.surface, f.evidence, f.dev, cap);
-        (h.measured_at, h.fitted_at, h.checked_at, h.fresh) = (n, n, n, 0);
+        (h.measured_at, h.fitted_at, h.checked_at, h.shed_at, h.faced, h.fresh) = (n, n, n, 0, 0, 0);
         h.failed.clear();
         h.lies.take();
         self.record(i, Change::Refitted, None);
@@ -1044,6 +1056,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             checked_at: n,
             born_with: h.born_with,
             measured_at: n,
+            shed_at: 0,
+            faced: 0,
             dev: f.dev,
             cap,
             wider,
@@ -1344,11 +1358,100 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.watch.record_step(|| Event::ExploreDeciding(step()));
     }
 
+    /// The facets of hypothesis `i`'s bin that are none of its surface's though their corners lie on it, a flat's across the
+    /// end of a curve above all. The bin itself says what its own are like: those facing the surface about as closely as its
+    /// middle facet does are surely its own (FACING_TIMES), and the farthest of them off it by the face distance
+    /// (measurements::face_distance) is how far off any of its facets lies. One facing off it more than those, by more than
+    /// the mesh's rounding may turn it, and lying clearly farther off (CHORD_SAG_MARGIN), is an outlier, and so is one beside an outlier facing off as much,
+    /// however near: the thinnest facets of a flat, along its rim, lie as near as the surface's own. Not asked of a plane.
+    fn outliers(&self, i: usize) -> Vec<usize> {
+        let h = &self.hyps[i];
+        let mut charge = self.watch.charge("a hypothesis's outliers");
+        charge.set(2 * h.bin.len() * std::mem::size_of::<f64>());
+        let off: Vec<f64> = self.watch.watched(&h.bin).map(|&u| faces_off(u, self.mesh, &h.surface)).collect();
+        if self.watch.stopped() {
+            return Vec::new();
+        }
+        let mut order = off.clone();
+        let (_, &mut middle, _) = order.select_nth_unstable_by(off.len() / 2, f64::total_cmp);
+        let most = FACING_TIMES * middle + CHORD_LEAN_SLACK;
+        let far = |u: usize| face_distance(u, self.mesh, &h.surface);
+        let own = |&(&u, &off): &(&usize, &f64)| off <= most + turned_by_rounding(u, self.mesh);
+        let reach = self.watch.watched(h.bin.iter().zip(&off)).filter(own).map(|(&u, _)| far(u)).fold(self.mesh.rounding, f64::max);
+        let mut doubted: HashSet<usize> = self.watch.watched(h.bin.iter().zip(&off)).filter(|f| !own(f)).map(|(&u, _)| u).collect();
+        let mut out: Vec<usize> =
+            self.watch.watched(&h.bin).copied().filter(|&u| doubted.contains(&u) && far(u) > CHORD_SAG_MARGIN * reach).collect();
+        for u in self.watch.watched(&out) {
+            doubted.remove(u);
+        }
+        let mut next = out.clone();
+        while let Some(f) = next.pop().filter(|_| !self.watch.ticks(1)) {
+            for e in &self.mesh.adjacency[f] {
+                if doubted.remove(&e.neighbor) {
+                    out.push(e.neighbor);
+                    next.push(e.neighbor);
+                }
+            }
+        }
+        out
+    }
+
+    /// Hypothesis `i` rid of its outliers, and of what the seed no longer reaches without them; ended where the seed is one.
+    fn shed(&mut self, i: usize) {
+        if self.hyps[i].shed_at == self.hyps[i].bin.len() {
+            return;
+        }
+        let n = self.hyps[i].bin.len();
+        self.hyps[i].shed_at = n;
+        // most bins hold no doubtful facet: told from those that joined since, at a corner of each
+        let h = &self.hyps[i];
+        if h.kind() == Kind::Plane || self.watch.watched(&h.bin[h.faced.min(n)..]).all(|&u| faces_along(u, self.mesh, &h.surface, SURELY_ALONG)) {
+            self.hyps[i].faced = n;
+            return;
+        }
+        let out = self.outliers(i);
+        if out.is_empty() || self.watch.stopped() {
+            return;
+        }
+        if out.contains(&self.seed) {
+            self.end(i, Change::Refuted, None);
+            return;
+        }
+        let mut left = std::mem::take(&mut self.hyps[i].inside);
+        for u in self.watch.watched(&out) {
+            left.remove(u);
+        }
+        let (mut reached, mut next) = ([self.seed].into_iter().collect::<HashSet<_>>(), vec![self.seed]);
+        while let Some(f) = next.pop().filter(|_| !self.watch.ticks(1)) {
+            for (k, e) in self.mesh.adjacency[f].iter().enumerate() {
+                if left.contains(&e.neighbor) && !self.barred(f, k) && reached.insert(e.neighbor) {
+                    next.push(e.neighbor);
+                }
+            }
+        }
+        let bin: Vec<usize> = self.watch.watched(&self.hyps[i].bin).copied().filter(|u| reached.contains(u)).collect();
+        let surface = self.hyps[i].surface;
+        let (noise, spread) = (self.noise_of(&surface, &bin), self.spread_of(&surface, &bin));
+        let area = self.watch.watched(&bin).map(|&u| self.mesh.areas[u]).sum();
+        let facing = self.watch.watched(&bin).copied().find(|&u| side(u, self.mesh, &surface) != 0);
+        let n = bin.len();
+        let h = &mut self.hyps[i];
+        (h.bin, h.inside, h.noise, h.spread, h.area, h.facing) = (bin, reached, noise, spread, area, facing);
+        (h.turn_at, h.fitted_at, h.shed_at, h.faced) = (h.turn_at.min(n), h.fitted_at.min(n), n, 0);
+        h.failed.extend(out);
+        // read facet by facet, those shed among them
+        h.lies.take();
+        self.measure_now(i);
+    }
+
     /// The hypotheses open as they are compared, the unproven looked at again; `last`: at the walk's end.
     fn candidates(&mut self, last: bool) -> Vec<Candidate> {
         self.deciding(|| Deciding::Begun { open: self.open_count(), last, limit: self.round_cap * self.mesh.exact() });
         let mut cands = Vec::new();
         for i in 0..self.hyps.len() {
+            if self.hyps[i].open() {
+                self.shed(i);
+            }
             self.prove(i);
             if self.hyps[i].open() {
                 let c = self.candidate(i);

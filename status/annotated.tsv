@@ -1,6 +1,6 @@
 # What `untessellator --solid` makes of the annotated set's parts (those whose original faces are all analytic).
 # Written by ci/status.sh --update; the columns are explained in tests/gallery/status.rs.
-# 630 parts: 511 clean, 53 warning, 18 invalid, 46 error, 2 skipped; 63158 of 67073 original faces whole; 1059 given up, in 65 parts
+# 630 parts: 513 clean, 51 warning, 18 invalid, 46 error, 2 skipped; 63179 of 67073 original faces whole; 1065 given up, in 65 parts
 part	step	faces	comment
 00000002_001	clean	37/44	2 given up (8.91%)
 00000005_000	clean	60/60	-
@@ -95,7 +95,7 @@ part	step	faces	comment
 00000166_000	clean	21/21	-
 00000167_000	clean	84/84	-
 00000168_000	clean	14/14	-
-00000169_000	warning	255/286	6 given up (0.09%), edges-overlap, loop-thin
+00000169_000	warning	256/286	12 given up (1.48%), edges-overlap, loop-thin
 00000170_000	clean	24/25	-
 00000171_001	clean	9/9	-
 00000172_002	clean	46/46	-
@@ -135,8 +135,8 @@ part	step	faces	comment
 00000256_001	warning	155/157	3 given up (0.53%), loop-thin
 00000258_003	clean	14/14	-
 00000259_004	clean	29/29	-
-00000260_005	clean	20/24	-
-00000261_006	clean	20/24	-
+00000260_005	clean	24/24	-
+00000261_006	clean	24/24	-
 00000262_007	clean	12/12	-
 00000263_008	clean	16/16	-
 00000264_009	warning	254/260	6 given up (1.40%), edges-overlap, loop-thin
@@ -216,7 +216,7 @@ part	step	faces	comment
 00000373_006	error	-	refused
 00000374_007	clean	67/68	-
 00000375_008	clean	45/45	-
-00000376_009	clean	205/211	-
+00000376_009	clean	209/211	-
 00000377_010	clean	86/86	-
 00000379_000	warning	136/178	8 given up (0.62%), edges-overlap, loop-thin
 00000380_001	warning	338/411	42 given up (1.14%), edges-overlap, loop-thin
@@ -262,7 +262,7 @@ part	step	faces	comment
 00000485_002	clean	45/47	2 given up (0.02%)
 00000486_003	clean	53/53	-
 00000490_007	clean	25/36	2 given up (4.24%)
-00000494_011	clean	55/57	-
+00000494_011	clean	56/57	-
 00000499_000	clean	53/55	2 given up (0.31%)
 00000503_000	warning	930/950	4 given up (0.01%), edges-overlap, loop-thin
 00000506_003	clean	360/360	-
@@ -395,7 +395,7 @@ part	step	faces	comment
 00000758_005	clean	75/75	-
 00000759_006	clean	22/27	-
 00000760_007	clean	8/10	-
-00000762_009	invalid	4446/4528	edges-overlap, gap-past-edge, loop-open, loop-thin, vertices-coincide
+00000762_009	invalid	4448/4528	edges-overlap, faces-cross, gap-past-edge, loop-open, loop-thin, vertices-coincide
 00000763_010	clean	12/12	-
 00000767_003	clean	3/3	-
 00000770_000	clean	22/22	-
@@ -450,7 +450,7 @@ part	step	faces	comment
 00000873_013	clean	7/7	-
 00000874_014	clean	20/36	-
 00000875_015	clean	34/34	-
-00000878_018	warning	53/55	edges-overlap, loop-thin
+00000878_018	clean	54/55	-
 00000879_019	clean	21/21	-
 00000882_022	clean	11/11	-
 00000883_023	clean	4/4	-
@@ -554,7 +554,7 @@ part	step	faces	comment
 00001053_002	clean	36/36	-
 00001055_000	error	-	refused
 00001057_000	clean	28/28	-
-00001059_000	invalid	178/179	edge-off-mesh, edges-overlap, faces-cross, loop-thin
+00001059_000	invalid	178/179	edges-overlap, loop-thin, off-tolerance
 00001062_000	invalid	33/33	loop-direction
 00001063_000	clean	61/61	-
 00001064_001	clean	23/23	-
@@ -588,7 +588,7 @@ part	step	faces	comment
 00001115_000	invalid	49/50	edge-turns-back
 00001118_001	clean	29/29	-
 00001119_002	clean	29/30	-
-00001120_000	warning	47/52	edges-overlap
+00001120_000	clean	51/52	-
 00001121_000	clean	8/8	-
 00001124_000	clean	14/14	-
 00001126_000	clean	34/34	-

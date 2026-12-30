@@ -116,12 +116,9 @@ impl Lean {
 /// mesh's rounding may turn it.
 fn lean(t: usize, mesh: &Mesh, s: &Surface, corners: [V3; 3], at: [V3; 3], faces: f64, rounding: f64) -> V3 {
     let n = mesh.normals[t];
-    // the surface's side the facet faces (a hole's inside, a boss's outside)
-    let sign = if faces < 0.0 { -1.0 } else { 1.0 };
-    let near = nearest(n, at.map(|a| scale(a, sign)));
+    let near = nearest_normal(n, at, faces);
     let off = sub(n, near);
-    // the angle it faces off the nearest of them; none to face (the normals cancel): across
-    let faces_off = if norm(near) > 0.0 { norm(cross(n, near)).atan2(dot(n, near)).to_degrees() } else { 90.0 };
+    let faces_off = angle_off(n, near);
     let away = corners.map(|c| s.distance(c));
     if away.iter().all(|d| d.abs() <= PREFLIGHT_DEV * mesh.diagonal) && sliver(t, mesh, s, faces_off, rounding, || side_of(faces, rounding)) {
         let [a, b, c] = [0, 1, 2].map(|k| sub(corners[k], scale(at[k], away[k])));
@@ -150,6 +147,31 @@ fn sliver(t: usize, mesh: &Mesh, s: &Surface, off: f64, rounding: f64, side: imp
     off <= rounding
         || side() != 0
         || (mesh.centroids.get(t).is_some_and(|&c| s.distance(c).abs() <= mesh.exact()) && (off <= SLIVER_MOST || along_line(t, mesh, s)))
+}
+
+/// The normal nearest facet normal `n` of those a surface has between a facet's corners, `at` its normals there, on the side
+/// of it the facet faces (a hole's inside, a boss's outside; `faces`: facing).
+fn nearest_normal(n: V3, at: [V3; 3], faces: f64) -> V3 {
+    let sign = if faces < 0.0 { -1.0 } else { 1.0 };
+    nearest(n, at.map(|a| scale(a, sign)))
+}
+
+/// The angle facet normal `n` faces off `near` (nearest_normal; degrees); none to face (the normals cancel): across.
+fn angle_off(n: V3, near: V3) -> f64 {
+    if norm(near) > 0.0 { norm(cross(n, near)).atan2(dot(n, near)).to_degrees() } else { 90.0 }
+}
+
+/// How far facet `t` faces off `s` (degrees): off the nearest of the normals `s` has between its corners. A chord's facet,
+/// however coarse, faces as its surface does somewhere on it: by next to nothing.
+pub(super) fn faces_off(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
+    let (n, at) = (mesh.normals[t], [0, 1, 2].map(|k| s.normal(mesh.corner(t, k))));
+    angle_off(n, nearest_normal(n, at, facing(n, at)))
+}
+
+/// Whether facet `t` faces along `s` at one of its corners, on either side, to within `most` (degrees).
+pub(super) fn faces_along(t: usize, mesh: &Mesh, s: &Surface, most: f64) -> bool {
+    let least = most.to_radians().cos();
+    (0..3).any(|k| dot(mesh.normals[t], s.normal(mesh.corner(t, k))).abs() >= least)
 }
 
 /// Whether the longest edge of facet `t` runs along a straight line of `s` (a cylinder's or a cone's through the edge's

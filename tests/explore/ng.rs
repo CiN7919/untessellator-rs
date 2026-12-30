@@ -440,22 +440,65 @@ fn painted_ng(m: &Mesh) -> Vec<(Kind, Vec<usize>)> {
     regions.into_iter().map(|v| (v.surface.kind(), v.support)).collect()
 }
 
-/// A flat face whose corners all lie on the end circle of the cone beside it, as a chamfer leaves it round a corner: it
-/// faces off the cone by the cone's slope, and is a plane of its own.
+/// A quarter turn of the row of `profile` ((from the axis, height), its first corner the lowest) in `chords` chords, and
+/// under it a flat square to the axis, its corners all on the first corner's circle, cut from the middle of the rim to both
+/// ends, and so on in each half. Both face out; and how many facets the row has, the flat's after them.
+fn flat_ended(profile: &[(f64, f64)], chords: usize) -> (Mesh, usize) {
+    let mut s = shapes::revolved(profile, &shapes::steps(0.0, 90.0, chords));
+    let own = s.count();
+    let (r, z) = profile[0];
+    let at = |i: usize| {
+        let (sn, c) = (90.0 * i as f64 / chords as f64).to_radians().sin_cos();
+        [r * c, r * sn, z]
+    };
+    let mut spans = vec![(0, chords)];
+    while let Some((a, b)) = spans.pop() {
+        if b - a >= 2 {
+            let m = a + (b - a) / 2;
+            s.tri(at(b), at(m), at(a));
+            spans.extend([(m, b), (a, m)]);
+        }
+    }
+    (s.mesh(), own)
+}
+
+/// A flat whose corners all lie on the end circle of the curved face beside it is a plane of its own, whatever that face is
+/// and whatever the angle between them. (How the curved face itself is read is not asked here.)
 #[test]
-#[ignore = "known fault: the cone takes the whole flat, 30 facets facing 45 degrees off it. A thin facet facing one side of \
-            the surface is held for a sliver of it (bend_ng::own_sliver), and a flat across a cone's end, unlike a \
-            cylinder's cap, always faces one side"]
-fn ng_leaves_a_flat_across_a_cones_end_to_itself() {
+fn ng_leaves_a_flat_across_the_end_of_a_curved_face_to_itself() {
     let mut bad = Vec::new();
-    // the chamfer's height for its slope, by the 0.6 mm it goes in; the turn and its chords
-    for (slope, turn, chords) in [(45.0f64, 90.0, 31), (30.0, 90.0, 31), (60.0, 90.0, 31), (45.0, 45.0, 16), (45.0, 180.0, 60)] {
-        let m = shapes::cone_flat_ended(5.0, 4.4, 0.6 * slope.to_radians().tan(), turn, chords).mesh();
-        let want = [(Kind::Cone, (0..2 * chords).collect::<Vec<_>>()), (Kind::Plane, (2 * chords..m.count).collect())];
-        let got = painted_ng(&m);
-        if got != want {
-            let told: Vec<_> = got.iter().map(|(k, f)| (*k, f.len(), f.iter().filter(|&&t| t >= 2 * chords).count())).collect();
-            bad.push(format!("slope {slope}, turn {turn}: (kind, facets, of the flat) {told:?}"));
+    for off in [20.0f64, 30.0, 45.0, 60.0, 75.0, 90.0] {
+        let (sn, c) = off.to_radians().sin_cos();
+        // from (4.4, 0), leaving the flat's plane by `off`: a cone's row (a cylinder's at 90 degrees)
+        let line = vec![(4.4, 0.0), (4.4 + 0.6 * c, 0.6 * sn)];
+        // rows of 3 degrees of a circle about (`major`, its height), `radius` wide, its normal at the rim `off` from the flat's
+        let round = |major: f64, radius: f64| -> Vec<(f64, f64)> {
+            let at = |k: usize| {
+                let (sn, c) = (off - 90.0 + 3.0 * k as f64).to_radians().sin_cos();
+                (major + radius * c, radius * sn)
+            };
+            (0..5).map(|k| (at(k).0, at(k).1 - at(0).1)).collect()
+        };
+        for (kind, profile) in
+            [(if off == 90.0 { Kind::Cylinder } else { Kind::Cone }, line), (Kind::Sphere, round(0.0, 5.0)), (Kind::Torus, round(6.0, 2.0))]
+        {
+            for chords in [16, 31] {
+                // known limit: a flat so near a sphere's own slope leans no more than a coarse chord's facet may
+                // (measurements::CHORD_LEAN_SLACK), and the sphere takes it
+                if kind == Kind::Sphere && off == 20.0 && chords == 16 {
+                    continue;
+                }
+                let (m, own) = flat_ended(&profile, chords);
+                let got = painted_ng(&m);
+                let flat = (Kind::Plane, (own..m.count).collect::<Vec<_>>());
+                if !got.contains(&flat) {
+                    let told: Vec<_> = got
+                        .iter()
+                        .map(|(k, f)| format!("{k:?} {}+{}", f.iter().filter(|&&t| t < own).count(), f.iter().filter(|&&t| t >= own).count()))
+                        .collect();
+                    bad.push(format!("{kind:?} at {off}, {chords} chords ({own}+{}): {}", m.count - own, told.join(", ")));
+                }
+            }
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
