@@ -28,5 +28,6 @@ open, so no solid is made of them.
 
 To repeat one: `untessellator examples/wing/wing.stl --solid --extrusions -o out`, or
 `untessellator examples/pot/pot.stl --patches -o out`. Each option is in its own pull request:
-[#87](https://github.com/romanjumper/untessellator-rs/pull/87) `--extrusions` and
-[#88](https://github.com/romanjumper/untessellator-rs/pull/88) repeated facets.
+[#87](https://github.com/romanjumper/untessellator-rs/pull/87) `--extrusions`,
+[#88](https://github.com/romanjumper/untessellator-rs/pull/88) repeated facets,
+[#91](https://github.com/romanjumper/untessellator-rs/pull/91) `--patches`.
