@@ -72,9 +72,38 @@ impl Bend {
 
 /// How facets `f` and `u`, side by side, bend against `s`: by how much their leans off it differ.
 pub(super) fn bend(f: usize, u: usize, mesh: &Mesh, s: &Surface) -> Bend {
-    let rounding = turned_by_rounding(f, mesh) + turned_by_rounding(u, mesh);
-    let apart = norm(sub(lean(u, mesh, s), lean(f, mesh, s)));
-    Bend { excess: 2.0 * (0.5 * apart).min(1.0).asin().to_degrees(), rounding }
+    Lean::of(f, mesh, s).bend(&Lean::of(u, mesh, s))
+}
+
+/// How a facet lies against a surface, whichever edge of it is asked about: read once for all three.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Lean {
+    /// How it leans off the surface (lean).
+    off: V3,
+    /// How it faces the surface (facing).
+    faces: f64,
+    /// How far the mesh's rounding of its corners may turn it (turned_by_rounding, degrees).
+    rounding: f64,
+}
+
+impl Lean {
+    pub fn of(t: usize, mesh: &Mesh, s: &Surface) -> Lean {
+        let corners = [0, 1, 2].map(|k| mesh.corner(t, k));
+        let at = corners.map(|c| s.normal(c));
+        let (faces, rounding) = (facing(mesh.normals[t], at), turned_by_rounding(t, mesh));
+        Lean { off: lean(t, mesh, s, corners, at, faces, rounding), faces, rounding }
+    }
+
+    /// How this facet and the one `beside` it bend against the surface: by how much their leans off it differ.
+    pub fn bend(&self, beside: &Lean) -> Bend {
+        let apart = norm(sub(beside.off, self.off));
+        Bend { excess: 2.0 * (0.5 * apart).min(1.0).asin().to_degrees(), rounding: self.rounding + beside.rounding }
+    }
+
+    /// Which side of the surface it faces (side).
+    pub fn side(&self) -> i8 {
+        side_of(self.faces, self.rounding)
+    }
 }
 
 /// How facet `t` leans off `s`: its normal less the nearest of those `s` has between its corners. A chord's facet, however
@@ -83,19 +112,19 @@ pub(super) fn bend(f: usize, u: usize, mesh: &Mesh, s: &Surface) -> Bend {
 /// it may be one however it faces (own_sliver): then it is compared with the facet they make on it. One that may not, its
 /// corners on the surface or not, leans by as much as it faces off: a flat face's facet with its corners on the rim where
 /// the surface meets it stands up on the surface as that face does. Farther off, if within the tolerance, it is another
-/// face's lying near.
-fn lean(t: usize, mesh: &Mesh, s: &Surface) -> V3 {
+/// face's lying near. `at`: the surface's normals at its `corners`; `faces`: how it faces them; `rounding`: how far the
+/// mesh's rounding may turn it.
+fn lean(t: usize, mesh: &Mesh, s: &Surface, corners: [V3; 3], at: [V3; 3], faces: f64, rounding: f64) -> V3 {
     let n = mesh.normals[t];
-    let corners = [0, 1, 2].map(|k| mesh.corner(t, k));
-    let at = corners.map(|c| s.normal(c));
     // the surface's side the facet faces (a hole's inside, a boss's outside)
-    let sign = if facing(n, at) < 0.0 { -1.0 } else { 1.0 };
+    let sign = if faces < 0.0 { -1.0 } else { 1.0 };
     let near = nearest(n, at.map(|a| scale(a, sign)));
     let off = sub(n, near);
     // the angle it faces off the nearest of them; none to face (the normals cancel): across
     let faces_off = if norm(near) > 0.0 { norm(cross(n, near)).atan2(dot(n, near)).to_degrees() } else { 90.0 };
-    if corners.iter().all(|&c| s.distance(c).abs() <= PREFLIGHT_DEV * mesh.diagonal) && own_sliver(t, mesh, s, faces_off) {
-        let [a, b, c] = corners.map(|c| sub(c, scale(s.normal(c), s.distance(c))));
+    let away = corners.map(|c| s.distance(c));
+    if away.iter().all(|d| d.abs() <= PREFLIGHT_DEV * mesh.diagonal) && sliver(t, mesh, s, faces_off, rounding, || side_of(faces, rounding)) {
+        let [a, b, c] = [0, 1, 2].map(|k| sub(corners[k], scale(at[k], away[k])));
         let (ab, ac) = (sub(b, a), sub(c, a));
         let m = cross(ab, ac);
         // no facing of its own with its corners on a line
@@ -113,8 +142,13 @@ fn lean(t: usize, mesh: &Mesh, s: &Surface) -> V3 {
 /// On a rim of short chords such a facet's centre lies within the tolerance too: past SLIVER_MOST the centre excuses only a
 /// needle that does run along a straight line of the surface (along_line).
 pub(super) fn own_sliver(t: usize, mesh: &Mesh, s: &Surface, off: f64) -> bool {
-    off <= turned_by_rounding(t, mesh)
-        || side(t, mesh, s) != 0
+    sliver(t, mesh, s, off, turned_by_rounding(t, mesh), || side(t, mesh, s))
+}
+
+/// [`own_sliver`], `rounding` how far the mesh's rounding of facet `t`'s corners may turn it and `side` the side it faces.
+fn sliver(t: usize, mesh: &Mesh, s: &Surface, off: f64, rounding: f64, side: impl Fn() -> i8) -> bool {
+    off <= rounding
+        || side() != 0
         || (mesh.centroids.get(t).is_some_and(|&c| s.distance(c).abs() <= mesh.exact()) && (off <= SLIVER_MOST || along_line(t, mesh, s)))
 }
 
@@ -148,10 +182,14 @@ fn facing(n: V3, at: [V3; 3]) -> f64 {
 /// back of a sheet or the face of another body lying on the same surface, however it bends against it.
 pub(super) fn side(t: usize, mesh: &Mesh, s: &Surface) -> i8 {
     let at = [0, 1, 2].map(|k| s.normal(mesh.corner(t, k)));
-    let f = facing(mesh.normals[t], at);
-    if !(f.abs() > turned_by_rounding(t, mesh).to_radians().sin()) {
+    side_of(facing(mesh.normals[t], at), turned_by_rounding(t, mesh))
+}
+
+/// The side a facet facing a surface by `faces` (facing) faces, its corners' rounding turning it by up to `rounding` (side).
+fn side_of(faces: f64, rounding: f64) -> i8 {
+    if !(faces.abs() > rounding.to_radians().sin()) {
         0
-    } else if f < 0.0 {
+    } else if faces < 0.0 {
         -1
     } else {
         1

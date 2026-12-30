@@ -7,13 +7,14 @@
 
 use super::super::certainty::{Certainty, Evidence, certainty, unlike_weight};
 use super::super::fit_ng::{Rejected, Seen, fit_region_why, refit_region_why, seen_in};
-use super::super::measurements::chord_sag;
+use super::super::measurements::{chord_sag, face_distances};
 use super::super::steps::{Among, By, Change, ClearTest, Deciding, Held, Missed, Scouted, Sought};
-use super::bend_ng::{Autonoise, Bend, bend, side};
+use super::bend_ng::{Autonoise, Bend, Lean, side};
 use super::outline_ng::{Roughness, roughness};
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
 use super::spread_ng::{Spread, free_parameters};
 use super::*;
+use std::cell::Cell;
 use std::cmp::Ordering;
 
 /// The passes of the facets scouted: how many of the first of them births are tried on, pass by pass. Each twice the last: a kind with
@@ -116,6 +117,24 @@ struct Hypothesis {
     /// A fork of it was rejected (Walk::outweighed): it is forked no more.
     unforked: bool,
     state: State,
+    /// How its bin lies off its surface, as far as it was read.
+    lies: Cell<Lies>,
+}
+
+/// How the facets of a hypothesis's bin lie off its surface (model units), read facet by facet in the order they joined: a
+/// bin that has grown is read on from where it was, one whose surface was fitted again from the start.
+#[derive(Clone, Copy, Debug, Default)]
+struct Lies {
+    /// The facets read, the first of the bin.
+    facets: usize,
+    /// The farthest corner.
+    corner: f64,
+    /// Their face distances (measurements::face_distance: a facet's farthest corner or edge midpoint): their sum and the largest.
+    faces: f64,
+    face: f64,
+    /// The farthest an edge's midpoint lies past its chord's own sag (Walk::face_off); told only where it is past the face
+    /// tolerance.
+    past_sag: f64,
 }
 
 /// A fit the walk takes (Walk::try_fit): its surface, what its facets show of it (RFC 0003) and its deviation
@@ -213,6 +232,8 @@ struct Near {
     alike: f64,
     /// Its farthest corner off the surface.
     off: f64,
+    /// How the two bend against the surface.
+    bend: Bend,
 }
 
 /// Candidates by their cost (bits) as it was when they were put there, the least first; then by facet.
@@ -295,11 +316,10 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// Why surface `s` does not hold facet `u` within `reach` (model units): its farthest corner off it, in the kind's
     /// tolerances, or how it does not lie along it; None: it holds it.
-    fn miss(&self, u: usize, s: &Surface, reach: f64) -> Option<Missed> {
-        let tol = self.tol(s.kind());
-        let corner = corner_dist(u, self.mesh, s);
+    /// `corner`: how far off it its farthest corner lies (measurements::corner_dist).
+    fn miss(&self, u: usize, s: &Surface, corner: f64, reach: f64) -> Option<Missed> {
         if !(corner <= reach) {
-            return Some(Missed::Corner(corner / tol));
+            return Some(Missed::Corner(corner / self.tol(s.kind())));
         }
         along_miss(u, self.mesh, s, reach, self.face_tol)
     }
@@ -458,8 +478,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// Why facet `n` joins hypothesis `i`'s bin, for a full recording: its cost, the least of the candidates', and its
     /// hold test's measures.
-    fn admitted(&self, i: usize, n: &Near, bend: &Bend) {
+    fn admitted(&self, i: usize, n: &Near) {
         self.watch.record_step(|| {
+            let bend = &n.bend;
             let h = &self.hyps[i];
             let u = n.facet;
             let (limit, tol) = (self.hold_limit(i), self.tol(h.kind()));
@@ -494,9 +515,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         });
     }
 
-    /// Facet `n` joins hypothesis `i`'s bin, across an edge bending by `bend`.
-    fn join(&mut self, i: usize, n: &Near, bend: &Bend) {
-        self.admitted(i, n, bend);
+    /// Facet `n` joins hypothesis `i`'s bin.
+    fn join(&mut self, i: usize, n: &Near) {
+        self.admitted(i, n);
         let u = n.facet;
         let faces = self.hyps[i].facing.is_none() && side(u, self.mesh, &self.hyps[i].surface) != 0;
         let h = &mut self.hyps[i];
@@ -506,7 +527,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         h.inside.insert(u);
         h.bin.push(u);
         h.area += self.mesh.areas[u];
-        h.noise.take(bend);
+        h.noise.take(&n.bend);
         h.spread = h.spread.with(u, self.mesh, &h.surface);
         h.fresh += 1;
         h.followed += 1;
@@ -724,7 +745,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             // HOLD_TIMES, from that bar, not from nothing)
             let dev = if kind == Kind::Plane { off.max(super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal) } else { off };
             let reach = again.map_or(self.base_limit(kind), |(limit, wider)| self.hold_limit_of(kind, dev, wider).min(limit));
-            let holds = self.watch.watched(tris).all(|&u| self.miss(u, &surface, reach).is_none());
+            // the farthest corner of them all lies `off`
+            let holds = off <= reach && self.watch.watched(tris).all(|&u| along_miss(u, self.mesh, &surface, reach, self.face_tol).is_none());
             let fitted = if holds {
                 Ok(Fitted { surface, evidence: Evidence { seen, proven: self.proven(&surface, tris) }, dev })
             } else {
@@ -780,12 +802,26 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.watch.watched(bin).fold(Spread::default(), |all, &t| all.with(t, self.mesh, s))
     }
 
-    /// The noise of the facets `bin` on `s`: over every edge between two of them.
-    fn noise_of(&self, s: &Surface, bin: &[usize], inside: &HashSet<usize>) -> Autonoise {
+    /// The noise of the facets `bin` on `s`.
+    fn noise_of(&self, s: &Surface, bin: &[usize]) -> Autonoise {
+        let mut charge = self.watch.charge("how a bin's facets lean off its surface");
+        let leans = self.leans(s, bin);
+        charge.set(super::super::watch::map_bytes(&leans));
+        self.noise_by(bin, &leans)
+    }
+
+    /// How each of the facets `bin` leans off `s`.
+    fn leans(&self, s: &Surface, bin: &[usize]) -> HashMap<usize, Lean> {
+        self.watch.watched(bin).map(|&t| (t, Lean::of(t, self.mesh, s))).collect()
+    }
+
+    /// The noise of the facets `bin`, over every edge between two of them, as they lean off their surface.
+    fn noise_by(&self, bin: &[usize], leans: &HashMap<usize, Lean>) -> Autonoise {
         let mut noise = Autonoise::new();
         for &f in self.watch.watched(bin) {
-            for e in self.mesh.adjacency[f].iter().filter(|e| e.neighbor > f && inside.contains(&e.neighbor)) {
-                noise.take(&bend(f, e.neighbor, self.mesh, s));
+            let Some(own) = leans.get(&f) else { continue };
+            for beside in self.mesh.adjacency[f].iter().filter(|e| e.neighbor > f).filter_map(|e| leans.get(&e.neighbor)) {
+                noise.take(&own.bend(beside));
             }
         }
         noise
@@ -794,13 +830,16 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// Of the facets `tris`, the seed first, a surface `s` was fitted on for a birth, those the seed reaches over edges that bend as
     /// it does (none of them a barrier), in their order, and their noise; None where that is less than half of them: no surface of the seed's.
     fn unbent(&self, s: &Surface, tris: &[usize]) -> Option<(Vec<usize>, Autonoise)> {
-        let all: HashSet<usize> = self.watch.watched(tris).copied().collect();
-        let noise = self.noise_of(s, tris, &all);
+        // of the first facets scouted, a few hundred at most
+        let mut leans = self.leans(s, tris);
+        let noise = self.noise_by(tris, &leans);
         let (mut reached, mut next) = ([self.seed].into_iter().collect::<HashSet<_>>(), vec![self.seed]);
         while let Some(f) = next.pop().filter(|_| !self.watch.ticks(1)) {
+            let Some(own) = leans.get(&f) else { continue };
             for (k, e) in self.mesh.adjacency[f].iter().enumerate() {
                 let u = e.neighbor;
-                if all.contains(&u) && !reached.contains(&u) && !self.barred(f, k) && noise.holds(&bend(f, u, self.mesh, s)) {
+                let Some(beside) = leans.get(&u).filter(|_| !reached.contains(&u)) else { continue };
+                if !self.barred(f, k) && noise.holds(&own.bend(beside)) {
                     reached.insert(u);
                     next.push(u);
                 }
@@ -813,7 +852,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             return Some((tris.to_vec(), noise));
         }
         let bin: Vec<usize> = self.watch.watched(tris).copied().filter(|t| reached.contains(t)).collect();
-        let noise = self.noise_of(s, &bin, &reached);
+        leans.retain(|t, _| reached.contains(t));
+        let noise = self.noise_by(&bin, &leans);
         Some((bin, noise))
     }
 
@@ -844,6 +884,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             fresh: 0,
             unforked: false,
             state: State::Live,
+            lies: Cell::default(),
         });
         self.record(id, Change::Born, None);
         if evidence.proven {
@@ -963,7 +1004,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             self.record(i, Change::RefitRefused, None);
             return;
         };
-        let noise = self.noise_of(&f.surface, &self.hyps[i].bin, &self.hyps[i].inside);
+        let noise = self.noise_of(&f.surface, &self.hyps[i].bin);
         let spread = self.spread_of(&f.surface, &self.hyps[i].bin);
         let h = &mut self.hyps[i];
         (h.noise, h.spread) = (noise, spread);
@@ -971,6 +1012,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         (h.surface, h.evidence, h.dev, h.cap) = (f.surface, f.evidence, f.dev, cap);
         (h.measured_at, h.fitted_at, h.checked_at, h.fresh) = (n, n, n, 0);
         h.failed.clear();
+        h.lies.take();
         self.record(i, Change::Refitted, None);
         if f.evidence.proven && !was_proven {
             self.record(i, Change::Proven, None);
@@ -995,7 +1037,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             facing: h.facing,
             bin: h.bin.clone(),
             area: h.area,
-            noise: if fitted.is_some() { self.noise_of(&f.surface, &h.bin, &h.inside) } else { h.noise },
+            noise: if fitted.is_some() { self.noise_of(&f.surface, &h.bin) } else { h.noise },
             spread: if fitted.is_some() { self.spread_of(&f.surface, &h.bin) } else { h.spread },
             fitted_at: if fitted.is_some() { n } else { h.fitted_at },
             turn_at: n,
@@ -1010,6 +1052,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             fresh: 0,
             unforked: false,
             state: State::Live,
+            lies: if fitted.is_some() { Cell::default() } else { h.lies.clone() },
         };
         self.hyps.push(next);
         self.record(id, Change::Forked, Some(i));
@@ -1029,7 +1072,34 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// the mesh's rounding.
     fn off(&self, i: usize) -> f64 {
         let h = &self.hyps[i];
-        self.watch.watched(&h.bin).map(|&u| corner_dist(u, self.mesh, &h.surface)).fold(self.tol(h.kind()), f64::max)
+        self.tol(h.kind()).max(self.lies(h).corner)
+    }
+
+    /// How hypothesis `h`'s bin lies off its surface, the facets that joined since it was last asked read now.
+    fn lies(&self, h: &Hypothesis) -> Lies {
+        let mut l = h.lies.get();
+        for &u in self.watch.watched(h.bin.get(l.facets..).unwrap_or(&[])) {
+            let d = face_distances(u, self.mesh, &h.surface);
+            let corner = d[0].max(d[2]).max(d[4]);
+            let face = d.into_iter().fold(0.0, f64::max);
+            (l.corner, l.face, l.faces) = (l.corner.max(corner), l.face.max(face), l.faces + face);
+            if let FaceTol::ChordAtLeast(f) = self.face_tol {
+                for k in 0..3 {
+                    // a sag only takes off: no farther than the farthest, or than it may lie, without
+                    let mid = d[2 * k + 1];
+                    if mid > l.past_sag.max(f) {
+                        let (a, b) = (self.mesh.corner(u, k), self.mesh.corner(u, (k + 1) % 3));
+                        l.past_sag = l.past_sag.max(mid - chord_sag(&h.surface, a, b, self.mesh.rounding));
+                    }
+                }
+            }
+            l.facets += 1;
+        }
+        // stopped: read in part, and the walk's result is none
+        if !self.watch.stopped() {
+            h.lies.set(l);
+        }
+        l
     }
 
     /// The least the spread of `facets` facets on a surface of `kind` counts as (model units): what single-precision corners are
@@ -1051,9 +1121,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// facets from its surface: their average and the largest (model units; none held: nothing).
     fn faces_of(&self, i: usize) -> (f64, f64) {
         let Some(h) = self.hyps.get(i) else { return (0.0, 0.0) };
-        let (sum, most) =
-            self.watch.watched(&h.bin).map(|&u| face_distance(u, self.mesh, &h.surface)).fold((0.0, 0.0), |(s, m), d| (s + d, f64::max(m, d)));
-        (sum / h.bin.len().max(1) as f64, most)
+        let l = self.lies(h);
+        (l.faces / h.bin.len().max(1) as f64, l.face)
     }
 
     /// How far hypothesis `i`'s facets stray from it past what the face tolerance lets a chord sag, and that tolerance
@@ -1065,17 +1134,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let h = self.hyps.get(i)?;
         match self.face_tol {
             FaceTol::Within(f) => Some((self.faces_of(i).1, f.max(self.mesh.exact()), false)),
-            FaceTol::ChordAtLeast(f) => {
-                let past = self.watch.watched(&h.bin).fold(0.0f64, |most, &u| {
-                    let p = [self.mesh.corner(u, 0), self.mesh.corner(u, 1), self.mesh.corner(u, 2)];
-                    (0..3).fold(most, |most, k| {
-                        let (a, b) = (p[k], p[(k + 1) % 3]);
-                        let mid = h.surface.distance(scale(add(a, b), 0.5)).abs();
-                        most.max(mid - chord_sag(&h.surface, a, b, self.mesh.rounding))
-                    })
-                });
-                Some((past, f, true))
-            }
+            FaceTol::ChordAtLeast(f) => Some((self.lies(h).past_sag, f, true)),
             FaceTol::Chord => None,
         }
     }
@@ -1086,7 +1145,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let least = self.least_spread(h.kind(), h.bin.len());
         // how far off it the farthest corner of the facets it holds now lies: its fit's deviation was measured on those it
         // was fitted on, and a plane's is never less than the diagonal's tolerance
-        let far = self.watch.watched(&h.bin).map(|&u| corner_dist(u, self.mesh, &h.surface)).fold(0.0, f64::max);
+        let far = self.lies(h).corner;
         let (spread, deviation, face) = (h.spread.deviation().max(least), far.max(least), self.faces_of(i).0.max(least));
         let (kind, facets, unit) = (h.kind(), h.bin.len(), self.mesh.exact());
         let rounding = self.rounding();
@@ -1162,12 +1221,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 continue;
             }
             let measured = h.measured_at;
-            // measured again: the noise has moved since it was offered
-            let bend = bend(next.from, next.facet, self.mesh, &h.surface);
-            if self.bent(i, next.facet, &bend) {
+            // asked again: the noise has moved since it was offered, the surface has not
+            if self.bent(i, next.facet, &next.bend) {
                 continue;
             }
-            self.join(i, &next, &bend);
+            self.join(i, &next);
             self.near_of_into(i, next.facet, &mut near);
             if self.hyps[i].measured_at != measured {
                 self.reckon(i, &mut near);
@@ -1193,7 +1251,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     fn reckon(&mut self, i: usize, near: &mut Candidates) {
         let was = std::mem::take(near);
         for n in self.watch.watched(was.all) {
-            if !self.hyps[i].inside.contains(&n.facet) && !self.hyps[i].failed.contains(&n.facet) && !self.missed(i, n.facet) {
+            if !self.hyps[i].inside.contains(&n.facet) && !self.hyps[i].failed.contains(&n.facet) && !self.missed(i, n.facet, n.off) {
                 self.offer(i, n, near);
             }
         }
@@ -1220,6 +1278,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// face of another body lying on it. The region's side, not `f`'s: a facet standing across the surface faces neither, and
     /// would let a facet of either through.
     fn near_of_into(&mut self, i: usize, f: usize, near: &mut Candidates) {
+        // how `f` leans off the surface, and the side the region lies on: asked once for all its neighbours, if for any
+        let (mut leaning, mut region_side) = (None, None);
         for k in 0..self.mesh.adjacency[f].len() {
             let u = self.mesh.adjacency[f][k].neighbor;
             let h = &self.hyps[i];
@@ -1227,22 +1287,24 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 continue;
             }
             let off = corner_dist(u, self.mesh, &h.surface);
-            if self.missed(i, u) {
+            if self.missed(i, u, off) {
                 continue;
             }
             // across this edge only: it may join from another
-            let bend = bend(f, u, self.mesh, &self.hyps[i].surface);
+            let (m, s) = (self.mesh, &self.hyps[i].surface);
+            let beside = Lean::of(u, m, s);
+            let bend = leaning.get_or_insert_with(|| Lean::of(f, m, s)).bend(&beside);
             if self.bent(i, u, &bend) {
                 continue;
             }
             // asked last, of what the surface holds alone
-            let (m, h) = (self.mesh, &self.hyps[i]);
-            if h.facing.is_some_and(|a| side(a, m, &h.surface) * side(u, m, &h.surface) < 0) {
+            let h = &self.hyps[i];
+            if *region_side.get_or_insert_with(|| h.facing.map_or(0, |a| side(a, m, &h.surface))) * beside.side() < 0 {
                 self.told_missed(i, u, Missed::Side);
                 continue;
             }
             let alike = super::super::similarity::score(self.mesh, f, u).clamp(0.0, 1.0);
-            self.offer(i, Near { facet: u, from: f, alike, off }, near);
+            self.offer(i, Near { facet: u, from: f, alike, off, bend }, near);
         }
     }
 
@@ -1260,8 +1322,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// Whether hypothesis `i`'s surface does not hold facet `u`, beside its bin, within its hold limit: told why, and
     /// remembered until it takes another surface (Hypothesis::failed; its limit only tightens).
-    fn missed(&mut self, i: usize, u: usize) -> bool {
-        let Some(why) = self.miss(u, &self.hyps[i].surface, self.hold_limit(i)) else { return false };
+    /// `corner`: how far its farthest corner lies off it.
+    fn missed(&mut self, i: usize, u: usize, corner: f64) -> bool {
+        let Some(why) = self.miss(u, &self.hyps[i].surface, corner, self.hold_limit(i)) else { return false };
         self.told_missed(i, u, why);
         self.hyps[i].failed.insert(u);
         true

@@ -388,6 +388,9 @@ fn distinct_corners(tris: &[usize], most: usize, mesh: &Mesh, watch: &Watch) -> 
 /// and lies off it at its centre, by more than its edges sag. A degenerate facet lies along. Why not, if not: its first
 /// edge off, or its facing; None: it lies along.
 pub(super) fn along_miss(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: FaceTol) -> Option<Missed> {
+    if plainly_along(t, mesh, s, tol, face) {
+        return None;
+    }
     let a = along(t, mesh, s, tol, face);
     if let Some(off) = a.first_off {
         return Some(Missed::Edge(off));
@@ -396,6 +399,22 @@ pub(super) fn along_miss(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: Fac
         Some(past) if !(past <= 0.0) && !(a.centre <= a.most && bend_ng::own_sliver(t, mesh, s, past)) => Some(Missed::Facing(past)),
         _ => None,
     }
+}
+
+/// Whether facet `t` lies along `s` whatever its edges' sags are: each edge's midpoint as near as a chord that does not
+/// sag must be, and the facet facing as one of a plane may. A sag only allows more of both, so none is worked out.
+fn plainly_along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: FaceTol) -> bool {
+    if mesh.degenerate.get(t).copied().unwrap_or(true) {
+        return true;
+    }
+    let least = match face {
+        FaceTol::Chord => tol,
+        FaceTol::Within(f) | FaceTol::ChordAtLeast(f) => f.max(tol),
+    };
+    let p = [0, 1, 2].map(|k| mesh.corner(t, k));
+    (0..3).all(|k| s.distance(scale(add(p[k], p[(k + 1) % 3]), 0.5)).abs() <= least)
+        && (matches!(face, FaceTol::Within(_))
+            || dot(mesh.normals[t], s.normal(mesh.centroids[t])).abs().min(1.0).acos() <= super::super::measurements::CHORD_LEAN_SLACK.to_radians())
 }
 
 /// How facet `t` lies along `s`, every measure along_miss tests (as it would find them; nothing past its first edge
