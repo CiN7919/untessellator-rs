@@ -5,6 +5,7 @@
 
 use super::geom::*;
 use super::watch::{Watch, vec_bytes};
+use std::sync::OnceLock;
 
 /// The highest degree of a B-spline curve or surface in the core: a cubic.
 pub const MAX_DEGREE: usize = 3;
@@ -126,23 +127,68 @@ const REACH: f64 = 0.05;
 /// product under the watch's ASK_EVERY. Newton from a seed converges in a handful.
 const NEWTON_STEPS: usize = 32;
 const HALVINGS: usize = 30;
+/// A whole Newton's step of this share of the surface's width or less is the last: what is left is as its square, below
+/// the rounding.
+const LAST: f64 = 1e-8;
 /// The most places the nearest point is looked for from: a surface that comes back near itself has one on each sheet.
 const SHEETS: usize = 6;
+/// The surface may leave the straight-sided piece through a cell's four corners by this many times what it was seen to leave
+/// it by at the middles of the cell and of its sides.
+const WAVES: f64 = 2.0;
+
+/// One way's basis at a parameter: its first control point there, and each one's weight from it on.
+type Basis = (usize, [f64; MAX_DEGREE + 1]);
 
 /// A tensor-product B-spline surface, clamped, its weights all 1: the control points' net, count[0] along u by
 /// count[1] along v, u outer (`control[i * count[1] + j]`), and each way's knots in full (each repeated as many times
 /// as it counts). Made by [`Nurbs::new`] only, from numbers [`Nurbs::formed`] accepts, so every one is well formed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Nurbs {
     degree: [usize; 2],
     count: [usize; 2],
     control: Vec<V3>,
     knots: [Vec<f64>; 2],
-    /// The points the search for the nearest starts from, each with its parameters: the domain divided along each
-    /// way at its knots and between them, SEEDS values at most.
+    /// The parameters along each way of the points the search for the nearest starts from: the domain divided at its
+    /// knots and between them, SEEDS values at most.
+    along: [Vec<f64>; 2],
+    /// What that search looks through, made when a nearest point is first asked for with no start: a fit makes many
+    /// surfaces and knows where on each to start.
+    places: OnceLock<Places>,
+}
+
+/// The same numbers: whether a nearest point was asked of either says nothing.
+impl PartialEq for Nurbs {
+    fn eq(&self, o: &Nurbs) -> bool {
+        self.degree == o.degree && self.count == o.count && self.control == o.control && self.knots == o.knots
+    }
+}
+
+/// Where a surface is looked for the point nearest another.
+#[derive(Clone, Debug)]
+struct Places {
+    /// The points at the parameters `along` each way, row by row along u, each with its parameters.
     seeds: Vec<([f64; 2], V3)>,
-    /// The seeds along v, of each value along u.
-    wide: usize,
+    /// The surface between the seeds, and from the domain's edges on as far as it reaches (REACH).
+    cells: Vec<Cell>,
+    /// Each cell's ball, beside them: the search looks at every one of these and at few of the cells.
+    balls: Vec<Ball>,
+}
+
+/// A piece of the surface between two parameters each way, seen as the flat piece nearest its corners: that one's two ways
+/// across (between the middles of opposite sides), and how far the surface may leave it.
+#[derive(Clone, Copy, Debug)]
+struct Cell {
+    lo: [f64; 2],
+    hi: [f64; 2],
+    across: [V3; 2],
+    off: f64,
+}
+
+/// A cell's flat piece's middle, and how far from it the surface may be within the cell.
+#[derive(Clone, Copy, Debug)]
+struct Ball {
+    middle: V3,
+    reach: f64,
 }
 
 /// The surface and its first and second derivatives at a point of its parameters.
@@ -187,6 +233,17 @@ pub fn extrusion_of(degree: [usize; 2], count: [usize; 2], control: &[V3]) -> Op
     (alike && norm(step) > 1e-9 * size).then_some(step)
 }
 
+impl Cell {
+    /// How far the point `w` from its flat piece's middle is from that piece, and the parameters of the point there.
+    fn nearest(&self, w: V3) -> (f64, [f64; 2]) {
+        let [x, y] = self.across;
+        let to = solve_pd([[dot(x, x), dot(x, y)], [dot(x, y), dot(y, y)]], [dot(w, x), dot(w, y)]).unwrap_or_default();
+        let to = to.map(|t| if t.is_finite() { t.clamp(-0.5, 0.5) } else { 0.0 });
+        let from = norm(sub(w, add(scale(x, to[0]), scale(y, to[1]))));
+        (from, [0, 1].map(|k| self.lo[k] + (0.5 + to[k]) * (self.hi[k] - self.lo[k])))
+    }
+}
+
 impl Nurbs {
     /// Whether these numbers make a surface: each degree from 1 to MAX_DEGREE and below its count of control points;
     /// count[0] x count[1] control points, every one a finite point; each way's knots count + degree + 1 finite
@@ -215,21 +272,57 @@ impl Nurbs {
         if !Nurbs::formed(degree, count, &control, &knots, watch) {
             return None;
         }
-        let mut s = Nurbs { degree, count, control, knots, seeds: Vec::new(), wide: 0 };
-        let along = [s.seed_values(0, watch), s.seed_values(1, watch)];
-        if watch.stopped() {
-            return None;
-        }
-        // at most SEEDS x SEEDS: bounded, so plain loops
-        s.wide = along[1].len();
-        s.seeds = along[0].iter().flat_map(|&u| along[1].iter().map(move |&v| [u, v])).map(|uv| (uv, s.point(uv))).collect();
-        Some(s)
+        let mut s = Nurbs { degree, count, control, knots, along: [Vec::new(), Vec::new()], places: OnceLock::new() };
+        s.along = [s.seed_values(0, watch), s.seed_values(1, watch)];
+        (!watch.stopped()).then_some(s)
     }
 
-    /// The bytes its arrays hold beside its own size (see watch.rs, the ledger): the control points, the knots and the
-    /// seeds of the search for the nearest.
+    /// The seeds, the cells between them and those between the domain's edges and the ends of the surface's reach. A few
+    /// times SEEDS x SEEDS points, whatever the net's size, so plain loops.
+    fn places(&self) -> Places {
+        let seeds = self.along[0].iter().flat_map(|&u| self.along[1].iter().map(move |&v| [u, v])).map(|uv| (uv, self.point(uv))).collect();
+        // each way's parameters and the middles between them, and the basis there
+        let reach = self.reach();
+        let [us, vs] = [0, 1].map(|k| {
+            let ends = [reach[k][0]].into_iter().chain(self.along[k].iter().copied()).chain([reach[k][1]]).collect::<Vec<f64>>();
+            let steps = ends.windows(2).flat_map(|w| [w[0], 0.5 * (w[0] + w[1])]).chain([reach[k][1]]);
+            steps.map(|t| (t, basis(&self.knots[k], self.degree[k], self.count[k], t))).collect::<Vec<_>>()
+        });
+        let row = vs.len();
+        let points: Vec<V3> = us.iter().flat_map(|(_, u)| vs.iter().map(move |(_, v)| self.sum(u, v))).collect();
+        let middle = |a: V3, b: V3| scale(add(a, b), 0.5);
+        let (rows, columns) = (us.len() / 2, row / 2);
+        let cell = |k: usize| {
+            let (i, j) = (2 * (k / columns), 2 * (k % columns));
+            let at = |a: usize, b: usize| points[(i + a) * row + j + b];
+            let [a, b, c, d] = [at(0, 0), at(2, 0), at(0, 2), at(2, 2)];
+            let sides = [middle(a, c), middle(b, d), middle(a, b), middle(c, d)];
+            let flat = middle(sides[0], sides[1]);
+            let seen = [at(0, 1), at(2, 1), at(1, 0), at(1, 2)];
+            let off = sides.iter().zip(&seen).map(|(&p, &q)| norm(sub(p, q))).fold(norm(sub(at(1, 1), flat)), f64::max);
+            // the surface leaves the straight-sided piece through the corners by so much, and where the cell is twisted that
+            // one's corners lie off the flat piece, none of whose middles shows it
+            let waves = WAVES * off;
+            let twist = 0.25 * norm(sub(add(a, d), add(b, c)));
+            let cell = Cell {
+                lo: [us[i].0, vs[j].0],
+                hi: [us[i + 2].0, vs[j + 2].0],
+                across: [sub(sides[1], sides[0]), sub(sides[3], sides[2])],
+                off: waves + twist,
+            };
+            // (the straight-sided piece lies within its corners)
+            (cell, Ball { middle: flat, reach: waves + [a, b, c, d].iter().map(|&p| norm(sub(p, flat))).fold(0.0, f64::max) })
+        };
+        let (cells, balls) = (0..rows * columns).map(cell).unzip();
+        Places { seeds, cells, balls }
+    }
+
+    /// The bytes its arrays hold beside its own size (see watch.rs, the ledger): the control points, the knots, and the
+    /// places of the search for the nearest, made yet or not.
     pub fn bytes(&self) -> usize {
-        vec_bytes(&self.control) + vec_bytes(&self.knots[0]) + vec_bytes(&self.knots[1]) + vec_bytes(&self.seeds)
+        let [u, v] = [0, 1].map(|k| self.along[k].len());
+        let places = u * v * size_of::<([f64; 2], V3)>() + (u + 1) * (v + 1) * (size_of::<Cell>() + size_of::<Ball>());
+        vec_bytes(&self.control) + [&self.knots, &self.along].into_iter().flatten().map(vec_bytes).sum::<usize>() + places
     }
 
     pub fn degree(&self) -> [usize; 2] {
@@ -304,8 +397,11 @@ impl Nurbs {
 
     /// The point at (u, v). Past the domain, the end spans' polynomials carried on.
     pub fn point(&self, [u, v]: [f64; 2]) -> V3 {
-        let (fu, nu) = basis(&self.knots[0], self.degree[0], self.count[0], u);
-        let (fv, nv) = basis(&self.knots[1], self.degree[1], self.count[1], v);
+        self.sum(&basis(&self.knots[0], self.degree[0], self.count[0], u), &basis(&self.knots[1], self.degree[1], self.count[1], v))
+    }
+
+    /// The point where each way's basis is this.
+    fn sum(&self, &(fu, nu): &Basis, &(fv, nv): &Basis) -> V3 {
         let mut s = [0.0; 3];
         for (i, &a) in nu.iter().take(self.degree[0] + 1).enumerate() {
             let mut row = [0.0; 3];
@@ -325,11 +421,16 @@ impl Nurbs {
         // s[k][l]: the derivative k times along u and l times along v
         let mut s = [[[0.0; 3]; 3]; 3];
         for i in 0..=self.degree[0] {
+            // the net's line i, l times along v
+            let mut line = [[0.0; 3]; 3];
             for j in 0..=self.degree[1] {
                 let p = self.at(fu + i, fv + j);
-                for (k, l) in [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)] {
-                    s[k][l] = add(s[k][l], scale(p, nu[k][i] * nv[l][j]));
+                for l in 0..3 {
+                    line[l] = add(line[l], scale(p, nv[l][j]));
                 }
+            }
+            for (k, l) in [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)] {
+                s[k][l] = add(s[k][l], scale(line[l], nu[k][i]));
             }
         }
         Derivs { point: s[0][0], du: s[1][0], dv: s[0][1], duu: s[2][0], duv: s[1][1], dvv: s[0][2] }
@@ -355,7 +456,8 @@ impl Nurbs {
     /// domain: a point whose foot would lie farther out is measured to that edge. With no start, it
     /// is looked for from every seed no farther than the seeds round it (SHEETS of them at most, the nearest): where the
     /// surface comes back past itself, as it may beyond the facets it was fitted to, the nearest seed can lie on the
-    /// farther sheet. None for a point that is not finite.
+    /// farther sheet. All of them can, or the foot lie past the domain's edge, where no seed is: so then from every
+    /// cell that may come nearer than what was found, the nearest first. None for a point that is not finite.
     pub fn nearest(&self, q: V3, start: Option<[f64; 2]>) -> Option<Foot> {
         if !finite3(q) {
             return None;
@@ -363,19 +465,48 @@ impl Nurbs {
         if let Some(s) = start.filter(|s| s.iter().all(|x| x.is_finite())) {
             return self.descend(q, s);
         }
+        let places = self.places.get_or_init(|| self.places());
         // the seeds' squared distances (SEEDS^2 at most), row by row along u
-        let far: Vec<f64> = self.seeds.iter().map(|s| dist2(s.1, q)).collect();
-        let wide = self.wide.max(1);
+        let far: Vec<f64> = places.seeds.iter().map(|s| dist2(s.1, q)).collect();
+        let wide = self.along[1].len().max(1);
         let lowest = |k: usize| {
-            let (i, j) = (k / wide, k % wide);
-            (i.saturating_sub(1)..=i + 1)
-                .all(|a| (j.saturating_sub(1)..=(j + 1).min(wide - 1)).all(|b| far.get(a * wide + b).is_none_or(|d| far[k] <= *d)))
+            let j = k % wide;
+            let row = |from: usize| far.get(from + j.saturating_sub(1)..from + (j + 2).min(wide)).is_none_or(|r| r.iter().all(|&d| far[k] <= d));
+            row(k - j) && (k < wide || row(k - j - wide)) && row(k - j + wide)
         };
         let mut low: Vec<usize> = (0..far.len()).filter(|&k| lowest(k)).collect();
         low.sort_by(|&a, &b| far[a].total_cmp(&far[b]));
-        let feet = low.iter().take(SHEETS).filter_map(|&k| self.descend(q, self.seeds[k].0));
+        let mut feet: Vec<Foot> = low.iter().take(SHEETS).filter_map(|&k| self.descend(q, places.seeds[k].0)).collect();
         // the first of equals: the nearest seed's
-        feet.reduce(|a, b| if b.distance.abs() < a.distance.abs() { b } else { a })
+        let nearer = |a: Foot, b: Foot| if b.distance.abs() < a.distance.abs() { b } else { a };
+        let mut best = feet.iter().copied().reduce(nearer)?;
+        let within = best.distance.abs();
+        let mut cells: Vec<(f64, &Cell, [f64; 2])> = Vec::new();
+        for (ball, cell) in places.balls.iter().zip(&places.cells) {
+            let w = sub(q, ball.middle);
+            let most = within + ball.reach;
+            if dot(w, w) < most * most {
+                let (from, uv) = cell.nearest(w);
+                if from - cell.off < within {
+                    cells.push((from - cell.off, cell, uv));
+                }
+            }
+        }
+        cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (least, cell, uv) in cells {
+            if least >= best.distance.abs() || feet.len() >= 2 * SHEETS {
+                break;
+            }
+            // (a cell with a foot in it was looked into)
+            if feet.iter().any(|f| (0..2).all(|k| cell.lo[k] <= f.uv[k] && f.uv[k] <= cell.hi[k])) {
+                continue;
+            }
+            if let Some(foot) = self.descend(q, uv) {
+                feet.push(foot);
+                best = nearer(best, foot);
+            }
+        }
+        Some(best)
     }
 
     /// [`Nurbs::nearest`]'s descent from the parameters `from`.
@@ -383,7 +514,7 @@ impl Nurbs {
         let box_ = self.reach();
         let clamp = |uv: [f64; 2]| [0, 1].map(|k| uv[k].clamp(box_[k][0], box_[k][1]));
         let mut uv = clamp(from);
-        let tiny = [0, 1].map(|k| 1e-14 * (box_[k][1] - box_[k][0]));
+        let within = |a: [f64; 2], b: [f64; 2], share: f64| (0..2).all(|k| (a[k] - b[k]).abs() <= share * (box_[k][1] - box_[k][0]));
         let mut d = self.derivs(uv);
         let mut f = dist2(d.point, q);
         for _ in 0..NEWTON_STEPS {
@@ -392,9 +523,10 @@ impl Nurbs {
             let (uu, uvd, vv) = (dot(d.du, d.du), dot(d.du, d.dv), dot(d.dv, d.dv));
             // Newton's step, where the Hessian of the squared distance is positive definite; else Gauss-Newton's (the
             // surface's first derivatives alone); else down the gradient
-            let step = solve_pd([[uu + dot(d.duu, r), uvd + dot(d.duv, r)], [uvd + dot(d.duv, r), vv + dot(d.dvv, r)]], g)
-                .or_else(|| solve_pd([[uu, uvd], [uvd, vv]], g))
-                .or_else(|| (uu + vv > 0.0).then(|| [g[0] / (uu + vv), g[1] / (uu + vv)]));
+            let whole = solve_pd([[uu + dot(d.duu, r), uvd + dot(d.duv, r)], [uvd + dot(d.duv, r), vv + dot(d.dvv, r)]], g);
+            let mut newton = whole.is_some();
+            let step =
+                whole.or_else(|| solve_pd([[uu, uvd], [uvd, vv]], g)).or_else(|| (uu + vv > 0.0).then(|| [g[0] / (uu + vv), g[1] / (uu + vv)]));
             let Some(mut step) = step.filter(|s| s.iter().all(|x| x.is_finite())) else { break };
             // at the reach's edge, a step out along one way is the edge's: the other way alone, Newton's along it
             // (or Gauss-Newton's)
@@ -404,7 +536,8 @@ impl Nurbs {
             }
             if let Some(k) = (0..2).find(|&k| !held[k]).filter(|_| held[0] || held[1]) {
                 let (hk, jk) = if k == 0 { (uu + dot(d.duu, r), uu) } else { (vv + dot(d.dvv, r), vv) };
-                let along = if hk > 0.0 { hk } else { jk };
+                newton = hk > 0.0;
+                let along = if newton { hk } else { jk };
                 if !(along > 0.0) {
                     break;
                 }
@@ -415,23 +548,25 @@ impl Nurbs {
             let mut next = None;
             for _ in 0..HALVINGS {
                 let to = clamp([uv[0] - t * step[0], uv[1] - t * step[1]]);
-                let p = self.point(to);
-                let fp = dist2(p, q);
+                // (the whole step is taken most often: its derivatives at once)
+                let there = (t == 1.0).then(|| self.derivs(to));
+                let fp = dist2(there.map_or_else(|| self.point(to), |d| d.point), q);
+                let last = newton && t == 1.0 && within(to, uv, LAST);
                 if fp < f {
-                    next = Some((to, fp));
+                    next = Some((to, fp, there, last));
                     break;
                 }
-                // the step no longer moves the point: nor does a shorter one
-                if to == uv {
+                // the step no longer moves the point, or comes no nearer for the rounding: nor does a shorter one
+                if last || to == uv {
                     break;
                 }
                 t *= 0.5;
             }
-            let Some((to, fp)) = next else { break };
-            let small = (to[0] - uv[0]).abs() <= tiny[0] && (to[1] - uv[1]).abs() <= tiny[1];
+            let Some((to, fp, there, last)) = next else { break };
+            let small = last || within(to, uv, 1e-14);
             uv = to;
             f = fp;
-            d = self.derivs(uv);
+            d = there.unwrap_or_else(|| self.derivs(uv));
             if small || f == 0.0 {
                 break;
             }
@@ -896,14 +1031,61 @@ mod tests {
             [[0.0, 0.0], [20.0, 0.0], [20.0, 0.05], [0.7, 0.05]].iter().flat_map(|c| [[c[0], 0.0, c[1]], [c[0], 1.0, c[1]]]).collect();
         let knots = [vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]];
         let s = Nurbs::new([3, 1], [4, 2], control, knots, &Watch::none()).unwrap();
+        let seeds = s.places().seeds;
         let mut missed = 0;
         for k in (0..90).chain(110..=200) {
             let q = s.point([k as f64 / 200.0, 0.43]);
-            let seed = s.seeds.iter().min_by(|a, b| dist2(a.1, q).total_cmp(&dist2(b.1, q))).unwrap();
+            let seed = seeds.iter().min_by(|a, b| dist2(a.1, q).total_cmp(&dist2(b.1, q))).unwrap();
             missed += usize::from(s.nearest(q, Some(seed.0)).unwrap().distance.abs() > 0.01);
             assert!(s.distance(q).abs() < 1e-7, "{k}: {}", s.distance(q));
         }
         assert!(missed > 10, "{missed}");
+    }
+
+    /// Sheets with a tight turn near an end: every point of each, over the domain and as far as it goes on past it, is found
+    /// on it. Beside the turn the seeds round the foot all lie on the farther side of it, or the foot lies past the
+    /// domain's edge where no seed is, and a descent from any seed ends at another place, thousandths off.
+    #[test]
+    fn the_nearest_point_is_found_beside_a_tight_turn() {
+        for net in [
+            [[-0.4, -1.8], [1.0, 1.2], [2.4, 1.6], [1.0, 0.8]],
+            [[-1.2, 1.4], [3.0, 1.2], [3.4, -0.6], [1.8, 1.4]],
+            [[0.4, -1.4], [0.0, -1.6], [3.4, 0.2], [5.0, 0.0]],
+        ] {
+            let control: Vec<V3> = net.iter().flat_map(|c| [[c[0], 0.0, c[1]], [c[0], 1.0, c[1]]]).collect();
+            let knots = [vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]];
+            let s = Nurbs::new([3, 1], [4, 2], control, knots, &Watch::none()).unwrap();
+            for k in 0..=220 {
+                let q = s.point([-0.05 + 1.1 * k as f64 / 220.0, 0.43]);
+                assert!(s.distance(q).abs() < 1e-6, "{net:?} at {k}: {}", s.distance(q));
+            }
+        }
+    }
+
+    /// No point of a cell lies farther from its flat piece than the cell says, nor from the piece's middle than its ball: a
+    /// cell skipped for that distance would hold the nearest point otherwise. On a saddle z = u v every cell's own middle and
+    /// its sides' lie on the flat piece, and only its corners off it.
+    #[test]
+    fn a_cell_bounds_the_surface_within_it() {
+        let line = |n: usize| [vec![0.0; n], vec![1.0; n]].concat();
+        let saddle: Vec<V3> = vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
+        let twisted: Vec<V3> = (0..16).map(|k| (f64::from(k / 4), f64::from(k % 4))).map(|(u, v)| [u, v, 0.4 * u * v - 0.1 * u * u * v]).collect();
+        let nets = [([1, 1], [2, 2], saddle, [line(2), line(2)]), ([3, 3], [4, 4], twisted, [line(4), line(4)])];
+        for (degree, count, control, knots) in nets {
+            let s = Nurbs::new(degree, count, control, knots, &Watch::none()).unwrap();
+            let places = s.places();
+            assert!(!places.cells.is_empty());
+            for (cell, ball) in places.cells.iter().zip(&places.balls) {
+                for k in 0..81 {
+                    let share = [f64::from(k / 9) / 8.0, f64::from(k % 9) / 8.0];
+                    let p = s.point([0, 1].map(|i| cell.lo[i] + share[i] * (cell.hi[i] - cell.lo[i])));
+                    let w = sub(p, ball.middle);
+                    let (from, _) = cell.nearest(w);
+                    assert!(from <= cell.off + 1e-12, "{degree:?} {:?} at {share:?}: {from:.3e} off, {:.3e} said", cell.lo, cell.off);
+                    assert!(norm(w) <= ball.reach + 1e-12, "{degree:?} {:?} at {share:?}: past its ball", cell.lo);
+                }
+            }
+        }
     }
 
     /// A long net (3000 x 2 control points) asks the watch while it is checked and made, and so do its knot lines and

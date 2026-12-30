@@ -3,8 +3,9 @@
 
 use std::fmt::{self, Display, Write as _};
 use untessellator_core::geom::*;
+use untessellator_core::hashing::HashMap;
 use untessellator_core::measurements::{Deviation, face_angle, face_distances, patch_face_angle, patch_face_distances};
-use untessellator_core::mesh::Mesh;
+use untessellator_core::mesh::{Mesh, exact_key};
 use untessellator_core::nurbs::Nurbs;
 use untessellator_core::painting::{Group, Painted, extrusion_count, patch_count, patch_kind};
 use untessellator_core::pipeline::BodyPainted;
@@ -364,13 +365,17 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
         if g.surface.is_none() && g.patch.is_none() {
             continue;
         }
+        // a patch's distances from the points asked: slow to find, and the facets round a point share it
+        let mut seen: HashMap<[u64; 3], f64> = HashMap::default();
         for &t in &g.tris {
             if mesh.degenerate[t] {
                 continue;
             }
             let (a, f) = match (&g.surface, &g.patch) {
                 (Some(s), _) => (face_angle(t, mesh, s), face_distances(t, mesh, s)),
-                (None, Some(n)) => (patch_face_angle(t, mesh, n), patch_face_distances(t, mesh, n)),
+                (None, Some(n)) => {
+                    (patch_face_angle(t, mesh, n), patch_face_distances(t, mesh, |q| *seen.entry(exact_key(q)).or_insert_with(|| n.distance(q))))
+                }
                 (None, None) => continue,
             };
             if let Some(x) = angle.get_mut(t) {
