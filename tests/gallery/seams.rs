@@ -25,8 +25,7 @@ struct Dumped {
 
 /// A gallery or annotated part: its mesh, labelled against its original STEP. A STEP that is itself a mesh has no truth.
 fn from_step(dir: &Path) -> Result<Dumped, String> {
-    let pos = stl::load(&step::mesh_path(dir).ok_or("no input.stl or input.ctm")?)?;
-    let mesh = Mesh::new(pos.clone())?;
+    let mesh = Mesh::new(stl::load(&step::mesh_path(dir).ok_or("no input.stl or input.ctm")?)?)?;
     let parsed = step::parse(&step::read_original(dir)?)?;
     if parsed.is_mesh() {
         return Err("its STEP is a mesh or has no faces (not annotated)".into());
@@ -35,7 +34,7 @@ fn from_step(dir: &Path) -> Result<Dumped, String> {
     if truth.kind.is_empty() {
         return Err("no facet lies on a face of its STEP".into());
     }
-    Ok(Dumped { pos, label: truth.label, kinds: truth.kind.iter().map(|k| k.name().to_string()).collect() })
+    Ok(Dumped { pos: mesh.positions, label: truth.label, kinds: truth.kind.iter().map(|k| k.name().to_string()).collect() })
 }
 
 /// A testdata part: `<id>.stl` and its truth file's `segOf` (each facet's face) and `truth` (each face's `type`).

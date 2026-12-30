@@ -395,7 +395,7 @@ async function open(file, kept = null, stored = false) {
   edit?.drop();
   barriers?.drop();
   keep.open(kept, stored);
-  S.file = file; S.bytes = bytes; S.corners = null; S.clouds = null; S.overlaps = null; S.sharing = []; S.whole = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null;
+  S.file = file; S.bytes = bytes; S.corners = null; S.repeated = 0; S.clouds = null; S.overlaps = null; S.sharing = []; S.whole = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null;
   S.shown = null; S.pickRay = null; S.previewError = null; S.body = null; meetReset(); meetLeave();
   $('fileName').textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
   $('fileName').title = file.name;
@@ -416,12 +416,17 @@ async function open(file, kept = null, stored = false) {
     try { out = await labRun('triangles', {}); } catch (err) { out = { error: err.message ?? String(err) }; }
     if (S.file !== file) return;
     if (out.error) S.previewError = `no preview, it cannot be read as OpenCTM (${out.error})`;
-    else S.corners = new Float32Array(out.triangles);
+    else { S.corners = new Float32Array(out.triangles); S.repeated = out.info.repeated; }
   }
   if (!S.previewError) {
     try {
-      const geo = facetsGeometry();
+      let geo = facetsGeometry();
       if (!geo.getAttribute('position')?.count) throw new Error('no triangles found in it');
+      if (!S.corners) {
+        // the facets an STL repeats left out, as the module leaves them out: one numbering
+        const { pos, repeated } = seam.once(geo.getAttribute('position').array);
+        if (repeated) { S.corners = pos; S.repeated = repeated; geo = facetsGeometry(); }
+      }
       const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: PREVIEW, flatShading: true, side: THREE.DoubleSide, roughness: 0.7 }));
       root.add(mesh);
       S.preview = mesh;
@@ -435,7 +440,7 @@ async function open(file, kept = null, stored = false) {
     }
   }
   paintButton();
-  const read = S.previewError ? `${file.name}: ${S.previewError}.` : `${file.name}: ${triangles} triangles.`;
+  const read = S.previewError ? `${file.name}: ${S.previewError}.` : `${file.name}: ${triangles} triangles${leftOut()}.`;
   if (kept) { await reopen(kept); return; }
   // straight on to the painting with the fields as they are (empty: automatic); with debug mode on, Paint + debug
   // records it instead, so nothing starts
@@ -479,8 +484,10 @@ async function reopen(o) {
   const said = store.tale(o, buildInfo, seams, failed);
   status(said.text, '', said.warn);
 }
+// the facets of the open file left out as repeats of another, said (nothing where there are none)
+const leftOut = () => (S.repeated ? `; ${S.repeated} more ${S.repeated === 1 ? 'repeats another and is' : 'repeat others and are'} left out` : '');
 // the open file's facets as a fresh geometry (each its own three corners, in the painting's order): an OpenCTM's as
-// the module read them, an STL's read here
+// the module read them, an STL's read here, or kept without the facets it repeats
 function facetsGeometry() {
   if (!S.corners) return new STLLoader().parse(S.bytes.buffer.slice(0));
   const geo = new THREE.BufferGeometry();
@@ -830,7 +837,8 @@ async function finish(out, asked, again = false) {
   const drawn = asked.seams ?? 0, shut = info.barriers, edge = (n) => `${n} seam edge${n === 1 ? '' : 's'}`;
   const seams = !drawn ? '' : shut === undefined ? `; the ${edge(drawn)} drawn not used (the classic pipeline reads no seams)`
     : `; ${edge(shut)} kept as ${shut === 1 ? 'a barrier' : 'barriers'}${shut < drawn ? ` (${drawn - shut} of the ${drawn} drawn are no edges between two facets of this mesh)` : ''}`;
-  status(faults.length ? `Painted in ${secs.toFixed(1)} s${seams}; borders: ${faults.join('; ')}.` : `Painted in ${secs.toFixed(1)} s${seams}.`, '', faults.length > 0);
+  const repeats = S.repeated ? `; the file repeats ${S.repeated} facet${S.repeated === 1 ? '' : 's'}: left out` : '';
+  status(faults.length ? `Painted in ${secs.toFixed(1)} s${seams}${repeats}; borders: ${faults.join('; ')}.` : `Painted in ${secs.toFixed(1)} s${seams}${repeats}.`, '', faults.length > 0 || S.repeated > 0);
 }
 // the painting, at the fields' tolerances and the pipeline asked for
 async function paint() {

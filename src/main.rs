@@ -26,6 +26,7 @@ the rest no surface), each region holding its facets within a tolerance of its o
 pipeline (--classic: the classic one), and writes:
   <dir>/<name>.glb    the part, one coloured node per face group (any glTF viewer)
   <dir>/<name>.json   every group's type, surface parameters and fit quality
+A facet the file repeats (the same corners, the same way round) is left out, and how many is said as a warning.
 
 Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 4 the STEP file no valid solid (not
 written), 130 cancelled.

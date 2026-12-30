@@ -187,7 +187,7 @@ fn alone(mesh: &Mesh, facets: &[usize], options: &Options, watch: &Watch) -> Res
         positions.extend_from_slice(mesh.positions.get(t * 9..t * 9 + 9).unwrap_or(&[]));
     }
     watch.check()?;
-    let part = Mesh::new_watched(positions, watch)?;
+    let part = Mesh::part(positions, watch)?;
     let barriers = match options.barriers {
         Some(b) => Some(b.within(mesh, &part, facets, watch)?),
         None => None,
@@ -577,7 +577,7 @@ pub fn unpainted(mesh: Mesh, settings: Settings, bodies: Vec<Told>, watch: &Watc
             positions.extend_from_slice(corners);
         }
         watch.check()?;
-        let mut own = Mesh::new_watched(positions, watch)?;
+        let mut own = Mesh::part(positions, watch)?;
         if !(on_rel.is_finite() && on_rel > 0.0 && on_rel <= measurements::MAX_TOL) {
             return Err(Error::Refused(format!("a body's tolerance {on_rel} x its diagonal")));
         }
@@ -735,11 +735,9 @@ pub fn solids_checked(u: &Untessellated, budget: f64, watch: &Watch) -> Result<V
         let body = apart.get(k);
         let mesh = body.map_or(&u.mesh, |b| &b.mesh);
         for (brep, mut triangles) in brep.into_bodies(mesh, watch)? {
-            // its facets as the whole mesh numbers them
-            if let Some(b) = body {
-                for t in watch.watched(&mut triangles) {
-                    *t = b.facets.get(*t).copied().unwrap_or(*t);
-                }
+            // its facets as the caller numbered them: a body's own first as the whole mesh does
+            for t in watch.watched(&mut triangles) {
+                *t = u.mesh.given(body.and_then(|b| b.facets.get(*t).copied()).unwrap_or(*t));
             }
             solids.push(super::Reconstruction { brep, tolerance: mesh.exact(), triangles, checked });
         }

@@ -28,6 +28,9 @@ let painted = untessellator_core::painting::painted(&mesh, &regions, &watch)?;
 let solid = untessellator_core::brep::build(&mesh, &painted)?; // and untessellator_export::step::write(&solid, name)
 ```
 
+A facet given twice (the same corners, the same way round) is left out of the mesh: `mesh.repeated` counts them, the watch
+is told a note, and `mesh.given(t)` is facet `t`'s number in `positions`.
+
 `untessellator_core::reconstruct(positions, triangles, tolerance)` does all of it for a mesh given as points and
 triangles (`reconstruct_watched` with a watch), as the command line does with `--tol`, `--bodies` and `--solid`: the NG
 flow, then the solid checked as it is built. It gives a solid a body, each with its own tolerance, its triangles and

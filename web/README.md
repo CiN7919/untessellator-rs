@@ -451,7 +451,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     the Edit state's **bucket** stops at them; a brush stroke is one region whatever seams cross it, the Manual
     pipeline's walks read none, and the classic pipeline reads none (the status says so). Seams drawn or changed after
     a painting take effect with the next Paint or bucket fill. The module takes them as pairs of facets, one pair an
-    edge (`seams(count)`, a buffer of two u32 each; `window.untessellatorBarriers.pairs()` gives them);
+    edge (`seams(count)`, a buffer of two u32 each; `window.untessellatorBarriers.pairs()` gives them). A facet's number
+    is its place in the preview, which leaves out the facets a file repeats (`once` in `seam.js`) as the core does, and
+    the status says how many;
     `window.untessellatorBarriers.edges()` gives the creases and the seams as mesh edges, each its facets and their
     sides.
 - `brep.js`: the B-rep state (above), a module app.js imports (in the one-file page, through its import map).

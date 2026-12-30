@@ -18,7 +18,8 @@ pub struct Barriers {
 }
 
 impl Barriers {
-    /// The barriers of `mesh` between the two facets of each of `pairs`. A pair that shares no edge of the mesh (no
+    /// The barriers of `mesh` between the two facets of each of `pairs`, by the mesh's own numbers (`Mesh::given` has those
+    /// of the facets it was made of: the same, unless some were left out). A pair that shares no edge of the mesh (no
     /// neighbours, no facets of it, one facet twice) shuts nothing; one given twice counts once ([`Barriers::edges`]).
     ///
     /// # Errors
