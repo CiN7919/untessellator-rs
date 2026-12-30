@@ -408,6 +408,13 @@ impl Cx<'_> {
             // passes through q, so (p − q)·n = 0 and ∬ p·n_f dA = q·VA. Both hold on the nappe the cone's radius
             // grows on; a face reaching the other is refused. Its loops' turns round the axis, ∮ du / 2π, do not
             // cancel where the face holds the apex.
+            // What the loops are off the cone by (an edge is placed only to the tolerance) goes into that area over
+            // sin α, and into the flux over tan α again: a cone all but a cylinder, its apex kilometres away, was
+            // measured percents off. So a face whose loops keep clear of the axis is measured as a cylinder's is, in
+            // the chart (u, z), z along the axis from the point c level with the face and ρ(z) = ρ_c + z tan α: the
+            // area form ρ / cos α dz du is dω of ω = −z (ρ_c + ½ z tan α) / cos α du, smooth but at the axis, where the
+            // face's turns cancel. Then A = σ ∮ ω, what the loops are off by not grown, and with q = c − ρ_c / tan α a
+            // and VA·a = −σ A sin α, q·VA = c·VA + σ ρ_c cos α A.
             Surface::Cone { frame, radius, half_angle } => {
                 let alpha = *half_angle;
                 if !(alpha > 0.0 && alpha < PI / 2.0) {
@@ -424,10 +431,8 @@ impl Cx<'_> {
                         return Err("it reaches the cone's other nappe".into());
                     }
                 }
-                let s = self.around(&all, &|p, d| half(lp.centre, p, d, 0.0, 0.0, 0.0))?;
-                let area = positive(-sg * dot(va(&s), a) / alpha.sin())?;
-                // the turns round the axis, for the box alone: a loop through the apex (where du has no limit, and
-                // its integral does not settle) has the apex on the face
+                // the turns round the axis: a loop through the apex (where du has no limit, and its integral does not
+                // settle) has the apex on the face
                 let turns = self.around(&all, &|p, d| {
                     let (x, y, _) = coords(sub(p, q), e1, e2, a);
                     let (dx, dy, _) = coords(d, e1, e2, a);
@@ -438,6 +443,31 @@ impl Cx<'_> {
                     half_more(lp.centre, p, d, du, 0.0, 0.0, more)
                 });
                 let inner = if turns.map_or(true, |t| t[3].abs() > PI) { vec![q] } else { vec![] };
+                // the loops' reach along the axis from the face's level, and the nearest they come to it
+                let level = dot(sub(lp.centre, q), a);
+                let (mut along, mut near) = (0.0f64, f64::INFINITY);
+                for &(e, _) in &lp.uses {
+                    for &p in self.samples.get(e).map(Vec::as_slice).unwrap_or_default() {
+                        let (x, y, z) = coords(sub(p, q), e1, e2, a);
+                        (along, near) = (along.max((z - level).abs()), near.min(x.hypot(y)));
+                    }
+                }
+                // du grows what the loops are off by as z / ρ, the apex as 1 / sin α: the less of the two
+                if inner.is_empty() && along * alpha.sin() < near {
+                    let (c, rc) = (add(q, scale(a, level)), level * alpha.tan());
+                    let s = self.around(&all, &|p, d| {
+                        let (x, y, z) = coords(sub(p, c), e1, e2, a);
+                        let (dx, dy, _) = coords(d, e1, e2, a);
+                        let rho2 = x * x + y * y;
+                        let w = -z * (rc + 0.5 * z * alpha.tan()) / alpha.cos() * (x * dy - y * dx) / rho2;
+                        // over ρ, the coordinates' rounding (that of p and c) grows by |p − c| / ρ
+                        half_more(lp.centre, p, d, w, 0.0, 0.0, w.abs() * (norm(p) + norm(c)) / rho2.sqrt())
+                    })?;
+                    let area = positive(sg * s[3])?;
+                    return Ok(FaceSum { area, flux: dot(c, va(&s)) + sg * rc * alpha.cos() * area, inner });
+                }
+                let s = self.around(&all, &|p, d| half(lp.centre, p, d, 0.0, 0.0, 0.0))?;
+                let area = positive(-sg * dot(va(&s), a) / alpha.sin())?;
                 Ok(FaceSum { area, flux: dot(q, va(&s)), inner })
             }
             Surface::Sphere { frame, radius } => self.sphere(frame.origin, *radius, sg, lp, &all),
