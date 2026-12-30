@@ -1138,6 +1138,17 @@ pub fn fit(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch) -> Result<Pat
     fit_stepped(mesh, facets, tol, false, true, SOLVER_STEPS, MAX_UNKNOWNS, watch)
 }
 
+/// [`fit`] without the last of it, the net tightened and evened: whether one surface holds the facets, for a caller that
+/// asks it of many sets of them and fits the one it keeps again. On a net of `most` control points at the most.
+pub(super) fn held(mesh: &Mesh, facets: &[usize], tol: f64, most: usize, watch: &Watch) -> Result<Patch, Refused> {
+    fit_stepped(mesh, facets, tol, false, false, SOLVER_STEPS, most.min(MAX_UNKNOWNS), watch)
+}
+
+/// [`fit`] on a net of `most` control points at the most, refused where that many do not hold the facets.
+pub(super) fn fit_within(mesh: &Mesh, facets: &[usize], tol: f64, most: usize, watch: &Watch) -> Result<Patch, Refused> {
+    fit_stepped(mesh, facets, tol, false, true, SOLVER_STEPS, most.min(MAX_UNKNOWNS), watch)
+}
+
 /// The most unknowns a fit of `vertices` may take, and whether that is `most` (rather than half the vertices, and at
 /// least one span each way).
 fn cap(vertices: usize, most: usize) -> (usize, bool) {

@@ -34,6 +34,7 @@ mod loop_ng;
 mod outline_ng;
 #[cfg(test)]
 mod patch_tests;
+mod patches_ng;
 mod proof_ng;
 mod retake_ng;
 mod spread_ng;
@@ -43,6 +44,7 @@ pub(crate) use explore_ng::HOLD_TIMES;
 pub use explore_ng::{ExplorerNg, PHASES as EXPLORER_NG_PHASES};
 pub use likeness_ng::{Across, LIKE_LEAST, LikeGroup, Likeness, Perimeter, ROUGH_LEAST, across, likeness};
 pub use loop_ng::{region_tol, surfaces_ng, surfaces_ng_over};
+pub use patches_ng::patches;
 
 /// A painted region: its surface, the facets it holds (sorted), the tolerance (model units) it holds them within, and
 /// whether it is kept as it was taken (a plane the plane detection found: no pass fits it again).

@@ -152,8 +152,8 @@ if [[ -z $only ]]; then
   step "clippy, every warning an error (SolidCraft's lints: [workspace.lints] in Cargo.toml)"
   cargo clippy --release --workspace --all-targets -- -D warnings
 
-  tests "unit (every crate), fitters, validator, solids, memory, patches, zstd STEP, the CLI's STEP gate" 120 \
-    --workspace --lib --test fits --test explore --test validate --test brep --test memory --test patch --test gallery \
+  tests "unit (every crate), fitters, validator, solids, memory, patches, freeform faces, zstd STEP, the CLI's STEP gate" 120 \
+    --workspace --lib --test fits --test explore --test validate --test brep --test memory --test patch --test freeform --test gallery \
     --test step_gate --
   tests "steps: the painting's decisions played back, exploring's order (the steps feature)" 120 --features steps --test steps --test explore --
 

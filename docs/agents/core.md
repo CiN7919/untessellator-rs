@@ -45,6 +45,8 @@ A workspace (see README, Crates); keep each to its part:
   region has, the best group's first, each region taking back facets of its own from a looser one (`painting/retake_ng.rs`)
   and claiming some on its border (`painting/claim_ng.rs`); no game, planes or passes. Its walks step across no edge the caller shut
   (`painting::Barriers`, `painting/barrier_ng.rs`, given by `pipeline::Options::barriers`; the classic flow reads none).
+  With `pipeline::Options::patches` (off by default) the freeform faces are read before it (`painting::patches`,
+  `painting/patches_ng.rs`, step `4.0`) and their facets held; the module's header has its steps.
 - `pipeline::Options::bodies` (off by default; the CLI's `--bodies`): a solid of several bodies (`brep::bodies`,
   asked only of a mesh not in one piece, `brep::in_one_piece`) is painted body by body, each body's facets a mesh of
   their own through steps 1 to 6 (step 0 and its `0.1`.. round them), then the paintings joined into one of the

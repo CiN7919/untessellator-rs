@@ -81,8 +81,10 @@ Linear extrusions (RFC 0007) are made by hand alone too, and tested as patches a
 direction and the profile found, what is no extrusion refused), `tests/brep.rs`'s `a_box_with_an_extruded_top_is_a_solid`,
 `an_extrusion_…` in `tests/watch.rs` and `tests/memory.rs`, and the web crate's `an_extrusion_…`.
 
-Patches (B-spline faces made by hand, RFC 0005) are no part of the baselines either: no flow makes one, so every set
-paints none and its outputs are those from before them. They are held by tests on meshes made in the tests:
+Patches (B-spline faces made by hand, or read from the facets when asked for, RFC 0005) are no part of the baselines
+either: by default no flow makes one, so every set paints none and its outputs are those from before them. The reading has
+`tests/freeform.rs`, on parts made there whose every facet's face is known, and `patches_read_…` in `tests/watch.rs` and
+`tests/memory.rs`. The rest is held by tests on meshes made in the tests:
 `nurbs.rs`'s own (the basis, known surfaces, `nearest`), `tests/patch/` (the space at barriers and creases, fits
 within the tolerance, guides, extrusions, on the freeform faces of `untessellator_shapes::faces` too) and, for what only
 the core reaches (the net's cap, refusals, the map laid by hand), its `patch/tests.rs`, the painting's and the export's report test (a patch's group reported and

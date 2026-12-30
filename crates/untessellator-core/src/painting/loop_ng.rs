@@ -29,7 +29,7 @@ pub fn region_tol(v: &Region, mesh: &Mesh, watch: &Watch) -> f64 {
 }
 
 /// The tolerance of a region whose farthest corner lies `worst` off its surface (region_tol).
-fn tol_of(worst: f64, mesh: &Mesh) -> f64 {
+pub(super) fn tol_of(worst: f64, mesh: &Mesh) -> f64 {
     clamped(WIDEN_MARGIN * worst, mesh.exact(), SHORT_REACH * mesh.exact())
 }
 

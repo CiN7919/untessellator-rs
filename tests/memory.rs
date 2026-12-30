@@ -764,6 +764,49 @@ fn an_extrusion_is_counted() {
     }
 }
 
+/// The freeform faces read from the facets (painting::patches) on a sheet of 7200 facets with a crease: the ledger follows
+/// the heap, at its peak it gives what it gives with no quota, and below it it stops over the quota.
+#[test]
+fn patches_read_are_counted() {
+    let _alone = alone();
+    let n = 60;
+    let at = |i: usize, j: usize| {
+        let (x, y) = (40.0 * i as f64 / n as f64, 30.0 * j as f64 / n as f64);
+        [x, y, 5.0 * (0.05 * x).sin() * (0.07 * y + 0.2).sin() + 0.002 * x * y - 0.25 * (x - 20.0).max(0.0)].map(|x| f64::from(x as f32))
+    };
+    let mut flat = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            for tri in [[at(i, j), at(i + 1, j), at(i, j + 1)], [at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]] {
+                flat.extend(tri.iter().flatten());
+            }
+        }
+    }
+    let m = Mesh::new(flat).unwrap();
+    let run = |w: &Watch| {
+        let found = painting::patches(&m, FaceTol::ChordAtLeast(5e-5 * m.diagonal), None, w)?;
+        Ok(found.iter().map(|p| (p.facets.len(), p.surface.control().len())).collect::<Vec<_>>())
+    };
+    let start = NOW.load(Relaxed);
+    PEAK.store(start, Relaxed);
+    let watch = Watch::none();
+    let plain = run(&watch).unwrap();
+    let real = PEAK.load(Relaxed) - start;
+    let ledger = watch.peak();
+    assert_eq!(plain.iter().map(|p| p.0).collect::<Vec<_>>(), [m.count / 2; 2]);
+    let ratio = real as f64 / ledger as f64;
+    println!("patches read: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+    assert!((0.5..=2.0).contains(&ratio), "the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+    assert_eq!(run(&Watch::none().with_quota(ledger)).unwrap(), plain);
+    for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+        let quota = (ledger as f64 * share) as usize;
+        match run(&Watch::none().with_quota(quota)) {
+            Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{used} held, quota {q}"),
+            other => panic!("quota {quota} of a peak {ledger}: {other:?}"),
+        }
+    }
+}
+
 /// A solid with patches (a box whose top is two patches across a seam): the solid built (brep::build_watched), its
 /// faults (Brep::faults) and its borders judged against the patches (brep::conflicts_located): each one's ledger
 /// follows the heap, at its peak it gives what it gives with no quota, and below it it stops over the quota.
