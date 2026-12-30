@@ -78,7 +78,8 @@ pub(crate) struct Opened {
 }
 
 /// The mesh of `data` at the flow's tolerances (its steps 1 and 2, each where none is given: the bends, then the
-/// tolerance game). For manual painting and the Edit state from the input (edit.rs).
+/// tolerance game). A point tolerance given, the face tolerance is the NG flow's (pipeline::face_floor), whichever explorer
+/// then walks. For manual painting and the Edit state from the input (edit.rs).
 pub(crate) fn opened(data: &[u8], tol: Option<f64>, face: Option<f64>) -> Result<Opened, String> {
     let watch = Watch::none();
     let mut mesh = mesh_of(data)?;
@@ -95,7 +96,7 @@ pub(crate) fn opened(data: &[u8], tol: Option<f64>, face: Option<f64>) -> Result
                 from_bends = true;
             }
             if face.is_none() {
-                settings.face_floor = Some(floor.max(mesh.exact()));
+                settings.face_floor = Some(pipeline::face_floor(floor, &mesh, tol.is_some(), pipeline::Flow::Ng));
             }
         }
     }
@@ -356,6 +357,21 @@ pub(super) mod tests {
         manual_reset();
         assert_eq!(manual_explore(0.0, 0, 0), 0);
         assert_eq!(state().manual.len() / 4, first);
+    }
+
+    /// With a point tolerance given, a mesh opened to be painted by hand has the tolerances the NG flow paints it with: the
+    /// face tolerance no tighter than the walk's hold limit, not the point tolerance itself.
+    #[test]
+    fn opened_at_a_tolerance_given_it_has_the_ng_flow_s() {
+        let stl = std::fs::read("../../testdata/strip-fillet-C.stl").expect("a part");
+        for tol in [0.02, 0.05] {
+            let options = pipeline::Options { tol: Some(tol), flow: pipeline::Flow::Ng, ..Default::default() };
+            let flow = pipeline::untessellate(mesh_of(&stl).expect("a mesh"), &options, &Watch::none()).expect("painted");
+            let by_hand = opened(&stl, Some(tol), None).expect("opened");
+            assert_eq!(by_hand.said, pipeline::tolerances(&flow.mesh, &flow.settings));
+            assert_eq!((by_hand.mesh.exact(), by_hand.settings.face_floor), (flow.mesh.exact(), flow.settings.face_floor));
+            assert!(by_hand.settings.face_floor.is_some_and(|f| f > by_hand.mesh.exact()), "{}", by_hand.said);
+        }
     }
 
     /// A plane running into a round of fine chords tangent to it, as a binary STL: the first of them lie within the
