@@ -57,6 +57,10 @@ pub struct Options<'a> {
     pub barriers: Option<&'a painting::Barriers>,
     /// Each body of a solid of several painted on its own ([`untessellate`]): by default the mesh is painted whole.
     pub bodies: bool,
+    /// The freeform faces, those bent both ways as no elementary surface is, are read from the facets before the NG flow
+    /// paints the others (painting::patches); by default none is, and such a face is painted in the many pieces elementary
+    /// surfaces hold. The classic flow reads none.
+    pub patches: bool,
 }
 
 /// What the flow made.
@@ -757,6 +761,20 @@ pub fn face_floor(floor: f64, mesh: &Mesh, given: bool, flow: Flow) -> f64 {
     floor.max(held * mesh.exact())
 }
 
+/// The facets the patches `found` hold, as painting::surfaces_ng_over takes them: each one's patch, usize::MAX none.
+fn held(mesh: &Mesh, found: &[painting::Patched], watch: &Watch) -> Result<Vec<usize>, Error> {
+    let mut of = vec![usize::MAX; mesh.count];
+    for (i, p) in found.iter().enumerate() {
+        for &t in watch.watched(&p.facets) {
+            if let Some(o) = of.get_mut(t) {
+                *o = i;
+            }
+        }
+    }
+    watch.check()?;
+    Ok(of)
+}
+
 /// Steps 1 to 6 on one mesh ([`untessellate`]). `solid`: the mesh is known to be one (told with its bodies), so
 /// step 3 does not check it again.
 fn whole(mut mesh: Mesh, options: &Options, solid: bool, watch: &Watch) -> Result<Untessellated, Error> {
@@ -817,17 +835,35 @@ fn whole(mut mesh: Mesh, options: &Options, solid: bool, watch: &Watch) -> Resul
 
     // 4. The regions: each a surface and the facets it holds (the painter's stages, 4.1 .., in painting.rs)
     let step = watch.begin("4", "regions");
+    let mut kept = watch.charge("the patches found");
+    let mut patches: Vec<painting::Patched> = Vec::new();
     let regions = match options.flow {
         Flow::Classic => painting::surfaces_set(&mesh, watch, &settings)?,
         Flow::Ng => {
-            painting::surfaces_ng(&mesh, settings.face_tol(), painting::ExplorerNg { overlap: settings.overlap, barriers: options.barriers }, watch)?
+            let explorer = painting::ExplorerNg { overlap: settings.overlap, barriers: options.barriers };
+            if options.patches {
+                let step = watch.begin("4.0", "freeform faces");
+                patches = painting::patches(&mesh, settings.face_tol(), options.barriers, watch)?;
+                let facets: usize = patches.iter().map(|p| p.facets.len()).sum();
+                // (and with any, which of them each facet of the mesh is held by)
+                let by = if patches.is_empty() { 0 } else { mesh.count };
+                kept.set(patches.iter().map(|p| size_of_val(p) + p.surface.bytes()).sum::<usize>() + (facets + by) * size_of::<usize>());
+                watch.check()?;
+                step.done(|| format!("{} patches of {facets} facets", patches.len()));
+            }
+            if patches.is_empty() {
+                painting::surfaces_ng(&mesh, settings.face_tol(), explorer, watch)?
+            } else {
+                painting::surfaces_ng_over(&mesh, settings.face_tol(), explorer, &held(&mesh, &patches, watch)?, watch)?
+            }
         }
     };
     step.done(|| format!("{} regions", regions.len()));
 
     // 5. The painting: each facet given to one group, the regions' surfaces as they hold them
     let step = watch.begin("5", "painting");
-    let painted = painting::painted(&mesh, &regions, watch)?;
+    let painted = painting::painted_with(&mesh, &regions, &patches, watch)?;
+    drop((patches, kept));
     step.done(|| {
         let c = type_counts(&painted.groups);
         format!(

@@ -691,6 +691,32 @@ fn a_patch_stops_when_told() {
     });
 }
 
+/// The freeform faces read from the facets (painting::patches: the flat pieces, the edges' readings, the tree, the pieces,
+/// their joining, the fits) on a sheet of 3200 facets with a crease: stopped at any ask it is cancelled, soon.
+#[test]
+fn patches_read_stop_when_told() {
+    let n = 40;
+    let at = |i: usize, j: usize| {
+        let (x, y) = (40.0 * i as f64 / n as f64, 30.0 * j as f64 / n as f64);
+        [x, y, 5.0 * (0.05 * x).sin() * (0.07 * y + 0.2).sin() + 0.002 * x * y - 0.25 * (x - 20.0).max(0.0)].map(|x| f64::from(x as f32))
+    };
+    let mut flat = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            for tri in [[at(i, j), at(i + 1, j), at(i, j + 1)], [at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]] {
+                flat.extend(tri.iter().flatten());
+            }
+        }
+    }
+    stops_at_any_ask("patches read", 10, &|w| {
+        // (a mesh keeps the fits made on it: a new one each time, so each run asks as often)
+        let m = Mesh::new(flat.clone()).unwrap();
+        painting::patches(&m, FaceTol::ChordAtLeast(5e-5 * m.diagonal), None, w).map(|e| {
+            assert_eq!(e.iter().map(|p| p.facets.len()).collect::<Vec<_>>(), [m.count / 2; 2]);
+        })
+    });
+}
+
 /// A linear extrusion's fit (patch::fit_extruded: the region, the walk along its profile, the solves, the feet) on a
 /// wave of 7200 facets skew to its grid: stopped at any ask it is cancelled, soon.
 #[test]

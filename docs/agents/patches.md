@@ -4,8 +4,9 @@ Read before changing `patch/`, `nurbs.rs` or what uses them. The rules that alwa
 
 ## Patches: B-spline faces made by hand
 
-A face that is none of the five kinds can be painted by hand as a patch (RFC 0005; the page's Edit, Add patch). No
-pipeline and no command-line flag makes one.
+A face that is none of the five kinds can be painted by hand as a patch (RFC 0005; the page's Edit, Add patch). By default
+no pipeline makes one; asked to (`Options::patches`, `--patches`), the NG pipeline reads them from the facets before it
+paints (`painting/patches_ng.rs`, RFC 0005, section 13), and fits each with `patch::held` and `patch::fit_within`.
 - `nurbs.rs`: `Nurbs`, a clamped, non-rational tensor-product B-spline surface (degree 3 x 3 as fitted), made only
   from numbers `formed` accepts (`Nurbs::new`), its fields private. Its point, derivatives, normal; `nearest` (Newton
   from a start given or from its seeds, a grid made with it; bounded, so it needs no watch), hence `distance` and

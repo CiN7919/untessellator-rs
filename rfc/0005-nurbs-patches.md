@@ -2,7 +2,8 @@
 
 - Status: approved 2026-12-22; implemented 2026-12-22 in the six stages of section 9. Section 11 says what it
   leaves: no flow or flag makes a patch, no closed or periodic patch, no meeting curve for a patch in Surfaces, a
-  fixed fairing weight, and a parametric fit where a geometric one would need smaller nets.
+  fixed fairing weight, and a parametric fit where a geometric one would need smaller nets. Section 13 (read from the
+  facets, asked for) added 2026-12-30.
 - Depends on: the barriers drawn by hand (`painting::Barriers`, the page's Barriers state), the Edit state
   (`web/wasm/src/edit.rs`, `web/edit.js`), the solid (`brep.rs`) and its STEP (`untessellator-export`).
 - Touches: new `nurbs.rs` and `patch.rs` in the core; `painting.rs` (`Group`, `painted`), `measurements.rs`,
@@ -18,7 +19,7 @@ blade) is painted as slivers of cylinders and cones, or not at all, and the soli
 see where such a face ends. With the seams they draw as barriers, the face is a space the barriers and the creases
 close: one click should make it one face on one surface.
 
-Manual only in this round: no pipeline and no command-line flag makes a patch.
+Manual only in this round: no pipeline and no command-line flag makes a patch (since then: section 13).
 
 ## 2. What the user does
 
@@ -344,7 +345,7 @@ All on meshes made in the tests; `testdata/` and the collections are not touched
 
 ## 11. Not in this round
 
-- No pipeline and no command-line flag makes a patch.
+- No pipeline and no command-line flag makes a patch (since then, asked for: section 13).
 - Two patches across a seam meet within the tolerance, not tangent to each other by construction.
 - No closed or periodic patch: a face all round a tube is refused, to be cut with a seam.
 - Surfaces draws no meeting curve for a pair with a patch; B-rep shows the solid's edges.
@@ -371,3 +372,33 @@ All on meshes made in the tests; `testdata/` and the collections are not touched
 - **SolidCraft's copy of the core** (`mesh-fit`): `Group`'s new field and `FaceSurface`'s new variant break its
   exhaustive matches at the next copy.
 - **Other readers of STEP.** Our checker passes the file; a real import is tried only where a modeller is at hand.
+
+## 13. Read from the facets (`painting::patches`, `--patches`)
+
+A mould, a pot, a grip or a blade is mostly freeform. Painted with the five kinds alone, each such face comes out in the
+hundreds of small pieces of tori and cones that hold it within the tolerance. Asked for (`pipeline::Options::patches`; the
+command line's `--patches`; off by default, and the classic pipeline has none), the NG pipeline reads these faces from the
+facets before it paints anything (step `4.0`), holds their facets, and paints the others.
+
+- **A face ends where the surface stops going on smoothly.** Over each edge one cubic is laid through the vertices round it.
+  How far they lie off it, beside how far the mesh bends there, is next to nothing inside a face. It jumps where one face goes
+  over into another, also where the two are tangent, as a round is to the walls beside it, and no edge shows.
+- **The steps** (the module's header has them): the reading of each edge; the flat pieces left out; the facets joined into a
+  tree, the smoothest border first; from its tops down, the largest parts one patch holds; the strips and slivers between
+  them given to a piece beside them whose surface holds them; each patch fitted once more, closer.
+- **What elementary surfaces hold stays the painter's.** A part of the tree they hold to the mesh's own precision is left to
+  it, whole; so is a piece one of them holds. So is a part where a hundredth of the area lies on elementary faces as exactly
+  as the file can say (each of 50 facets or more, or of 6 with a border round it): a freeform face comes that near to a
+  torus or a cone only over a few facets.
+- **A patch says something of its face** only where its net has no more control points than the face has facets. A piece of
+  fewer is left to the painter.
+- **What it does not read:** a face closed on itself in one piece (it comes in two or more, as no patch closes); a face of a
+  few facets; a coarse mesh, whose bends between facets look like borders.
+- **How closely.** The corners are held as any fitted region's are: within 2.5 times what the mesh's own precision asks, however
+  wide the face tolerance. The face tolerance says only how far the surface may wave between them; one set by hand holds the
+  middles of the edges as well.
+- **Still open: between far corners.** A patch is held to the facets' corners alone. On a few long facets (a strip 1.6 mm wide
+  with walls of 300 mm and a round between them, read at a loose tolerance) one surface can pass through every corner and
+  still leave the facets far off between them. Such a patch is not told from a good one yet. Only this is seen to: a facet
+  with a corner that is not found again on the patch, its nearest point there farther than the tolerance, goes back to the
+  painter, and the whole patch where a tenth of its area would.

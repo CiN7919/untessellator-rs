@@ -67,6 +67,9 @@ Options:
                     With --solid each body's solid is built on its own too, at its own tolerance, and the file
                     holds them all, its tolerance the widest of theirs. A mesh in one piece, of one body, or no
                     solid is painted whole
+  --patches         not with --classic: the freeform faces, those bent both ways as no elementary surface is, are read
+                    from the facets first, each one group on a B-spline surface; by default such a face is painted
+                    in the many pieces that tori, cones and cylinders hold within the tolerance
   --classic         the classic pipeline: the tolerance game, plane detection, then the regions passes (the one the
                     CI gate and the tests run). --passes, --tol-rounds and --no-planes are its alone
   --passes <n>      with --classic: at most n regions passes: the first fill, then passes reclaiming neighbours while one makes
@@ -102,7 +105,7 @@ fn main() -> ExitCode {
     let mut allow_invalid = false;
     let mut brep_check = true;
     let mut budget: Option<f64> = None;
-    let mut bodies = false;
+    let (mut bodies, mut patches) = (false, false);
     let mut tol: Option<f64> = None;
     let mut memory: Option<usize> = None;
     let mut settings = painting::Settings::default();
@@ -163,6 +166,10 @@ fn main() -> ExitCode {
                 }
             }
             "--bodies" => bodies = true,
+            "--patches" => {
+                patches = true;
+                ng_only = Some(args[i].clone());
+            }
             "--no-planes" => settings.planes = false,
             "--ng" => flow = pipeline::Flow::Ng,
             "--classic" => flow = pipeline::Flow::Classic,
@@ -253,7 +260,7 @@ fn main() -> ExitCode {
             std::process::exit(i32::from(CANCELLED));
         }
     });
-    let options = pipeline::Options { tol, settings, solid, flow, barriers: None, bodies };
+    let options = pipeline::Options { tol, settings, solid, flow, barriers: None, bodies, patches };
     let result = run(
         &input,
         out_dir.as_deref(),

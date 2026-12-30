@@ -172,7 +172,7 @@ pub fn paint_ng(
     let budget = super::work::budget(triangles).map(super::work::Budget::start);
     let spent = || budget.as_ref().is_some_and(|b| b.spent());
     let watch = Watch::new(&spent, &|_| {}).with_quota(default_quota(triangles));
-    let options = Options { tol, settings: Default::default(), solid: false, flow: Flow::Ng, barriers: None, bodies: false };
+    let options = Options { tol, settings: Default::default(), solid: false, flow: Flow::Ng, barriers: None, bodies: false, patches: false };
     let done = untessellate(mesh, &options, &watch).map_err(|e| match (&e, &budget) {
         (Error::Cancelled, Some(b)) => b.why(triangles),
         _ => e.to_string(),
