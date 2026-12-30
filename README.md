@@ -13,7 +13,7 @@ desktop with other work beside it, so approximate.
 | [wing](examples/wing) | a wing section (NACA 2415) | 267 faces, 0.56 s | 4 faces, 0.21 s | `--extrusions` |
 | [00000206_000](examples/00000206_000) | a plinth of the annotated set (picture only) | 626 faces, 1.82 s | 271 faces, 0.93 s | `--extrusions` |
 | [fender](examples/fender) | a fender's bracket, 268 of its 3679 facets repeats of others | 328 groups, 0.83 s | 92 groups, 0.88 s | repeated facets |
-| [pot](examples/pot) | a pot of 215 777 facets, its walls curved both ways | 3351 groups, 102 s | 423 groups, 71 s | `--patches` |
+| [pot](examples/pot) | a pot of 215 777 facets, its walls curved both ways | 3351 groups, 77 s | 423 groups, 26 s | `--patches` |
 
 Faces are the solid's; every solid above is closed and valid. The fender and the pot are painted only: both meshes are
 open, so no solid is made of them.
@@ -24,7 +24,7 @@ open, so no solid is made of them.
   they become B-spline surfaces, most of them one each: 40 of the groups cover 99 % of the pot. 300 of the 423 groups are left in its four small inner
   bottom corners (0.2 % of the area), where the mesh folds back on itself, and 60 round the hole in the bottom.
   `pot-below.png` shows it from below, `pot-close.png` a corner close up,
-  `pot-inside.png` and `pot-floor.png` the inside and the floor. Its times are one run each so far.
+  `pot-inside.png` and `pot-floor.png` the inside and the floor.
 
 To repeat one: `untessellator examples/wing/wing.stl --solid --extrusions -o out`, or
 `untessellator examples/pot/pot.stl --patches -o out`. Each option is in its own pull request:
