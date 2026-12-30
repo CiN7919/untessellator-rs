@@ -41,7 +41,7 @@ use super::super::geom::{V3, add, cross, dot, norm, normalize, perp, scale, sub}
 use super::super::hashing::HashMap;
 use super::super::mesh::Mesh;
 use super::super::watch::{Charge, Error, Watch, map_bytes, vec_bytes};
-use super::chart::{Chart, Map, Poly, lift};
+use super::chart::{Chart, Map, Poly, lift, runs};
 use super::curves::{Bbox, SAMPLES, anchored, at, breaks, param, run, tolerance, wrap};
 use super::params::Feet;
 use super::surfaces::{apex, bend, meet, off, polar, poles, segment_distance};
@@ -838,9 +838,10 @@ impl<'a> Ck<'a> {
                 lo = [lo[0].min(q[0]), lo[1].min(q[1])];
                 hi = [hi[0].max(q[0]), hi[1].max(q[1])];
             }
-            bytes += vec_bytes(&pts) + vec_bytes(&space) + vec_bytes(&edge);
+            let runs = runs(&pts, wind, watch);
+            bytes += vec_bytes(&pts) + vec_bytes(&space) + vec_bytes(&edge) + vec_bytes(&runs);
             held.set(bytes);
-            polys.push(Poly { bound: li, pts, space, edge, wind, at: ps[0], extent: extent(&ps, watch), lo, hi });
+            polys.push(Poly { bound: li, pts, space, edge, wind, at: ps[0], extent: extent(&ps, watch), lo, hi, runs });
         }
         // the turns round the surface: a loop winding round with no partner winding back bounds nothing; a cone's
         // loop winding round its apex has the apex for a partner where a vertex loop gives it

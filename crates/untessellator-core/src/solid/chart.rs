@@ -226,6 +226,26 @@ pub(super) struct Poly {
     /// The box round its points.
     pub(super) lo: [f64; 2],
     pub(super) hi: [f64; 2],
+    /// Of each RUN steps in turn, how far they reach along u ([`runs`]).
+    pub(super) runs: Vec<[f64; 2]>,
+}
+
+/// The steps in a run: a line along v is held against a run's reach along u before its steps.
+const RUN: usize = 32;
+
+/// How far along u each RUN steps of a loop reach, from its points and its turns: none for a loop of two runs or fewer,
+/// whose steps are soon gone through.
+pub(super) fn runs(pts: &[[f64; 2]], wind: [i32; 2], watch: &Watch) -> Vec<[f64; 2]> {
+    let (Some(first), true) = (pts.first(), pts.len() > 2 * RUN) else { return Vec::new() };
+    let end = first[0] + TAU * f64::from(wind[0]);
+    let of = |r: usize| {
+        // its steps' points, and the far end of its last
+        let from = r * RUN;
+        let points = pts.get(from..(from + RUN + 1).min(pts.len())).unwrap_or_default();
+        let us = points.iter().map(|p| p[0]).chain((from + RUN >= pts.len()).then_some(end));
+        us.fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], u| [lo.min(u), hi.max(u)])
+    };
+    watch.indices(pts.len().div_ceil(RUN)).map(of).collect()
 }
 
 /// A loop's points in a map, unwrapped (each parameter that goes round follows on from the last point's), the edge of
@@ -361,6 +381,7 @@ impl Chart {
         let mut out = vec![0i32; self.polys.len()];
         for (li, poly) in watch.watched(self.polys.iter().enumerate()) {
             let n = poly.pts.len();
+            let steps = |r: usize| r * RUN..((r + 1) * RUN).min(n);
             if poly.wind == [0, 0] {
                 // a loop that does not wind round: it holds p where it holds a copy of p, all of them in its box;
                 // each line along +v from one crosses the steps over that copy's u and above its v
@@ -369,7 +390,8 @@ impl Chart {
                 if us.is_empty() || vs.is_empty() {
                     continue;
                 }
-                for i in watch.spans(n).flatten() {
+                let over = |[lo, hi]: [f64; 2]| us.iter().any(|&u| u >= lo && u < hi);
+                for i in watch.watched(0..n.div_ceil(RUN)).filter(|&r| poly.runs.get(r).is_none_or(|&x| over(x))).flat_map(steps) {
                     let (a, b) = (poly.pts[i], Chart::next(poly, i));
                     let (lo, hi) = (a[0].min(b[0]), a[0].max(b[0]));
                     if !(hi > lo) || skip == Some((li, i)) {
@@ -386,7 +408,12 @@ impl Chart {
             let both = self.per[1];
             let top = if both { CUT[1] + TAU * ((p[1] - CUT[1]) / TAU).ceil() } else { f64::INFINITY };
             let end = CUT[0] + TAU * ((p[0] - CUT[0]) / TAU).ceil();
-            for i in watch.spans(n).flatten() {
+            // on a surface closed both ways a step counts for the line along the parallel too, wherever it is along u
+            let over = |[lo, hi]: [f64; 2]| {
+                let (k0, k1) = lifts(p[0], lo, hi, self.per[0]);
+                both || k1 > k0 || !(hi - lo).is_finite()
+            };
+            for i in watch.watched(0..n.div_ceil(RUN)).filter(|&r| poly.runs.get(r).is_none_or(|&x| over(x))).flat_map(steps) {
                 let (a, b) = (poly.pts[i], Chart::next(poly, i));
                 // the line along +v: steps over p's u (in any turn), above p (or a copy of it) and below the top
                 let (lo, hi) = (a[0].min(b[0]), a[0].max(b[0]));
@@ -549,7 +576,7 @@ impl Chart {
 
     /// What its polygons hold.
     pub(super) fn bytes(&self, watch: &Watch) -> usize {
-        let each = |p: &Poly| vec_bytes(&p.pts) + vec_bytes(&p.space) + vec_bytes(&p.edge);
+        let each = |p: &Poly| vec_bytes(&p.pts) + vec_bytes(&p.space) + vec_bytes(&p.edge) + vec_bytes(&p.runs);
         vec_bytes(&self.polys) + watch.watched(&self.polys).map(each).sum::<usize>()
     }
 
@@ -568,3 +595,7 @@ impl Chart {
         Some(watch.watched(&self.winds(q, None, watch)).sum::<i32>() == inside)
     }
 }
+
+#[cfg(test)]
+#[path = "chart_tests.rs"]
+mod tests;
