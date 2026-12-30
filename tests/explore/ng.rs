@@ -414,3 +414,48 @@ fn ng_reads_a_pin_s_wall_without_its_cap_s_rim_slivers() {
     let past = |facets: &[usize]| facets.iter().copied().filter(|t| !PIN_WALL.contains(t)).collect::<Vec<_>>();
     assert!(bad.is_empty(), "{} seeds misread; from {}: a {:?}, past the wall {:?}", bad.len(), bad[0].0, bad[0].1.0, past(&bad[0].1.1));
 }
+
+/// The NG loop's regions of `m`: each its kind and its facets.
+fn painted_ng(m: &Mesh) -> Vec<(Kind, Vec<usize>)> {
+    let regions = untessellator::painting::surfaces_ng(m, FaceTol::Chord, ExplorerNg::default(), &Watch::none()).unwrap();
+    regions.into_iter().map(|v| (v.surface.kind(), v.support)).collect()
+}
+
+/// A flat face whose corners all lie on the end circle of the cone beside it, as a chamfer leaves it round a corner: it
+/// faces off the cone by the cone's slope, and is a plane of its own.
+#[test]
+#[ignore = "known fault: the cone takes the whole flat, 30 facets facing 45 degrees off it. A thin facet facing one side of \
+            the surface is held for a sliver of it (bend_ng::own_sliver), and a flat across a cone's end, unlike a \
+            cylinder's cap, always faces one side"]
+fn ng_leaves_a_flat_across_a_cones_end_to_itself() {
+    let mut bad = Vec::new();
+    // the chamfer's height for its slope, by the 0.6 mm it goes in; the turn and its chords
+    for (slope, turn, chords) in [(45.0f64, 90.0, 31), (30.0, 90.0, 31), (60.0, 90.0, 31), (45.0, 45.0, 16), (45.0, 180.0, 60)] {
+        let m = shapes::cone_flat_ended(5.0, 4.4, 0.6 * slope.to_radians().tan(), turn, chords).mesh();
+        let want = [(Kind::Cone, (0..2 * chords).collect::<Vec<_>>()), (Kind::Plane, (2 * chords..m.count).collect())];
+        let got = painted_ng(&m);
+        if got != want {
+            let told: Vec<_> = got.iter().map(|(k, f)| (*k, f.len(), f.iter().filter(|&&t| t >= 2 * chords).count())).collect();
+            bad.push(format!("slope {slope}, turn {turn}: (kind, facets, of the flat) {told:?}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A round tangent to a flat at both ends, a side face beside it cut so that the walks begin where the round meets the
+/// flats: each such walk wins a wide cylinder across both, and the round's own walk takes its facets back. At the
+/// strip's own tolerance one is won, at the slope; at that of a part ten times its size, one at each end.
+#[test]
+fn ng_reads_a_round_between_two_flats_whole_wherever_the_walks_begin() {
+    for (wall, tol) in [(300.0, None), (39.0, Some(0.0056))] {
+        let strip = shapes::flat_bend(5.0, 45.0, 19.0, wall, 1.6);
+        let mut m = strip.soup.mesh();
+        if let Some(tol) = tol {
+            m.on_rel = tol / m.diagonal;
+        }
+        let mut got = painted_ng(&m);
+        got.sort_by_key(|(_, facets)| facets[0]);
+        let want: Vec<_> = strip.kinds.iter().copied().zip(strip.faces()).collect();
+        assert_eq!(got, want, "wall {wall}");
+    }
+}

@@ -540,6 +540,84 @@ pub fn cone(r0: f64, r1: f64, height: f64, rings: usize, from: f64, to: f64, seg
     revolved(&profile, &steps(from, to, segments))
 }
 
+/// A cone about z from `r1` from the axis at height 0 to `r0` at `height`, from 0 to `turn` degrees in one row of
+/// `segments` chords, as a chamfer leaves it; its end at height 0 closed by a flat face, cut from the middle corner of
+/// its rim to both ends, and so on in each half. Every facet of the flat has its three corners on the rim's circle, so
+/// on the cone too, but faces off it by the cone's slope, not by 90 degrees as a cylinder's cap does. Both face out
+/// (where `r0` is the larger); the flat's facets, `segments` - 1 of them, come after the cone's.
+pub fn cone_flat_ended(r0: f64, r1: f64, height: f64, turn: f64, segments: usize) -> Soup {
+    let at = |i: usize, r: f64, z: f64| {
+        let (sn, c) = (turn * i as f64 / segments as f64).to_radians().sin_cos();
+        [r * c, r * sn, z]
+    };
+    let mut s = Soup::default();
+    for i in 0..segments {
+        s.quad(at(i, r1, 0.0), at(i + 1, r1, 0.0), at(i + 1, r0, height), at(i, r0, height));
+    }
+    let mut spans = vec![(0, segments)];
+    while let Some((a, b)) = spans.pop() {
+        if b - a >= 2 {
+            let m = a + (b - a) / 2;
+            s.tri(at(b, r1, 0.0), at(m, r1, 0.0), at(a, r1, 0.0));
+            spans.extend([(m, b), (a, m)]);
+        }
+    }
+    s
+}
+
+/// The chords of [`flat_bend`]'s round.
+pub const FLAT_BEND_CHORDS: usize = 17;
+
+/// How a mesher cut [`flat_bend`]'s side face, by its outline's corners: 0 the slope's far end, 1 to 18 the round's.
+const FLAT_BEND_SIDE: [[usize; 3]; FLAT_BEND_CHORDS] = [
+    [0, 1, 18],
+    [1, 2, 5],
+    [1, 5, 6],
+    [1, 6, 7],
+    [1, 7, 18],
+    [2, 3, 4],
+    [2, 4, 5],
+    [7, 8, 15],
+    [7, 15, 18],
+    [8, 9, 15],
+    [9, 10, 12],
+    [9, 12, 15],
+    [10, 11, 12],
+    [12, 13, 15],
+    [13, 14, 15],
+    [15, 16, 17],
+    [15, 17, 18],
+];
+
+/// A strip `width` wide along x: a flat `slope` long, a round of `radius` turning by `deg` degrees in
+/// [`FLAT_BEND_CHORDS`] chords and a flat `wall` long up z, tangent to each other, each quad split in two; and at x = 0
+/// the flat side face within the round's corners and the slope's far end, cut unevenly. How the side is cut
+/// sets which of the round's facets bend the most, and so where a painter begins. The faces: the slope, the round, the
+/// wall, the side.
+pub fn flat_bend(radius: f64, deg: f64, slope: f64, wall: f64, width: f64) -> Swept {
+    let (sn, c) = deg.to_radians().sin_cos();
+    let round = |i: usize| {
+        let (sn, c) = (deg * i as f64 / FLAT_BEND_CHORDS as f64).to_radians().sin_cos();
+        [radius - radius * c, -radius * sn]
+    };
+    let end = round(FLAT_BEND_CHORDS);
+    let mut p = vec![[end[0] + slope * sn, end[1] - slope * c]];
+    p.extend((0..=FLAT_BEND_CHORDS).rev().map(round));
+    p.push([0.0, wall]);
+    let at = |x: f64, i: usize| [x, p[i][0], p[i][1]];
+    let mut soup = Soup::default();
+    let mut face = Vec::new();
+    for i in 0..p.len() - 1 {
+        soup.quad(at(0.0, i), at(width, i), at(width, i + 1), at(0.0, i + 1));
+        face.extend([if i == 0 { 0 } else { 1 + usize::from(i > FLAT_BEND_CHORDS) }; 2]);
+    }
+    for [a, b, c] in FLAT_BEND_SIDE {
+        soup.tri(at(0.0, a), at(0.0, b), at(0.0, c));
+        face.push(3);
+    }
+    Swept { soup, face, kinds: vec![Kind::Plane, Kind::Cylinder, Kind::Plane, Kind::Plane] }
+}
+
 /// A sphere of `radius` about the origin, from latitude `lat0` to `lat1` (degrees) in `rings` rows, otherwise as
 /// [`cylinder`].
 pub fn sphere(radius: f64, lat0: f64, lat1: f64, rings: usize, from: f64, to: f64, segments: usize) -> Soup {

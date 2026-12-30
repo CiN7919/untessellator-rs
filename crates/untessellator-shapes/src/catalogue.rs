@@ -8,7 +8,8 @@
 
 use super::faces::{self, Blend, Bump, EllipsoidHole, EllipsoidSix, Helicoid, Loft, LongStrip, P3, Quad, Strip, Sweep, ThreeSided, TorusL};
 use super::{
-    Profile, Soup, cone, cylinder, cylinder_fan_capped, exact_key, field, gridded_box, plane, sphere, steps, topped_box, torus, uneven_cylinder,
+    Profile, Soup, cone, cone_flat_ended, cylinder, cylinder_fan_capped, exact_key, field, flat_bend, gridded_box, plane, sphere, steps, topped_box,
+    torus, uneven_cylinder,
 };
 
 use std::f64::consts::{PI, TAU};
@@ -254,6 +255,25 @@ pub const SHAPES: &[Shape] = &[
         },
     },
     Shape {
+        id: "flat-ended",
+        name: "Cone with a flat end",
+        group: Group::Primitive,
+        what: "A chamfer's cone in one row, its narrow end closed by a flat face whose corners all lie on the rim.",
+        params: &[
+            mm("r0", "Wide radius", 5.0),
+            mm("r1", "Narrow radius", 4.4),
+            mm("height", "Height", 0.6),
+            turn(90.0),
+            Param { min: 3.0, ..columns(31.0) },
+        ],
+        facets: |v| 3.0 * v[4],
+        make: |v| {
+            let [r0, r1, h, turn, cols] = *v else { return Err(odd()) };
+            need(r1 < r0, "the narrow end is as wide as the wide one: make it narrower")?;
+            Ok(cone_flat_ended(r0, r1, h, turn, n(cols)))
+        },
+    },
+    Shape {
         id: "sphere",
         name: "Sphere",
         group: Group::Primitive,
@@ -351,6 +371,24 @@ pub const SHAPES: &[Shape] = &[
             let [w, r, angle, wall, h, spans, chords, walls, rows] = *v else { return Err(odd()) };
             let p = Profile::start((0.0, 0.0)).line((w, 0.0), n(spans)).arc((w, r), angle, n(chords)).tangent_line(wall, n(walls));
             Ok(p.extrude(h, n(rows)).soup)
+        },
+    },
+    Shape {
+        id: "bend",
+        name: "Bend with a side face",
+        group: Group::Joined,
+        what: "Two flats and a round between, tangent to both, and one flat side face, cut unevenly as a mesher does.",
+        params: &[
+            mm("radius", "Round's radius", 5.0),
+            deg("angle", "Turn of the round", 45.0, 1.0, 90.0),
+            mm("slope", "Slope's length", 19.0),
+            mm("wall", "Wall's length", 300.0),
+            mm("width", "Width", 1.6),
+        ],
+        facets: |_| 55.0,
+        make: |v| {
+            let [radius, angle, slope, wall, width] = *v else { return Err(odd()) };
+            Ok(flat_bend(radius, angle, slope, wall, width).soup)
         },
     },
     Shape {
@@ -1170,6 +1208,7 @@ mod tests {
                 ("dome", 12, with(&[("turn", 360.0), ("angle", 90.0)])),
                 ("uneven", 24, with(&[("columns", 12.0)])),
                 ("capped", 48, with(&[])),
+                ("flat-ended", 31, with(&[("turn", 360.0)])),
                 ("waved-box", 0, with(&[])),
                 ("gear", 0, with(&[])),
                 // its root circle outside its base circle: no radial wall below the flanks
@@ -1245,6 +1284,7 @@ mod tests {
             ("cylinder", &[("scale", 0.0001), ("radius", 0.001), ("height", 0.001), ("x", 10_000.0), ("y", 10_000.0), ("z", 10_000.0)], "float32"),
             ("uneven", &[("columns", 13.0)], "once round"),
             ("cone", &[("radius", 0.0), ("top", 0.0)], "radii"),
+            ("flat-ended", &[("r1", 5.0)], "narrower"),
             ("sphere", &[("south", 40.0)], "latitude"),
             ("torus", &[("minor", 10.0)], "thinner"),
             ("torus", &[("tube0", -10.0)], "once round"),
