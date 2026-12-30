@@ -209,7 +209,7 @@ export function lineTools(B, o) {
     }
     const [a, b] = r.ends.map((e) => seam.REASONS[e.reason] ?? e.reason);
     const ends = a === b ? `both ends: ${a}` : `back: ${a}; on: ${b}`;
-    const help = r.ends.some((e) => e.reason === 'none' || e.reason === 'ambiguous') ? ' — click the edge it should take' : '';
+    const help = r.ends.some((e) => e.reason === 'none' || e.reason === 'ambiguous') ? ' — click the edge it should take' : r.ends.some((e) => e.reason === 'leap') ? ' — click past it to go on' : '';
     const idle = r.idle.length ? `; the stop on base edge ${r.idle.map((k) => k + 1).join(', ')} has no effect (one between two others is no end)` : '';
     const broken = r.broken.length ? `; no way over the edges from base edge ${r.broken.map((k) => `${k + 1} to ${k + 2}`).join(', ')}` : '';
     const crossing = r.crossing.length ? `; base edge ${r.crossing.map((k) => k + 2).join(', ')} would make it cross itself: not joined` : '';

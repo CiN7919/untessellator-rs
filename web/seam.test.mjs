@@ -176,6 +176,18 @@ test('a first step goes the way of fewest harmonics, and says so', () => {
   }
 });
 
+test('the one edge on the line\'s circle is taken, however it folds', () => {
+  // a vertex just off the circle after its point 20: the edge to it folds as the line does, the circle's own no more
+  const { pos, C } = strips(circle(400, 0, 0.1), 40, { sliver: 20, even: true }), M = readMesh(pos), vs = C.map((p) => vertexAt(M, p));
+  const ln = vs.slice(14, 21), le = ln.slice(1).map((v, i) => edgeBetween(M, ln[i], v)), own = edgeBetween(M, vs[20], vs[21]);
+  const off = choose(M, ln, le).cands.find((c) => c.e !== own);
+  M.fold[off.e] = M.fold[le[0]]; M.fold[own] = M.fold[le[0]] / 4;
+  assert.ok(off.dev > 0.5 && off.dev < 1, `${off.dev}`);
+  assert.equal(choose(M, ln, le).w, vs[21]);
+  assert.equal(choose(M, ln, le).by, 'on the curve');
+  assert.equal(choose(M, ln, le, { curveFirst: false }).w, off.w);
+});
+
 test('a line ends where its edges are suddenly of another length', () => {
   // one straight line, its second half cut in edges ten times as long; from either half, and from the other way round
   const cut = (t) => line(t < 0.5 ? t / 5.5 : 1 / 11 + (t - 0.5) * (20 / 11)), mesh = { even: true, rows: 3 };
@@ -192,6 +204,46 @@ test('a line goes on past a leap from a base edge beyond it', () => {
   const bases = [4, 12].map((i) => ({ e: edgeBetween(M, vs[i], vs[i + 1]), stop: false }));
   const idx = solve(M, { lines: [{ id: 1, bases }] })[0].verts.map((v) => vs.indexOf(v));
   assert.deepEqual(idx[0] > idx[idx.length - 1] ? idx.reverse() : idx, whole(21));
+});
+test('a leap just past the base edge is seen by the line on its other side', () => {
+  const cut = (t) => line(t < 0.5 ? t / 5.5 : 1 / 11 + (t - 0.5) * (20 / 11)), mesh = { even: true, rows: 3 };
+  for (const i of [7, 8, 9]) {
+    assert.deepEqual(track(cut, 21, i, undefined, mesh), whole(11));
+    assert.deepEqual(track((t) => cut(1 - t), 21, 19 - i, undefined, mesh), whole(11).map((k) => k + 10));
+  }
+  assert.deepEqual(track(cut, 21, 9, { leapOver: false }, mesh), whole(21));
+});
+// a straight line of edges of these lengths (units of a thirtieth of it), as a curve sampled at even places
+const cutBy = (lens) => {
+  const s = [0], n = lens.length;
+  for (const l of lens) s.push(s[s.length - 1] + l);
+  return { n: n + 1, c: (t) => { const x = t * n, i = Math.min(n - 1, Math.max(0, Math.floor(x))); return line((s[i] + (x - i) * lens[i]) / 30); } };
+};
+test('a short edge in a border cut evenly is no end of it, a border of short edges past it is', () => {
+  const even = (k, l = 1) => Array(k).fill(l), mesh = { even: true, rows: 3 };
+  const scrap = cutBy([...even(8), 0.1, ...even(8)]);
+  assert.deepEqual(track(scrap.c, scrap.n, 2, undefined, mesh), whole(scrap.n));
+  assert.deepEqual(track(scrap.c, scrap.n, 14, undefined, mesh), whole(scrap.n));
+  assert.deepEqual(track(scrap.c, scrap.n, 2, { leapScrap: false }, mesh), whole(9));
+  // what the even edges left over, at the mesh's edge
+  const rest = cutBy([...even(8), 0.1]);
+  assert.deepEqual(track(rest.c, rest.n, 2, undefined, mesh), whole(rest.n));
+  assert.deepEqual(track(rest.c, rest.n, 2, { leapScrap: false }, mesh), whole(9));
+  // short edges for good; and one short edge before long ones
+  const short = cutBy([...even(8), ...even(8, 0.1)]), long = cutBy([...even(8), 0.1, ...even(4, 6)]);
+  assert.deepEqual(track(short.c, short.n, 2, undefined, mesh), whole(9));
+  assert.deepEqual(track(long.c, long.n, 2, undefined, mesh), whole(9));
+});
+test('a second base edge the line comes to by itself leaves it as it ran', () => {
+  // the circle's own edge after its point 20 folds unlike the line, the two past a vertex just off it do not: the cheaper route
+  const { pos, C } = strips(circle(400, 0, 0.1), 40, { sliver: 20, even: true }), M = readMesh(pos), vs = C.map((p) => vertexAt(M, p));
+  const e = (i) => edgeBetween(M, vs[i], vs[i + 1]), f = M.fold[e(5)];
+  const m = choose(M, vs.slice(14, 21), [14, 15, 16, 17, 18, 19].map(e)).cands.find((c) => c.e !== e(20)).w;
+  M.fold[edgeBetween(M, vs[20], m)] = M.fold[edgeBetween(M, m, vs[21])] = f; M.fold[e(20)] = f / 4;
+  const run = (is, opts) => { const x = solve(M, { lines: [{ id: 1, bases: is.map((i) => ({ e: e(i), stop: false })) }] }, opts)[0].verts.map((v) => vs.indexOf(v)); return x[0] > x[x.length - 1] ? x.reverse() : x; };
+  assert.deepEqual(run([5]), whole(40));
+  for (const is of [[5, 30], [30, 5], [5, 18, 30]]) assert.deepEqual(run(is), whole(40));
+  assert.ok(run([5, 30], { along: false }).includes(-1));
 });
 test('a wave is told by its number and its height, and a quick one costs more than a slow one', () => {
   const wave = (k, h) => Array.from({ length: 33 }, (_, i) => [10 * i / 32, 10 * h * Math.sin((k * Math.PI * i) / 32), 0]);

@@ -395,7 +395,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     is kept). That edge is the seam's first base edge, and
     the line is tracked from it both ways, a vertex at a time: a curve (a straight line or a circle) fitted to
     the line's last vertices and extended, the edge ending nearest it taken, near ties to the edge folding most like
-    the line. A base edge alone says nothing of the curve: the two edges either side of it that lie with it on one
+    the line (but a line or circle its vertices have shown, with just one edge on it, goes on along that edge, however it folds). A base edge alone says nothing of the curve: the two edges either side of it that lie with it on one
     line or circle are taken at once when just one pair does, and of the two ends the one with the straighter way on
     is tracked first, the other then fitted to its vertices. Otherwise a first step knows no curve: of the edges within
     its wider limit, each is followed a few edges ahead and the one whose way makes with the base edge a curve of
@@ -405,7 +405,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     another arc), whatever the lengths of the edges either side: an edge anywhere between the curve's tangent and its
     own chord continues it, and one vertex past the change the new arc is the circle with the old piece's tangent
     through it. Each end stops where the edges, alike until
-    there, are suddenly several times longer or shorter (another border's, most often: a click past it goes on), at a crease, at a vertex of its own line (met itself; its other end: a loop), where no
+    there, are suddenly several times longer or shorter (another border's, most often: its row says "edge length changes", and a click past
+    it goes on; seen just past a base edge too, by the edges on its other side; a short edge or two in between, or left over at a
+    crease, are the same border's), at a crease, at a vertex of its own line (met itself; its other end: a loop), where no
     edge continues the curve, or where two do alike; its row and the dashboard say which. Another seam stops nothing:
     lines cross and may share edges. One seam is active at a time (yellow, its base edges white over it), the others
     drawn quieter without theirs: the seam Add seam is drawing, a row, or a click on a line when none is active makes
@@ -413,8 +415,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     seam's base edges again takes that one away; its only one: the seam goes (Add seam stays pressed). A click on the part adds the edge there to the active seam's
     base edges, placed where it lies along the line (past an end: the new first or last one; beside the middle:
     between the two it lies between); the line runs along each of its base edges, that very edge and not one beside
-    it, in order, routed over the edges from the end of one to the start of the next (shortest, turning least,
-    folding like the line, never across a crease or itself), and is tracked on past the outer ones only. A click never
+    it, in order, from one to the next as the line tracked from either alone runs (so a click on the line or past its end leaves
+    what was drawn as it was), or where that does not come to the other, routed over the edges from the end of one to the start of
+    the next (shortest, turning least, folding like the line, never across a crease or itself), and is tracked on past the outer ones only. A click never
     makes another seam active while one is. A right click (no drag; a right drag orbits) changes nothing by itself: it
     opens a menu at the pointer, and the edge it is on stays lit while it is open. First, side by side, for the seam
     being tracked: **Apply** (the seam is done and kept: while Add seam is pressed the next click begins another,

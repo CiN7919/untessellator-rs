@@ -31,7 +31,7 @@ const HELP = {
   none: 'Add seam, then click an edge on a smooth border. Where no edges run along it, right-click and choose Fit curve through vertices. A seam\'s row, or a click on its line, makes it active; a right click on an edge or a seam for its menu.',
 };
 // the end's reason in short, for the list
-const SHORT = { crease: 'crease', stop: 'stop edge', closed: 'loop', self: 'met itself', none: 'no way on', ambiguous: 'two ways on', guard: 'guard' };
+const SHORT = { crease: 'crease', stop: 'stop edge', closed: 'loop', self: 'met itself', none: 'no way on', ambiguous: 'two ways on', leap: 'edge length changes', guard: 'guard' };
 // the drawing: creases thin and light, seams pink, the line chosen yellow and wider, each on a dark halo so that it
 // reads over any colouring and in both themes (the active seam's base edges and the edge a click would take: lines.js)
 const LOOK = {

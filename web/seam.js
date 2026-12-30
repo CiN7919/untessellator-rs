@@ -9,8 +9,8 @@
 // to the painter later as a barrier between facets.
 //
 // A seam line is a list of base edges (mesh edges the user clicked: the line takes each of them, not one beside it),
-// each perhaps flagged as a stop. One base edge is a line already. Between two base edges one after the other it takes
-// the cheapest way over the mesh's edges (route: length, turning and edges folding unlike the line cost more),
+// each perhaps flagged as a stop. One base edge is a line already. Between two base edges one after the other it runs as
+// the line tracked from either alone does, when that comes to the other (along); else it takes the cheapest way over the mesh's edges (route: length, turning and edges folding unlike the line cost more),
 // whatever a curve would say: that is what the base edges are for. Past its last base edge it is tracked forward and
 // past its first backward (extend): one vertex at a
 // time, a curve fitted to the line's last vertices (a straight line, or the circle through them; where the line left
@@ -861,6 +861,10 @@ export function choose(M, line, edges, opts) {
   const useB = harm && order && pool.length > 1 && (order !== 'first' || fit.first);
   if (useB && (order === 'before' || near.length === 1)) { const h = harmonics(); if (h) return h; }
   if (near.length === 1) return out(best);
+  // a line or circle its vertices have shown, and just one edge on it: that one, however it folds (a border's fold may change along
+  // it, as where a cylinder meets a sphere; `curveFirst`: false on request, the fold is asked first)
+  const known = !fit.first && !fit.open && !fit.joined && !fit.harm;
+  if (opts?.curveFirst !== false && known && best.dev <= ON_CURVE_DEG && near[1].dev > ON_CURVE_DEG) return out(best, 'on the curve');
   // near ties: the edge folding most like the line, when that is clear
   const foldTie = Math.max(FOLD_NOISE_DEG, FOLD_TIE_FRAC * Math.max(lf, 0));
   let tied = near;
@@ -931,16 +935,29 @@ export function spectrum(P) {
 export const wiggle = (P) => Math.hypot(...spectrum(P).map((x, k) => (k + 1) ** 3 * x));
 // ── where a border ends ─────────────────────────────────────────────────────
 // A mesher cuts one border's curve evenly and the next one's by its own measure, so a line that runs on smoothly past its border's
-// end most often shows it by the length of its edges. The line's edge, from edge `from` on, LEAP times as long or as short as
-// the LEAP_RUN before it, themselves alike (within LEAP_EVEN); the edges there are if nowhere.
+// end most often shows it by the length of its edges: one LEAP times as long or as short as the LEAP_RUN before it, themselves alike
+// (within LEAP_EVEN). Past edge `from`, the line's last base edge that way; the run before may reach back over it, for the line's
+// other side shows the border's measure as well (`leapOver`: false on request, not: the leaps just past the base edge go unseen).
+// A border's own curve may be cut once more, at a vertex the facets beside it needed, or end in what its even edges left over. So a
+// short edge is no leap where it is but a scrap of the border (`leapScrap`: false on request, every short edge is one): fewer than
+// LEAP_RUN short edges, and past them the line back at its length, or at a crease, having folded to the last as it did.
 export const LEAP = 4, LEAP_RUN = 3, LEAP_EVEN = 1.5;
-function leap(M, line, edges, from, times) {
-  const L = edges.map((_, i) => dist(M, line[i], line[i + 1]));
-  for (let i = from + LEAP_RUN; i < L.length; i++) {
+function leap(M, line, edges, from, times, why, opts) {
+  const L = edges.map((_, i) => dist(M, line[i], line[i + 1])), n = L.length;
+  const scrap = (i, lo, hi) => {
+    let k = i;
+    while (k < n && L[k] <= lo / times) k++;
+    if (k - i >= LEAP_RUN) return false;
+    if (k < n) return L[k] < times * hi;
+    const f = lineFold(M, edges.slice(0, i)), alike = Math.max(FOLD_NOISE_DEG, FOLD_TIE_FRAC * f);
+    return why === 'crease' && edges.slice(i).every((e) => Math.abs(M.fold[e] - f) <= alike);
+  };
+  for (let i = Math.max(LEAP_RUN, from + (opts?.leapOver === false ? LEAP_RUN : 1)); i < n; i++) {
     const run = L.slice(i - LEAP_RUN, i), lo = Math.min(...run), hi = Math.max(...run);
-    if (hi <= LEAP_EVEN * lo && (L[i] >= times * hi || L[i] <= lo / times)) return i;
+    if (hi > LEAP_EVEN * lo) continue;
+    if (L[i] >= times * hi || (L[i] <= lo / times && (opts?.leapScrap === false || !scrap(i, lo, hi)))) return i;
   }
-  return L.length;
+  return n;
 }
 
 // ── routing ─────────────────────────────────────────────────────────────────
@@ -1044,7 +1061,8 @@ export function route(M, a, b, ref, inDir, blocked) {
 // Every line of `model` ({ lines: [{ id, bases: [{ e, stop }] }] }) as it runs on mesh M: its routes (each avoiding the
 // creases and its own line), then its tracked ends (each stopping at a crease or its own line). The lines do not know
 // of each other: one crosses another and runs along it freely. A pure function of the model: the same model, the same
-// lines. `opts` goes to each step's choice (choose): { harmonic: false } tracks without harmonics.
+// lines. `opts` goes to each step's choice (choose): { harmonic: false } tracks without harmonics; `leap`, `leapOver`,
+// `leapScrap`: where a line ends (leap); { along: false } joins base edges by the cheapest route always.
 // Each line: { id, verts, edges (-1 where two base edges could not be joined), bases (each base edge's index in
 // edges), ends ([the backward end, the forward end]: { reason, at }; 'stop' at a flagged base edge), length, idle (the
 // flagged base edges between two others), broken (the base edges not joined to the next one: their index), crossing
@@ -1055,6 +1073,7 @@ export function solve(M, model, opts) {
   const stopAt = (v) => (M.creaseV[v] === 1 ? 'crease' : null);
   const dir = (p, q) => unit(sub(vp(M, q), vp(M, p)));
   for (const l of model.lines ?? []) {
+    const ways = l.bases.slice(1).map((b, k) => (opts?.along === false ? null : along(M, l.bases[k].e, b.e, opts)));
     W.stamp++;
     const own = W.stamp;
     const all = l.bases, line = [], edges = [], bases = [], broken = [], crossing = [];
@@ -1075,7 +1094,11 @@ export function solve(M, model, opts) {
     // the first base edge: from its first vertex to its second, unless the second base edge is nearer the other way
     const e0 = all[0].e;
     let a0 = M.ea[e0], b0 = M.eb[e0], first = null;
-    if (all.length > 1) {
+    if (ways[0]) {
+      const v = ways[0], n = v.length;
+      a0 = v[0]; b0 = v[1];
+      first = { w: { verts: v.slice(1, n - 1), head: v[n - 1] } };
+    } else if (all.length > 1) {
       const e1 = all[1].e, ref = lineFold(M, [e0]);
       W.line[a0] = W.line[b0] = own;
       for (const [t0, h0] of [[a0, b0], [b0, a0]]) for (const t1 of [M.ea[e1], M.eb[e1]]) {
@@ -1089,7 +1112,9 @@ export function solve(M, model, opts) {
     for (let k = 1; k < all.length; k++) {
       const e = all[k].e, m = line.length, from = line[m - 1];
       let best = k === 1 ? first?.w ?? null : null;
-      if (k > 1) {
+      const v = k > 1 ? ways[k - 1] : null;
+      if (v && v[1] === from && v[0] === line[m - 2] && v.slice(2).every((x) => W.line[x] !== own)) best = { verts: v.slice(1, -1), head: v[v.length - 1] };
+      else if (k > 1) {
         const ref = lineFold(M, edges), inDir = dir(line[m - 2], from);
         for (const t of [M.ea[e], M.eb[e]]) { const w = way(from, inDir, e, t, ref); if (w && (!best || w.cost < best.cost)) best = w; }
       }
@@ -1138,11 +1163,11 @@ export function solve(M, model, opts) {
     // each tracked end taken back to where the edges' length leaps, but for a line that closed on itself (`leap`: 0 on request, not)
     const times = opts?.leap ?? LEAP;
     if (times && fwd !== 'closed' && back !== 'closed') {
-      const trim = (base) => { const n = leap(M, line, edges, base, times); if (n >= edges.length) return false; edges.length = n; line.length = n + 1; return true; };
-      if (!stopLast && trim(bases[bases.length - 1] + shift)) fwd = 'leap';
+      const trim = (base, why) => { const n = leap(M, line, edges, base, times, why, opts); if (n >= edges.length) return false; edges.length = n; line.length = n + 1; return true; };
+      if (!stopLast && trim(bases[bases.length - 1] + shift, fwd)) fwd = 'leap';
       flip();
       const n = edges.length;
-      if (!stopFirst && trim(n - 1 - (bases[0] + shift))) { back = 'leap'; shift -= n - edges.length; }
+      if (!stopFirst && trim(n - 1 - (bases[0] + shift), back)) { back = 'leap'; shift -= n - edges.length; }
       flip();
     }
     // (shift: the backward end's edges come before the first base edge)
@@ -1151,6 +1176,20 @@ export function solve(M, model, opts) {
     out.push({ id: l.id, verts: line, edges, bases: bases.map((p) => p + shift), ends: [{ reason: back, at: line[0] }, { reason: fwd, at: line[line.length - 1] }], length, idle, broken, crossing });
   }
   return out;
+}
+// The way from base edge e to base edge f as the line tracked from either alone runs (e's first vertex to f's last), or null: when
+// neither comes to the other, or it strays farther than a route may (ROUTE_REACH). A click on a line, or past where it ended, so adds
+// to it and leaves it as it ran; the route is for the edges tracking does not come to.
+function along(M, e, f, opts) {
+  if (e === f) return null;
+  for (const from of [e, f]) {
+    const r = solve(M, { lines: [{ id: 0, bases: [{ e: from, stop: false }] }] }, { ...opts, leap: 0 })[0], i = r.edges.indexOf(e), j = r.edges.indexOf(f);
+    if (i < 0 || j < 0) continue;
+    const v = i < j ? r.verts.slice(i, j + 2) : r.verts.slice(j, i + 2).reverse(), a = v[1], b = v[v.length - 2];
+    const reach = ROUTE_REACH * dist(M, a, b) + ROUTE_SLACK * M.meanLen;
+    if (new Set(v).size === v.length && v.every((x) => dist(M, x, a) + dist(M, x, b) <= reach)) return v;
+  }
+  return null;
 }
 // The one way on from both ends of edge a-b at once: the vertices p before a and q after b (each within DEV_FIRST_DEG
 // of the edge's direction, neither end at a crease) such that p, a, b, q lie on one straight line or one circle; null
