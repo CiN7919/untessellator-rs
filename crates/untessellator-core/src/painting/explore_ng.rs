@@ -37,7 +37,7 @@ const FIT_ON_FACETS: usize = SCOUT_MOST;
 const REFIT_GROWTH: f64 = 2.0;
 /// How many times its fit's deviation a hypothesis holds a facet off it: hardly more than its own lie, so that it takes the
 /// few that nearly fit and is fitted again before it goes farther.
-const HOLD_TIMES: f64 = 1.1;
+pub(crate) const HOLD_TIMES: f64 = 1.1;
 /// The kinds in the order the walk tries and grows them, the cheapest to fit first (a torus's fit costs some forty times a
 /// plane's). Each has its turn whatever the others hold: the order decides no winner.
 const CHEAPEST: [Kind; KINDS.len()] = [Kind::Plane, Kind::Sphere, Kind::Cylinder, Kind::Cone, Kind::Torus];

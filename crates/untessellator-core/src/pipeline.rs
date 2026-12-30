@@ -769,7 +769,11 @@ fn whole(mut mesh: Mesh, options: &Options, solid: bool, watch: &Watch) -> Resul
                 mesh.set_tolerance(point)?;
             }
             if settings.face_tol.is_none() {
-                settings.face_floor = Some(floor.max(mesh.exact()));
+                // The NG walk holds a facet within HOLD_TIMES the point tolerance, and leaves a surface out of its choice for
+                // one facet past the face tolerance. With the point tolerance given the two are often the same length: a
+                // face tolerance below the hold limit then costs whole faces for one facet between them.
+                let held = if options.tol.is_some() && options.flow == Flow::Ng { painting::HOLD_TIMES } else { 1.0 };
+                settings.face_floor = Some(floor.max(held * mesh.exact()));
             }
         }
     }

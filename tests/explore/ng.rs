@@ -31,6 +31,25 @@ fn ng_takes_a_plane_however_it_is_faceted_and_two_planes_apart() {
     }
 }
 
+/// A plate one of whose squares stands a little off it, 1.06 x the point tolerance given: farther than that tolerance,
+/// nearer than the walk's hold limit (HOLD_TIMES). The walk takes that square with the rest, and the plate is one plane.
+/// Were the face tolerance no wider than the tolerance given, the choice would leave that plane out for the square
+/// (Walk::face_off), and the plate would be painted in two. The round beside it has the chords the face tolerance is read
+/// from (1.25 degrees apart).
+#[test]
+fn ng_takes_a_plate_whole_where_the_tolerance_is_given() {
+    use untessellator::pipeline::{Flow, Options, untessellate};
+    let tol = 0.01;
+    let raised = |[x, y, z]: [f64; 3]| [x, y, if (15.5..17.5).contains(&x) && (15.5..17.5).contains(&y) { z + 1.06 * tol } else { z }];
+    let plate = shapes::plane(24.0, 24.0, 24, 24).map(raised);
+    let facets = plate.mesh().count;
+    let mesh = plate.and(&shapes::cylinder(5.0, 10.0, 1, 0.0, 180.0, 144).moved([60.0, 0.0, 0.0])).mesh();
+    let done = untessellate(mesh, &Options { flow: Flow::Ng, tol: Some(tol), ..Options::default() }, &Watch::none()).unwrap();
+    let planes: Vec<usize> =
+        done.painted.groups.iter().filter(|g| g.surface.is_some_and(|s| s.kind() == Kind::Plane)).map(|g| g.tris.len()).collect();
+    assert_eq!(planes, [facets], "the plate's facets, on one plane");
+}
+
 #[test]
 fn ng_takes_a_cylinder_a_cone_and_a_sphere_whole() {
     let bad = misread_by(&ExplorerNg::default(), &["cylinder", "cone", "sphere"], |s, _, _| s.clone());

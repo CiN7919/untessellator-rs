@@ -39,6 +39,7 @@ mod retake_ng;
 mod spread_ng;
 pub use barrier_ng::Barriers;
 pub use claim_ng::{Claim, claims, told};
+pub(crate) use explore_ng::HOLD_TIMES;
 pub use explore_ng::{ExplorerNg, PHASES as EXPLORER_NG_PHASES};
 pub use likeness_ng::{Across, LIKE_LEAST, LikeGroup, Likeness, Perimeter, ROUGH_LEAST, across, likeness};
 pub use loop_ng::{region_tol, surfaces_ng, surfaces_ng_over};
