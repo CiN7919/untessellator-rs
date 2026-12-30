@@ -55,6 +55,9 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+        if mesh.repeated > 0 {
+            eprintln!("{a}: warning: {} facets repeat another: left out", mesh.repeated);
+        }
         if let Some(t) = tol
             && let Err(e) = mesh.set_tolerance(t)
         {

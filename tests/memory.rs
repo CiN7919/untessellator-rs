@@ -9,7 +9,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use untessellator::measurements::FaceTol;
 use untessellator::watch::{Error, Watch, default_quota};
-use untessellator::{borders, brep, merged, mesh::Mesh, painting, painting::Painted, pipeline, stl, waves};
+use untessellator::{borders, brep, merged, mesh, mesh::Mesh, painting, painting::Painted, pipeline, stl, waves};
 
 /// The heap now and at its peak (since last reset), as allocated through this binary.
 struct Counting;
@@ -504,6 +504,35 @@ fn the_merged_regions_are_counted() {
             match merged::regions(&m, &Watch::none().with_quota(quota)) {
                 Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{name}: {used} held, quota {q}"),
                 other => panic!("{name} merged regions: quota {quota} of a peak {ledger}: {:?}", other.map(|r| r.count)),
+            }
+        }
+    }
+}
+
+/// The facets of a file told apart, those it repeats left out (mesh::once): the ledger follows the heap, and below its
+/// peak it stops over the quota.
+#[test]
+fn the_facets_told_apart_are_counted() {
+    let _alone = alone();
+    let plain = untessellator_shapes::saddle(60).0;
+    for (name, positions) in [("each once", plain.clone()), ("each twice", [plain.clone(), plain].concat())] {
+        let count = positions.len() / 9;
+        let given = positions.clone();
+        let start = NOW.load(Relaxed);
+        PEAK.store(start, Relaxed);
+        let watch = Watch::none();
+        let once = mesh::once(given, &watch).unwrap();
+        assert_eq!(once.positions.len() / 9 + once.repeated, count);
+        let (real, ledger) = (PEAK.load(Relaxed) - start, watch.peak());
+        let ratio = real as f64 / ledger as f64;
+        println!("facets {name}: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+        assert!((0.5..=2.0).contains(&ratio), "facets {name}: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+        assert!(mesh::once(positions.clone(), &Watch::none().with_quota(ledger)).is_ok());
+        for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+            let quota = (ledger as f64 * share) as usize;
+            match mesh::once(positions.clone(), &Watch::none().with_quota(quota)) {
+                Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{name}: {used} held, quota {q}"),
+                other => panic!("facets {name}: quota {quota} of a peak {ledger}: {:?}", other.map(|o| o.repeated)),
             }
         }
     }

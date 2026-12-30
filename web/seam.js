@@ -79,6 +79,47 @@ const now = () => (typeof performance !== 'undefined' ? performance.now() : Date
 const DEG = 180 / Math.PI;
 
 // ── reading the mesh ────────────────────────────────────────────────────────
+// The facets `pos` (nine numbers each) without those that repeat an earlier one: the same three corners in the same turn,
+// whichever they start at. The module leaves out the same ones (untessellator-core, mesh.rs, once), so that both count
+// the facets alike. Returns { pos (the array given, where none repeats), repeated (how many were left out) }.
+export function once(pos) {
+  const n = Math.floor(pos.length / 9);
+  // the coordinates as float32 bits, -0 as 0
+  const cf = new Float32Array(9 * n), bits = new Uint32Array(cf.buffer);
+  for (let i = 0; i < 9 * n; i++) cf[i] = pos[i] === 0 ? 0 : pos[i];
+  // word i of facet f read from its corner k on; the corner to start at for the least words
+  const word = (f, k, i) => bits[9 * f + (3 * k + i) % 9];
+  const start = (f) => {
+    let best = 0;
+    for (let k = 1; k < 3; k++) {
+      let i = 0;
+      while (i < 9 && word(f, k, i) === word(f, best, i)) i++;
+      if (i < 9 && word(f, k, i) < word(f, best, i)) best = k;
+    }
+    return best;
+  };
+  // an open-addressing table of the first facet of each turn of corners
+  let size = 2;
+  while (size < 2 * n) size *= 2;
+  const mask = size - 1, table = new Int32Array(size).fill(-1), from = new Uint8Array(n), kept = [];
+  for (let f = 0; f < n; f++) {
+    const a = from[f] = start(f);
+    let h = 0;
+    for (let i = 0; i < 9; i++) { h = Math.imul(h ^ word(f, a, i), 0x9e3779b1); h ^= h >>> 15; }
+    for (h &= mask; ; h = (h + 1) & mask) {
+      const g = table[h];
+      if (g < 0) { table[h] = f; kept.push(f); break; }
+      let i = 0;
+      while (i < 9 && word(f, a, i) === word(g, from[g], i)) i++;
+      if (i === 9) break;
+    }
+  }
+  if (kept.length === n) return { pos, repeated: 0 };
+  const out = new Float32Array(9 * kept.length);
+  kept.forEach((f, i) => { for (let k = 0; k < 9; k++) out[9 * i + k] = pos[9 * f + k]; });
+  return { pos: out, repeated: n - kept.length };
+}
+
 // `pos`: the facets' corners, nine numbers a facet. Returns the mesh as read: `n` facets, `V` vertices (`vx`, three
 // float64 a vertex), `corner` (each corner's vertex), `E` edges (`ea` < `eb` their vertices; `ef`, `es`: two facets an
 // edge and which side of each it is, side k running from corner k to corner k+1; -1 where none; `ecount` its facets,

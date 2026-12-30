@@ -2,7 +2,7 @@
 // Synthetic curves and meshes only, built here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readMesh, solve, choose, harmonicCount, spectrum, wiggle, edgeBetween, HARM_TOL } from './seam.js';
+import { once, readMesh, solve, choose, harmonicCount, spectrum, wiggle, edgeBetween, HARM_TOL } from './seam.js';
 
 // a reproducible stream of numbers in [0, 1)
 const random = (seed) => () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -38,6 +38,18 @@ const twoHarmonics = (t) => { const a = 4 * t; return [10 * Math.cos(a) + 0.5 * 
 // harmonics over a few dozen vertices, not of one
 const saddle = (t) => { const a = -1.2 + 2.4 * t; return [O[0] + 6 * Math.cos(a), O[1] + 6 * Math.sin(a), O[2] + Math.sqrt(100 - (6 * Math.sin(a)) ** 2)]; };
 
+test('a facet given again is left out, whichever corner it starts at; its back stays', () => {
+  const A = [0, 0, 0], B = [1, 0, 0], C = [0, 1, 0], D = [1, 1, 0.5], minus = [-0, 0, -0];
+  const pos = (...facets) => new Float32Array(facets.flat(2));
+  const plain = pos([A, B, C], [B, D, C], [A, C, B]);
+  // none repeated (the last is the first the other way round): the very array given
+  assert.equal(once(plain).pos, plain);
+  assert.equal(once(plain).repeated, 0);
+  const again = once(pos([A, B, C], [B, C, A], [B, D, C], [C, minus, B], [A, C, B], [C, B, D], [B, A, C]));
+  assert.equal(again.repeated, 4);
+  assert.deepEqual([...again.pos], [...plain]);
+  assert.equal(once(new Float32Array(0)).repeated, 0);
+});
 test('a straight line needs no harmonics', () => {
   assert.equal(count(line), 0);
 });

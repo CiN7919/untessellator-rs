@@ -136,9 +136,10 @@ pub mod meet;
 pub mod patches;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use untessellator_core::mesh::{self, Mesh, Once};
 use untessellator_core::pipeline::{self, BodyPainted, Flow, Options, Untessellated};
 use untessellator_core::watch::{Progress, Watch};
-use untessellator_core::{bends, borders, brep, merged, mesh::Mesh, painting, plane_detection, waves};
+use untessellator_core::{bends, borders, brep, merged, painting, plane_detection, waves};
 use untessellator_export::{ctm, report, step, stl};
 use untessellator_shapes::catalogue;
 
@@ -595,8 +596,8 @@ pub extern "C" fn faults() -> u32 {
     }
 }
 
-/// The input's facets for the preview ([`triangles_of`]): 0 when read (triangles set; info {"facets": n}), 1 on an
-/// error (info: {"error": ...}).
+/// The input's facets for the preview ([`triangles_of`]): 0 when read (triangles set; info {"facets": n, "repeated": the
+/// facets left out}), 1 on an error (info: {"error": ...}).
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
 pub extern "C" fn triangles() -> u32 {
@@ -604,9 +605,9 @@ pub extern "C" fn triangles() -> u32 {
     let out = triangles_of(&data);
     let mut st = state();
     match out {
-        Ok(corners) => {
-            st.info = format!("{{\"facets\":{}}}", corners.len() / 9).into_bytes();
-            st.triangles = corners.iter().flat_map(|&x| (x as f32).to_le_bytes()).collect();
+        Ok(once) => {
+            st.info = format!("{{\"facets\":{},\"repeated\":{}}}", once.positions.len() / 9, once.repeated).into_bytes();
+            st.triangles = once.positions.iter().flat_map(|&x| (x as f32).to_le_bytes()).collect();
             0
         }
         Err(e) => {
@@ -864,8 +865,14 @@ pub fn detect_planes(data: &[u8], tol: Option<f64>, clock: Option<&(dyn Fn() -> 
     planes_on(mesh_of(data)?, tol, clock).map(|(_, _, owner, info)| (owner, info))
 }
 
-/// The facets of the file's bytes (STL or OpenCTM): each one's three corners, nine numbers, in the file's order.
-pub fn triangles_of(data: &[u8]) -> Result<Vec<f64>, String> {
+/// The facets of the file's bytes (STL or OpenCTM) as the painting numbers them: each one's three corners, nine numbers,
+/// in the file's order, those that repeat another left out ([`mesh::once`]).
+pub fn triangles_of(data: &[u8]) -> Result<Once, String> {
+    mesh::once(corners_of(data)?, &Watch::none()).map_err(|e| e.to_string())
+}
+
+/// Every facet of the file's bytes, its repeats too.
+fn corners_of(data: &[u8]) -> Result<Vec<f64>, String> {
     let positions = if ctm::is_ctm(data) { ctm::parse(data)? } else { stl::parse(data)? };
     if positions.is_empty() {
         return Err("no facets in the file".into());
@@ -875,7 +882,7 @@ pub fn triangles_of(data: &[u8]) -> Result<Vec<f64>, String> {
 
 /// The mesh of the file's bytes (STL or OpenCTM).
 fn mesh_of(data: &[u8]) -> Result<Mesh, String> {
-    Mesh::new_watched(triangles_of(data)?, &Watch::none()).map_err(|e| e.to_string())
+    Mesh::new_watched(corners_of(data)?, &Watch::none()).map_err(|e| e.to_string())
 }
 
 /// How alike each facet of `mesh` is to the one across each of its sides (NaN where none is), the facets grouped by it as the
@@ -1249,7 +1256,8 @@ pub fn run(data: &[u8], options: &Options, clock: Option<&(dyn Fn() -> f64 + Syn
     run_with(data, options, &[], clock, tell)
 }
 
-/// [`run`], the edges `seams` (each the two facets it lies between) barriers to the NG flow's walks.
+/// [`run`], the edges `seams` (each the two facets it lies between, numbered as [`triangles_of`] gives them) barriers to
+/// the NG flow's walks.
 pub fn run_with(
     data: &[u8],
     options: &Options,
@@ -2023,7 +2031,7 @@ mod tests {
             let mut values: Vec<f64> = s.params.iter().chain(catalogue::CHANGES).map(|p| p.default).collect();
             let (failed, file, info) = ask(i, &values);
             assert_eq!(failed, 0, "{}: {info}", s.id);
-            assert_eq!(info, format!("{{\"facets\":{}}}", triangles_of(&file).unwrap().len() / 9), "{}", s.id);
+            assert_eq!(info, format!("{{\"facets\":{}}}", triangles_of(&file).unwrap().positions.len() / 9), "{}", s.id);
             state().input = file;
             assert_eq!(paint(0.0, 0.0, 1), 0, "{}", s.id);
             // refused, nothing of the last is left
@@ -2180,6 +2188,33 @@ mod tests {
         let classic = super::run(data, &super::asked(None, None, 0), None, &quiet).expect("painted");
         let given = super::run_with(data, &super::asked(None, None, 0), &pairs, None, &quiet).expect("painted");
         assert!(!given.info.contains("\"barriers\"") && given.kept.painted.owner == classic.kept.painted.owner);
+    }
+
+    /// A file that repeats its facets: the page draws the facets the painting counts (triangles_of), so the seams drawn on
+    /// them and the groups painted are the plain file's; and the page is told what was left out.
+    #[test]
+    fn a_file_repeating_its_facets_is_drawn_and_painted_as_without() {
+        let data = include_bytes!("../../../testdata/SampleBracket.stl");
+        let (head, facets) = data.split_at(84);
+        let count = facets.len() / 50;
+        let twice: Vec<u8> = facets.chunks(50).flat_map(|f| [f, f].concat()).collect();
+        let many = [&head[..80], &(2 * count as u32).to_le_bytes(), &twice].concat();
+        let (plain, drawn) = (super::triangles_of(data).unwrap(), super::triangles_of(&many).unwrap());
+        assert_eq!((plain.repeated, drawn.repeated), (0, count));
+        assert_eq!(drawn.positions, plain.positions);
+        let events = std::sync::Mutex::new(Vec::new());
+        let tell = |e: &str| events.lock().unwrap().push(e.to_string());
+        let options = super::asked(None, None, 1);
+        let whole = super::run(data, &options, None, &|_| {}).expect("painted");
+        let face = whole.kept.painted.groups.iter().max_by_key(|g| g.tris.len()).expect("a group").tris.clone();
+        let (pairs, _) = super::cut_of(&whole.kept.mesh, &face);
+        let cut = super::run_with(data, &options, &pairs, None, &|_| {}).expect("painted with seams");
+        let same = super::run_with(&many, &options, &pairs, None, &tell).expect("painted with seams");
+        assert!(cut.kept.painted.groups.len() > whole.kept.painted.groups.len());
+        assert_eq!(same.kept.painted.owner, cut.kept.painted.owner);
+        assert_eq!(same.glb, cut.glb);
+        let told = events.into_inner().unwrap();
+        assert!(told.iter().any(|e| e.contains("\"note\"") && e.contains(&format!("{count} of the {} facets repeat", 2 * count))));
     }
 
     #[test]
@@ -2438,13 +2473,13 @@ mod tests {
     fn reads_the_triangles_of_an_stl_and_an_openctm_file() {
         // the preview's facets, nine numbers each, as many as the mesh the painting reads
         let data = include_bytes!("../../../testdata/SampleBracket.stl");
-        let corners = super::triangles_of(data).unwrap();
+        let corners = super::triangles_of(data).unwrap().positions;
         assert!(corners.len().is_multiple_of(9));
         assert_eq!(corners.len() / 9, super::mesh_of(data).unwrap().count);
         // an OpenCTM file (in the stls_collection submodule, when checked out)
         let ctm = concat!(env!("CARGO_MANIFEST_DIR"), "/../../stls_collection/unannotated/gears/stlhardwareparts_pawl.ctm");
         if let Ok(data) = std::fs::read(ctm) {
-            let corners = super::triangles_of(&data).unwrap();
+            let corners = super::triangles_of(&data).unwrap().positions;
             assert!(!corners.is_empty() && corners.len().is_multiple_of(9));
             assert_eq!(corners.len() / 9, super::mesh_of(&data).unwrap().count);
         }

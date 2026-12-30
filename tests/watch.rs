@@ -295,6 +295,14 @@ fn stops_at_any_ask<T: std::fmt::Debug>(name: &str, least: usize, run: &dyn Fn(&
     }
 }
 
+/// A mesh made of a file that gives every facet twice (mesh::once): stopped at any ask, there is none.
+#[test]
+fn a_mesh_with_repeats_stops_when_told() {
+    let mut given = untessellator_shapes::saddle(60).0;
+    given.extend_from_within(..);
+    stops_at_any_ask("facets repeated", 20, &|w| Mesh::new_watched(given.clone(), w).map(|m| (m.count, m.repeated)));
+}
+
 /// Two surfaces' meeting (brep::meeting) along many points, a circle and a B-spline: stopped at any ask it says it
 /// was stopped, never that it had too few points.
 #[test]

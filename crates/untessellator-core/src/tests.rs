@@ -105,6 +105,32 @@ fn each_body_becomes_the_solid_it_is_alone() {
     assert!((made[2].brep.mesh_volume - 26000.0).abs() < 1e-6);
 }
 
+/// A mesh with facets repeated becomes the solids it becomes without them, each body's triangles by the caller's numbers:
+/// the first of those on one place.
+#[test]
+fn triangles_repeated_leave_the_solids_and_their_numbers() {
+    let (positions, triangles, of) = together(&[cylinder(10.0, 20.0, 64), cube([50.0, 0.0, 0.0], 5.0, false)]);
+    let plain = reconstruct(&positions, &triangles, 0.05).unwrap();
+    // every third triangle again right after itself, from its next corner on, and the first ten once more at the end
+    let (mut many, mut first) = (Vec::new(), Vec::new());
+    for (t, &[a, b, c]) in triangles.iter().enumerate() {
+        first.push(many.len());
+        many.push([a, b, c]);
+        if t % 3 == 0 {
+            many.push([b, c, a]);
+        }
+    }
+    many.extend_from_slice(&triangles[..10]);
+    let made = reconstruct(&positions, &many, 0.05).unwrap();
+    assert_eq!((plain.len(), made.len()), (2, 2));
+    for (k, (one, alone)) in made.iter().zip(&plain).enumerate() {
+        assert_eq!(alone.triangles, of[k], "body {k}");
+        assert!(one.triangles.iter().copied().eq(of[k].iter().map(|&t| first[t])), "body {k}: {:?}", one.triangles);
+        assert_eq!((one.tolerance, one.checked), (alone.tolerance, alone.checked), "body {k}");
+        assert_eq!((&one.brep.vertices, &one.brep.facet_face), (&alone.brep.vertices, &alone.brep.facet_face), "body {k}");
+    }
+}
+
 /// A body whose facets alone are no solid (a corner of one facet off the others' by more than so small a mesh pairs
 /// vertices within, and less than the whole does): the mesh is built whole, and taken apart, a solid a body all the
 /// same, each with its own shells, faces, edges, vertices, triangles and volume.

@@ -328,7 +328,7 @@ async function stepsWith(bytes, a) {
 }
 
 // the file's facets (STL or OpenCTM) for the preview, on an instance of `module`: { triangles (each facet's three
-// corners, nine f32, in the order the painting counts the facets), info } or { error }
+// corners, nine f32, in the order the painting counts the facets, those that repeat another left out), info } or { error }
 async function trianglesWith(module, bytes) {
   const env = { now: () => performance.now() / 1000, tell: () => {} };
   const w = (await WebAssembly.instantiate(module, { env })).exports;

@@ -1,8 +1,10 @@
 //! Facets, adjacency and curvature of a triangle soup (js/meshCore.js, js/bodies.js pairEdges, js/curvature.js).
 
 use super::geom::*;
-use super::hashing::HashMap;
+use super::hashing::{Fixed, HashMap};
 use super::watch::{Error, Holder, Watch, map_bytes, vec_bytes};
+use std::collections::hash_map::Entry;
+use std::hash::BuildHasher;
 
 /// One edge to a neighbouring facet and the dihedral angle across it, in degrees.
 #[derive(Clone, Copy, Debug)]
@@ -16,7 +18,7 @@ pub struct Curvature {
     pub valid: Vec<bool>,
 }
 
-/// Per-facet geometry of flat positions (9 per triangle).
+/// Per-facet geometry of flat positions (9 per triangle), each facet once ([`once`]).
 pub struct Mesh {
     pub count: usize,
     pub positions: Vec<f64>,
@@ -41,6 +43,10 @@ pub struct Mesh {
     /// The tolerance, x the diagonal: a group is exact, and on its surface, when every vertex is within it
     /// (default PREFLIGHT_DEV, 1e-5; set_tolerance raises it for a part whose maker allows more).
     pub on_rel: f64,
+    /// How many of the facets given repeated another and were left out ([`once`]).
+    pub repeated: usize,
+    /// Each facet's number among those given, ascending; empty where none was left out ([`Mesh::given`]).
+    given: Vec<usize>,
     /// The bytes its own tables hold (bytes, without the fits), counted once as it is built.
     tables: usize,
 }
@@ -53,23 +59,40 @@ impl Mesh {
     }
 
     /// The mesh of `positions`, nine coordinates per facet (three corners); an error when they are not whole facets.
+    /// A facet that repeats another is left out, counted in `repeated`, and those after it move up: [`Mesh::given`] is
+    /// a facet's number in `positions`.
     pub fn new(positions: Vec<f64>) -> Result<Mesh, String> {
         Mesh::new_watched(positions, &Watch::none()).map_err(|e| e.to_string())
     }
 
-    /// [`Mesh::new`], watched: it stops when `watch` says to.
+    /// [`Mesh::new`], watched: it stops when `watch` says to, and `watch` is told a note where facets were left out.
     ///
     /// # Errors
     /// [`Error::Cancelled`] when the watch said to stop; [`Error::Refused`] for coordinates that are not whole facets.
     pub fn new_watched(positions: Vec<f64>, watch: &Watch) -> Result<Mesh, Error> {
-        if !positions.len().is_multiple_of(9) {
-            return Err(format!("{} coordinates are not whole facets (nine each)", positions.len()).into());
+        let all = positions.len() / 9;
+        let once = once(positions, watch)?;
+        if once.repeated > 0 {
+            watch.note(|| {
+                format!("warning: {} of the {all} facets repeat another (the same three corners, the same way round): left out", once.repeated)
+            });
         }
+        Mesh::of(once, watch)
+    }
+
+    /// The mesh of some facets of another, `positions` their corners: that one has each facet once, and so has this.
+    pub(super) fn part(positions: Vec<f64>, watch: &Watch) -> Result<Mesh, Error> {
+        Mesh::of(Once { positions, given: Vec::new(), repeated: 0 }, watch)
+    }
+
+    /// The mesh of facets that are each there once.
+    fn of(once: Once, watch: &Watch) -> Result<Mesh, Error> {
+        let Once { positions, given, repeated } = once;
         let count = positions.len() / 9;
         let per_facet = 9 * size_of::<f64>() + 2 * size_of::<V3>() + 2 * size_of::<f64>() + 2 * size_of::<bool>() + size_of::<Vec<Edge>>();
         // its tables, in the ledger before they are made (the neighbours' lists are charged as they fill)
         let mut held = watch.charge("the mesh");
-        if held.set(count.saturating_mul(per_facet)) {
+        if held.set(count.saturating_mul(per_facet) + vec_bytes(&given)) {
             watch.check()?;
         }
         let mut centroids = vec![[0.0; 3]; count];
@@ -116,6 +139,8 @@ impl Mesh {
             step_angle: 0.0,
             fits: Default::default(),
             on_rel: super::measurements::PREFLIGHT_DEV,
+            repeated,
+            given,
             tables: 0,
         };
         mesh.adjacency = build_adjacency(&mesh, watch);
@@ -124,12 +149,18 @@ impl Mesh {
         mesh.curvature = facet_curvature(&mesh, watch);
         watch.check()?;
         let edges: usize = watch.watched(&mesh.adjacency).map(|a| a.capacity() * size_of::<Edge>()).sum();
-        mesh.tables = count * per_facet + edges;
+        mesh.tables = count * per_facet + edges + vec_bytes(&mesh.given);
         // held from here as the mesh, which painting holds again with its fits
         drop(held);
         watch.hold(Holder::Mesh, mesh.bytes())?;
         watch.check()?;
         Ok(mesh)
+    }
+
+    /// Facet `t`'s number among the facets the mesh was made of, those left out counted ([`once`]).
+    #[inline]
+    pub fn given(&self, t: usize) -> usize {
+        self.given.get(t).copied().unwrap_or(t)
     }
 
     /// The tolerance in model units: on_rel x the diagonal.
@@ -226,6 +257,87 @@ impl Mesh {
     pub fn edges(&self, t: usize) -> &[Edge] {
         self.adjacency.get(t).map_or(&[], Vec::as_slice)
     }
+}
+
+/// Facets each there once ([`once`]).
+pub struct Once {
+    /// Nine coordinates a facet, in the order given.
+    pub positions: Vec<f64>,
+    /// Each facet's number among those given, ascending; empty where none was left out (the numbers are the same).
+    pub given: Vec<usize>,
+    /// How many were left out.
+    pub repeated: usize,
+}
+
+/// The facets of `positions` (nine coordinates each) without those that repeat an earlier one: the same three corners in
+/// the same turn, whichever they start at. A facet twice on one place bounds nothing the first does not, but every side
+/// of it then has three facets or more, of which no two are told to lie next to each other for certain. The same corners
+/// the other way round are another facet, the back of a sheet with no thickness: it stays.
+///
+/// # Errors
+/// [`Error::Cancelled`] when the watch said to stop; [`Error::Refused`] for coordinates that are not whole facets.
+pub fn once(positions: Vec<f64>, watch: &Watch) -> Result<Once, Error> {
+    let (facets, rest) = positions.as_chunks::<9>();
+    if !rest.is_empty() {
+        return Err(format!("{} coordinates are not whole facets (nine each)", positions.len()).into());
+    }
+    let mut held = watch.charge("the facets told apart");
+    // the first facet of each turn of corners, by its hash (the next free number where another's is the same)
+    let mut first: HashMap<u64, usize> = HashMap::with_capacity_and_hasher(facets.len(), Fixed::default());
+    if held.set(map_bytes(&first)) {
+        watch.check()?;
+    }
+    let mut again: Vec<usize> = Vec::new();
+    for (t, f) in watch.watched(facets.iter().enumerate()) {
+        let corners = turn(f);
+        let mut at = Fixed::default().hash_one(corners);
+        loop {
+            match first.entry(at) {
+                Entry::Vacant(free) => {
+                    free.insert(t);
+                    break;
+                }
+                Entry::Occupied(there) if facets.get(*there.get()).is_some_and(|o| turn(o) == corners) => {
+                    again.push(t);
+                    held.at(again.len(), || map_bytes(&first) + vec_bytes(&again));
+                    break;
+                }
+                Entry::Occupied(_) => at = at.wrapping_add(1),
+            }
+            if watch.ticks(1) {
+                break;
+            }
+        }
+    }
+    watch.check()?;
+    let repeated = again.len();
+    if repeated == 0 {
+        return Ok(Once { positions, given: Vec::new(), repeated });
+    }
+    drop(first);
+    let left = facets.len() - repeated;
+    if held.set(vec_bytes(&again) + left.saturating_mul(size_of::<[f64; 9]>() + size_of::<usize>())) {
+        watch.check()?;
+    }
+    let mut kept = Vec::with_capacity(9 * left);
+    let mut given = Vec::with_capacity(left);
+    let mut next = again.iter().copied().peekable();
+    for (t, f) in watch.watched(facets.iter().enumerate()) {
+        if next.next_if_eq(&t).is_none() {
+            kept.extend_from_slice(f);
+            given.push(t);
+        }
+    }
+    watch.check()?;
+    Ok(Once { positions: kept, given, repeated })
+}
+
+/// Facet `f`'s three corners by their bits (-0 as 0), from the least on in its own turn: the same for two facets of the
+/// same corners in the same turn, and for no others.
+fn turn(f: &[f64; 9]) -> [[u64; 3]; 3] {
+    let at = |k: usize| [f[k], f[k + 1], f[k + 2]].map(|x| (x + 0.0).to_bits());
+    let (a, b, c) = (at(0), at(3), at(6));
+    [a, b, c].min([b, c, a]).min([c, a, b])
 }
 
 fn bounds(p: &[f64], watch: &Watch) -> (V3, V3) {
@@ -481,4 +593,50 @@ fn facet_curvature(mesh: &Mesh, watch: &Watch) -> Curvature {
         valid[t] = true;
     }
     Curvature { k1, valid }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    const A: V3 = [0.0, 0.0, 0.0];
+    const B: V3 = [1.0, 0.0, 0.0];
+    const C: V3 = [0.0, 1.0, 0.0];
+    const D: V3 = [1.0, 1.0, 0.5];
+
+    /// A facet given again is left out, whichever corner it starts at and with -0 for 0; the same corners the other way
+    /// round are another facet. Those left keep their order, and their numbers among all.
+    #[test]
+    fn a_facet_given_again_is_left_out_and_its_back_stays() {
+        let minus = [-0.0, 0.0, -0.0];
+        let given = [[A, B, C], [B, C, A], [B, D, C], [C, minus, B], [A, C, B], [C, B, D], [B, A, C]];
+        let once = once(given.concat().concat(), &Watch::none()).unwrap();
+        assert_eq!((once.given, once.repeated), (vec![0, 2, 4], 4));
+        assert_eq!(once.positions, [[A, B, C], [B, D, C], [A, C, B]].concat().concat());
+        // the mesh is of those, says what it left out and tells its caller
+        let notes = Mutex::new(Vec::new());
+        let tell = |p: super::super::watch::Progress| {
+            if let super::super::watch::Progress::Note(n) = p {
+                notes.lock().unwrap().push(n.to_string());
+            }
+        };
+        let mesh = Mesh::new_watched(given.concat().concat(), &Watch::new(&|| false, &tell)).unwrap();
+        assert_eq!((mesh.count, mesh.repeated, [0, 1, 2, 3].map(|t| mesh.given(t))), (3, 4, [0, 2, 4, 3]));
+        let notes = notes.into_inner().unwrap();
+        assert!(matches!(&notes[..], [n] if n.starts_with("warning: 4 of the 7 facets repeat another")), "{notes:?}");
+    }
+
+    /// Facets none of which repeats another are the very ones given: no copy made, no number changed, nothing told.
+    #[test]
+    fn facets_given_once_are_as_given() {
+        let given = [[A, B, C], [B, D, C], [A, C, B], [A, A, B], [A, B, B]].concat().concat();
+        let at = given.as_ptr();
+        let once = once(given.clone(), &Watch::none()).unwrap();
+        assert_eq!((&once.positions, once.given.len(), once.repeated), (&given, 0, 0));
+        let told = |p: super::super::watch::Progress| assert!(!matches!(p, super::super::watch::Progress::Note(_)), "{p:?}");
+        let mesh = Mesh::new_watched(given, &Watch::new(&|| false, &told)).unwrap();
+        assert_eq!((mesh.positions.as_ptr(), mesh.repeated, mesh.given(4)), (at, 0, 4));
+        assert!(super::once(vec![0.0; 10], &Watch::none()).is_err() && Mesh::new(vec![0.0; 8]).is_err());
+    }
 }

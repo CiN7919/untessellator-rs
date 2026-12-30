@@ -359,6 +359,12 @@ fn no_area_or_no_volume_is_refused() {
     assert!(err.contains("no volume"), "{err}");
 }
 
+/// A facet laid on another the same way round, its corners a rounding off that one's: given bit for bit it would be a
+/// repeat, which no mesh holds (mesh::once).
+fn beside(facet: &[f64]) -> impl Iterator<Item = f64> + '_ {
+    facet.iter().enumerate().map(|(i, x)| if i % 3 == 0 { x + 1e-9 } else { *x })
+}
+
 #[test]
 fn the_check_refuses_before_painting_what_build_refuses() {
     // a cube, and two touching along an edge: solids
@@ -371,7 +377,7 @@ fn the_check_refuses_before_painting_what_build_refuses() {
     // a sheet on the cube's top: its two facets laid again on it, once the same way round and once the other
     let mut sheet = cube([0.0; 3], false);
     let top = sheet[18..36].to_vec();
-    sheet.extend(&top[..9]);
+    sheet.extend(beside(&top[..9]));
     sheet.extend([&top[9..12], &top[15..18], &top[12..15]].concat());
     let err = check(sheet.clone()).unwrap_err();
     assert!(err.contains("not manifold"), "{err}");
@@ -423,7 +429,7 @@ fn defects_located_say_where_a_mesh_is_no_solid() {
 
     let mut sheet = cube([0.0; 3], false);
     let top = sheet[18..36].to_vec();
-    sheet.extend(&top[..9]);
+    sheet.extend(beside(&top[..9]));
     sheet.extend([&top[9..12], &top[15..18], &top[12..15]].concat());
     let d = located(sheet);
     assert_eq!(d.stacked.len(), 2, "{d:?}");
