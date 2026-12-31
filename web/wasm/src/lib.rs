@@ -401,6 +401,7 @@ fn asked(tol: Option<f64>, face: Option<f64>, flow: u32) -> Options<'static> {
         barriers: None,
         bodies: true,
         patches: false,
+        extrusions: false,
     }
 }
 

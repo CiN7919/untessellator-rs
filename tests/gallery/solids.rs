@@ -116,6 +116,7 @@ fn painted_of(dir: &Path, tol: Option<f64>) -> Result<(Mesh, painting::Painted, 
         barriers: None,
         bodies: false,
         patches: false,
+        extrusions: false,
     };
     let done = pipeline::untessellate(mesh, &options, &watch).map_err(|e| e.to_string())?;
     Ok((done.mesh, done.painted, watch))

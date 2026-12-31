@@ -77,7 +77,9 @@ side: the ledger against the heap and every ask, painting, one body anew and the
 test and `bodies_cross`, and the web crate's (the page's calls, an edit applied). After a change to that path, compare
 the gallery's multi-body solids before and after by hand: nothing else does.
 
-Linear extrusions (RFC 0007) are made by hand alone too, and tested as patches are: `patch/extruded.rs`'s own tests (the
+Linear extrusions (RFC 0007) are made by hand, or read from the facets when asked for (`--extrusions`, off by default, so no
+baseline has one): `tests/extrusions.rs` has the reading, on prisms made there whose every facet's face is known, and
+`extrusions_read_…` in `tests/watch.rs` and `tests/memory.rs`. The rest is tested as patches are: `patch/extruded.rs`'s own tests (the
 direction and the profile found, what is no extrusion refused), `tests/brep.rs`'s `a_box_with_an_extruded_top_is_a_solid`,
 `an_extrusion_…` in `tests/watch.rs` and `tests/memory.rs`, and the web crate's `an_extrusion_…`.
 

@@ -19,6 +19,8 @@
 //!
 //! The NG flow ([`Flow::Ng`]) keeps the steps and their numbers but plays no tolerance game (2) and reads its regions (4)
 //! by the NG loop alone (painting::surfaces_ng), seeded from the facets grouped by likeness: no planes found first, no passes.
+//! Asked for ([`Options::extrusions`]), it first reads the faces that are linear extrusions (`4.0`, painting::extrusions): their
+//! facets are held, the loop reads the others' regions, and the painting (5) takes both.
 //!
 //! [`Progress::Step`]: super::watch::Progress::Step
 
@@ -61,6 +63,10 @@ pub struct Options<'a> {
     /// paints the others (painting::patches); by default none is, and such a face is painted in the many pieces elementary
     /// surfaces hold. The classic flow reads none.
     pub patches: bool,
+    /// The faces that are linear extrusions of a profile no line or arc is read from the facets before the NG flow paints
+    /// the others (painting::extrusions); by default none is, and such a face is painted in the strips a plane or a
+    /// cylinder holds. The classic flow reads none.
+    pub extrusions: bool,
 }
 
 /// What the flow made.
@@ -761,7 +767,7 @@ pub fn face_floor(floor: f64, mesh: &Mesh, given: bool, flow: Flow) -> f64 {
     floor.max(held * mesh.exact())
 }
 
-/// The facets the patches `found` hold, as painting::surfaces_ng_over takes them: each one's patch, usize::MAX none.
+/// The facets the faces `found` hold, as painting::surfaces_ng_over takes them: each one's face, usize::MAX none.
 fn held(mesh: &Mesh, found: &[painting::Patched], watch: &Watch) -> Result<Vec<usize>, Error> {
     let mut of = vec![usize::MAX; mesh.count];
     for (i, p) in found.iter().enumerate() {
@@ -773,6 +779,39 @@ fn held(mesh: &Mesh, found: &[painting::Patched], watch: &Watch) -> Result<Vec<u
     }
     watch.check()?;
     Ok(of)
+}
+
+/// The faces of `extrusions` and `patches`, no facet in two: of two that share facets, the larger.
+fn disjoint(
+    mesh: &Mesh,
+    extrusions: Vec<painting::Patched>,
+    patches: Vec<painting::Patched>,
+    watch: &Watch,
+) -> Result<Vec<painting::Patched>, Error> {
+    let mut all = extrusions;
+    if all.is_empty() {
+        return Ok(patches);
+    }
+    all.extend(patches);
+    // (stable: of two as large, the extrusion)
+    all.sort_by_key(|p| std::cmp::Reverse(p.facets.len()));
+    let mut taken = vec![false; mesh.count];
+    all.retain(|p| {
+        let free = watch.watched(&p.facets).all(|&t| taken.get(t) == Some(&false));
+        if free {
+            watch.watched(&p.facets).for_each(|&t| taken[t] = true);
+        }
+        free
+    });
+    watch.check()?;
+    Ok(all)
+}
+
+/// The memory the faces `found` take, with the list of the one that holds each facet of the mesh.
+fn taken(mesh: &Mesh, found: &[painting::Patched]) -> usize {
+    let of = if found.is_empty() { 0 } else { mesh.count };
+    let own = |p: &painting::Patched| size_of_val(p) + p.surface.bytes() + p.facets.len() * size_of::<usize>();
+    found.iter().map(own).sum::<usize>() + of * size_of::<usize>()
 }
 
 /// Steps 1 to 6 on one mesh ([`untessellate`]). `solid`: the mesh is known to be one (told with its bodies), so
@@ -835,26 +874,32 @@ fn whole(mut mesh: Mesh, options: &Options, solid: bool, watch: &Watch) -> Resul
 
     // 4. The regions: each a surface and the facets it holds (the painter's stages, 4.1 .., in painting.rs)
     let step = watch.begin("4", "regions");
-    let mut kept = watch.charge("the patches found");
-    let mut patches: Vec<painting::Patched> = Vec::new();
+    let mut kept = watch.charge("the faces read");
+    let mut read: Vec<painting::Patched> = Vec::new();
     let regions = match options.flow {
         Flow::Classic => painting::surfaces_set(&mesh, watch, &settings)?,
         Flow::Ng => {
             let explorer = painting::ExplorerNg { overlap: settings.overlap, barriers: options.barriers };
+            if options.extrusions {
+                let step = watch.begin("4.0", "linear extrusions");
+                read = painting::extrusions(&mesh, options.barriers, watch)?;
+                kept.set(taken(&mesh, &read));
+                watch.check()?;
+                step.done(|| format!("{} extrusions of {} facets", read.len(), read.iter().map(|p| p.facets.len()).sum::<usize>()));
+            }
             if options.patches {
                 let step = watch.begin("4.0", "freeform faces");
-                patches = painting::patches(&mesh, settings.face_tol(), options.barriers, watch)?;
-                let facets: usize = patches.iter().map(|p| p.facets.len()).sum();
-                // (and with any, which of them each facet of the mesh is held by)
-                let by = if patches.is_empty() { 0 } else { mesh.count };
-                kept.set(patches.iter().map(|p| size_of_val(p) + p.surface.bytes()).sum::<usize>() + (facets + by) * size_of::<usize>());
+                let patches = painting::patches(&mesh, settings.face_tol(), options.barriers, watch)?;
+                let (n, facets) = (patches.len(), patches.iter().map(|p| p.facets.len()).sum::<usize>());
+                read = disjoint(&mesh, read, patches, watch)?;
+                kept.set(taken(&mesh, &read));
                 watch.check()?;
-                step.done(|| format!("{} patches of {facets} facets", patches.len()));
+                step.done(|| format!("{n} patches of {facets} facets"));
             }
-            if patches.is_empty() {
+            if read.is_empty() {
                 painting::surfaces_ng(&mesh, settings.face_tol(), explorer, watch)?
             } else {
-                painting::surfaces_ng_over(&mesh, settings.face_tol(), explorer, &held(&mesh, &patches, watch)?, watch)?
+                painting::surfaces_ng_over(&mesh, settings.face_tol(), explorer, &held(&mesh, &read, watch)?, watch)?
             }
         }
     };
@@ -862,18 +907,22 @@ fn whole(mut mesh: Mesh, options: &Options, solid: bool, watch: &Watch) -> Resul
 
     // 5. The painting: each facet given to one group, the regions' surfaces as they hold them
     let step = watch.begin("5", "painting");
-    let painted = painting::painted_with(&mesh, &regions, &patches, watch)?;
-    drop((patches, kept));
+    let painted = painting::painted_with(&mesh, &regions, &read, watch)?;
+    drop((read, kept));
     step.done(|| {
         let c = type_counts(&painted.groups);
         format!(
-            "{} groups: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} with no surface; {} facets unpainted",
+            "{} groups: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {}{} with no surface; {} facets unpainted",
             painted.groups.len(),
             c[0],
             c[1],
             c[2],
             c[3],
             c[4],
+            match painting::extrusion_count(&painted.groups) {
+                0 => String::new(),
+                n => format!("{n} extrusions, "),
+            },
             c[5],
             painted.unpainted
         )
@@ -900,6 +949,37 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Where a facet is in two of the faces read, the face with more of them keeps it and the other is left to the painter; of
+    /// two as large, the extrusion does.
+    #[test]
+    fn no_facet_read_is_in_two_faces() {
+        let mut flat = Vec::new();
+        for i in 0..40 {
+            let at = |i: i32, z: f64| {
+                let x = f64::from(i);
+                [x, f64::from((3.0 * (0.31 * x).sin() + 0.02 * x * x) as f32), z]
+            };
+            for tri in [[at(i, 0.0), at(i + 1, 0.0), at(i + 1, 9.0)], [at(i, 0.0), at(i + 1, 9.0), at(i, 9.0)]] {
+                flat.extend(tri.into_iter().flatten());
+            }
+        }
+        let (mesh, watch) = (Mesh::new(flat).unwrap(), Watch::none());
+        let found = painting::extrusions(&mesh, None, &watch).unwrap();
+        assert_eq!(found.iter().map(|p| p.facets.len()).collect::<Vec<_>>(), [80]);
+        let of = |r: std::ops::Range<usize>, tol: f64| painting::Patched { surface: found[0].surface.clone(), facets: r.collect(), tol };
+        // (told apart by their tolerances: 1 an extrusion, 2 a patch)
+        let kept = |e: &[std::ops::Range<usize>], p: &[std::ops::Range<usize>]| {
+            let [e, p] = [(e, 1.0), (p, 2.0)].map(|(all, tol)| all.iter().map(|r| of(r.clone(), tol)).collect::<Vec<_>>());
+            let mut all: Vec<_> = disjoint(&mesh, e, p, &watch).unwrap().iter().map(|p| (p.facets[0], p.facets.len(), p.tol)).collect();
+            all.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            all
+        };
+        assert_eq!(kept(&[], &[0..10, 20..30]), [(0, 10, 2.0), (20, 10, 2.0)]);
+        assert_eq!(kept(&[0..10, 60..70], &[]), [(0, 10, 1.0), (60, 10, 1.0)]);
+        assert_eq!(kept(&[0..10, 60..70], &[5..30, 40..50]), [(5, 25, 2.0), (40, 10, 2.0), (60, 10, 1.0)]);
+        assert_eq!(kept(&[0..10, 40..50], &[9..19, 49..59]), [(0, 10, 1.0), (40, 10, 1.0)]);
+    }
 
     /// A unit cube's 12 facets.
     fn cube() -> Mesh {

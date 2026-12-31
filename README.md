@@ -189,8 +189,10 @@ the merge base (`ci/regress.sh --regions`).
 
 Neither pipeline fits a freeform surface by itself, unless asked to: with `--patches` the NG pipeline first reads the
 faces that bend both ways as no elementary surface does from the facets, each one group on a B-spline patch
-(`painting/patches_ng.rs`), in place of the many pieces of tori and cones that hold it within the tolerance. On the web
-page's Edit a person can make one by hand: a B-spline
+(`painting/patches_ng.rs`), in place of the many pieces of tori and cones that hold it within the tolerance; with
+`--extrusions` the faces swept straight from a profile that is no line or arc (a gear's flank, a cam, a moulding), each one
+group on a linear extrusion (`painting/extruded_ng.rs`; RFC 0007, section 8), in place of the strips a plane or a cylinder
+holds. On the web page's Edit a person can make one by hand: a B-spline
 patch (`patch.rs`, `nurbs.rs`; RFC 0005), with guides drawn on it (RFC 0006), or a linear extrusion (RFC 0007). The
 solid takes such a group as a face on its surface.
 
@@ -645,6 +647,8 @@ cargo test --release -- --nocapture
   tolerance, each guide used on its line, and how near the true surface the fit stays between the vertices.
 - `tests/freeform.rs`: patches read from the facets, on parts made there whose every facet's face is known: each freeform
   face in one piece, and none where elementary surfaces hold the part.
+- `tests/extrusions.rs`: linear extrusions read from the facets, on prisms made there whose every facet's face is known:
+  each such face whole and in one piece, and none where a face only looks like one.
 - `tests/validate.rs`: a clean part has no bugs, and a facet in two groups is one.
 - `tests/brep.rs`: the solids.
   - The exact test parts (tangent-fillet, ball-seat, cone-sweep, countersunk-plate, SampleBracket) become solids of
