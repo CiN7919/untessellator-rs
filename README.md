@@ -13,7 +13,7 @@ desktop with other work beside it, so approximate.
 | [wing](examples/wing) | a wing section (NACA 2415) | 267 faces, 0.56 s | 4 faces, 0.21 s | `--extrusions` |
 | [00000206_000](examples/00000206_000) | a plinth of the annotated set (picture only) | 626 faces, 1.82 s | 271 faces, 0.93 s | `--extrusions` |
 | [fender](examples/fender) | a fender's bracket, 268 of its 3679 facets repeats of others | 328 groups, 0.83 s | 92 groups, 0.88 s | repeated facets |
-| [pot](examples/pot) | a pot of 215 777 facets, its walls curved both ways | 3348 groups, about 77 s | 604 groups, about 46 s | `--patches` |
+| [pot](examples/pot) | a pot of 215 777 facets, its walls curved both ways | 3348 groups, about 50 s | 604 groups, about 45 s | `--patches` |
 
 Faces are the solid's; every solid above is closed and valid. The fender and the pot are painted only: both meshes are
 open, so no solid is made of them.
