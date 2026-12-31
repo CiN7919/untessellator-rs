@@ -9,14 +9,16 @@
 //! Where it names faces and all of them are facet faces (a facet's loop against it, facets crossing), it is the
 //! faces on surfaces beside them that put it there (the layout moves the facets' border vertices onto them): those
 //! are `near`. Only faces on surfaces are blamed. What makes a solid none apart from the checks' defects (a body not
-//! closed, a gap past the tolerance, a part left out) is blamed on nothing.
+//! closed, a vertex off its edge, a part left out) is blamed on nothing; an edge off its face's surface on that face, once
+//! no defect is left.
 
 use super::super::brep::{Blame, Brep, Judged};
+use super::super::geom::V3;
 use super::super::hashing::HashSet;
 use super::super::watch::{Error, Watch, vec_bytes};
-use super::gaps::{Followed, gaps};
+use super::gaps::{Followed, Gaps, gaps};
 use super::of_brep::{Made, of_brep};
-use super::{Checks, Defect, Part, check};
+use super::{Checks, Defect, DefectKind, Part, check};
 
 /// The solid judged: what it blames, and a line saying what the verdict found ("valid", or its reasons).
 ///
@@ -37,7 +39,10 @@ pub fn judge(brep: &Brep, watch: &Watch) -> Result<Judged, Error> {
         blockers.push(format!("the file leaves out {}", made.omitted));
     }
     blockers.extend(checks.blocker());
-    let blames = blame(&checks, &made, brep, watch);
+    let mut blames = blame(&checks, &made, brep, watch);
+    if blames.is_empty() {
+        blames = blame_gaps(&measured, &made, brep, watch);
+    }
     watch.check()?;
     let valid = blockers.is_empty();
     let line = if valid {
@@ -64,26 +69,39 @@ pub fn blame(checks: &Checks, made: &Made, brep: &Brep, watch: &Watch) -> Vec<Bl
     watch.watched(&checks.defects).filter(|d| d.kind.fails()).map(|d| blamed(d, made, brep, watch)).collect()
 }
 
+/// Each body's largest gap of an edge from its face's surface, where past the tolerance, as a blame of that face: the
+/// checks follow the edges at other points, and may find no defect where such a gap alone fails the solid.
+pub fn blame_gaps(gaps: &Gaps, made: &Made, brep: &Brep, watch: &Watch) -> Vec<Blame> {
+    let wide = watch.watched(&gaps.bodies).filter(|b| b.edge_gap > gaps.tolerance).filter_map(|b| b.edge_gap_at);
+    let blames = wide.map(|(_, f, place)| blamed_at(DefectKind::EdgeOff, place, &[Part::Face(f)], made, brep, watch));
+    blames.filter(|b| !(b.at.is_empty() && b.near.is_empty())).collect()
+}
+
 /// One defect's blame.
 fn blamed(d: &Defect, made: &Made, brep: &Brep, watch: &Watch) -> Blame {
+    let parts: Vec<Part> = std::iter::once(d.part).chain(d.other).collect();
+    blamed_at(d.kind, d.at, &parts, made, brep, watch)
+}
+
+/// The blame of a defect of this `kind` at `place` that names `parts`.
+fn blamed_at(kind: DefectKind, place: V3, parts: &[Part], made: &Made, brep: &Brep, watch: &Watch) -> Blame {
     let on = |f: &usize| brep.faces.get(*f).is_some_and(|x| x.on_surface());
     let sorted = |mut fs: Vec<usize>| {
         fs.sort_unstable();
         fs.dedup();
         fs
     };
-    let parts = || std::iter::once(d.part).chain(d.other);
-    let faces: Vec<usize> = parts().filter(|p| matches!(p, Part::Face(_))).flat_map(|p| made.faces_at(p)).copied().collect();
+    let faces: Vec<usize> = parts.iter().filter(|p| matches!(p, Part::Face(_))).flat_map(|&p| made.faces_at(p)).copied().collect();
     let (at, near) = if faces.is_empty() {
         // named by edges and vertices: the faces at them
-        (watch.watched(parts().flat_map(|p| made.faces_at(p))).copied().filter(on).collect(), Vec::new())
+        (watch.watched(parts.iter().flat_map(|&p| made.faces_at(p))).copied().filter(on).collect(), Vec::new())
     } else {
         let at: Vec<usize> = faces.iter().copied().filter(on).collect();
         // facet faces alone: the faces on surfaces sharing a vertex with them
         let near = if at.is_empty() { beside(brep, &faces, watch) } else { Vec::new() };
         (at, near)
     };
-    Blame { kind: d.kind.name().to_string(), place: d.at, at: sorted(at), near: sorted(near) }
+    Blame { kind: kind.name().to_string(), place, at: sorted(at), near: sorted(near) }
 }
 
 /// The faces on surfaces that share a vertex with one of `faces`.

@@ -258,14 +258,19 @@ impl Cx<'_> {
             (_, None) => {
                 // each point found from the last one's place on the surface (neighbours along an edge), the grid
                 // searched only where that lands farther than the placing tolerance (the model's own may be below what
-                // its coordinates hold)
+                // its coordinates hold); and for a point that would be the farthest yet, past the model's own: where a
+                // surface passes itself nearer than the placing tolerance, the last place may lead to the wrong side
                 let ps = Param::of(&f.surface)?;
-                let last = std::cell::Cell::new(None);
+                let last = std::cell::Cell::new((None, 0.0f64));
                 let near = self.tol.max(1e-3);
                 each(&|p| {
-                    let (u, v, d) = ps.invert(p, last.get(), near, watch)?;
-                    last.set(Some((u, v)));
-                    Some(d)
+                    let (from, most) = last.get();
+                    let mut found = ps.invert(p, from, near, watch)?;
+                    if found.2 > self.tol.max(most) && self.tol < near {
+                        found = ps.invert(p, from, self.tol, watch)?;
+                    }
+                    last.set((Some((found.0, found.1)), most.max(found.2)));
+                    Some(found.2)
                 })?
             }
         }
