@@ -68,6 +68,8 @@ const PARTED: f64 = 0.1;
 const TRACE: f64 = 0.01;
 /// The facets an elementary surface is read from to ask whether it holds a part.
 const SAMPLE: usize = 32;
+/// The most a quadric of unit coefficients changes over a unit within the unit cube: the square root of 14.
+const SLOPE: f64 = 3.75;
 /// The rounds of joining, and the neighbours a piece is offered to in each, the smoothest border first.
 const ROUNDS: usize = 8;
 const OFFERS: usize = 4;
@@ -419,8 +421,8 @@ impl Tree {
         let n = mesh.count;
         let mut held = watch.charge("the patches' tree");
         let entry = size_of::<(u32, Border)>() + 1;
-        // the maps' entries (two an edge, at least four a map), the nodes and the heap
-        let each = 4 * entry + 2 * size_of::<HashMap<u32, Border>>() + size_of::<Extent>() + size_of::<[u32; 8]>();
+        // the maps' entries (two an edge, at least four a map), the nodes, their areas and readings, and the heap
+        let each = 4 * entry + 2 * size_of::<HashMap<u32, Border>>() + size_of::<Extent>() + size_of::<[u32; 8]>() + size_of::<[f64; 4]>();
         held.set(n * each + size_of::<Pair>() * web.sides.len());
         watch.check()?;
         let mut beside: Vec<HashMap<u32, Border>> = watch.map_indices(n, |_| HashMap::default());
@@ -563,10 +565,14 @@ impl Tree {
         self.over.get(i as usize).is_some_and(|&o| o >= PARTED)
     }
 
+    /// The facets of node `i`, in the order they were joined.
+    fn own(&self, i: u32) -> &[u32] {
+        self.span.get(i as usize).and_then(|s| self.order.get(s[0] as usize..s[1] as usize)).unwrap_or(&[])
+    }
+
     /// The facets of node `i`, ascending.
     fn facets(&self, i: u32, watch: &Watch) -> Vec<usize> {
-        let own = self.span.get(i as usize).and_then(|s| self.order.get(s[0] as usize..s[1] as usize)).unwrap_or(&[]);
-        let mut out = watch.map(own, |&t| t as usize);
+        let mut out = watch.map(self.own(i), |&t| t as usize);
         out.sort_unstable();
         out
     }
@@ -597,13 +603,78 @@ fn held(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch) -> Result<Option
     }
 }
 
+/// Whether no plane, sphere, cylinder or cone comes within `tol` of all the corners of `facets`, told without fitting one: each
+/// is a quadric, and there is none. In a frame scaled to the corners' extents a quadric of unit coefficients changes by no
+/// more than SLOPE over a unit, so where one passes within `tol` of a corner it is as small there; the least it can be over
+/// all of them is the least eigenvalue of its monomials' products.
+fn off_every_quadric(mesh: &Mesh, facets: &[usize], tol: f64) -> bool {
+    let points: Vec<V3> = facets.iter().flat_map(|&t| [0, 1, 2].map(|k| mesh.corner(t, k))).collect();
+    let n = points.len() as f64;
+    let mid = [0, 1, 2].map(|k| points.iter().map(|p| p[k]).sum::<f64>() / n);
+    // (any frame will do; across the facets the extent is the least, and tells the most scaled up)
+    let up = normalize(facets.iter().fold([0.0; 3], |sum, &t| add(sum, mesh.normals[t])));
+    let side = perp(up);
+    let frame = [side, cross(up, side), up];
+    let own: Vec<V3> = points.iter().map(|&p| frame.map(|f| dot(sub(p, mid), f))).collect();
+    let far = [0, 1, 2].map(|k| own.iter().map(|p| p[k].abs()).fold(0.0, f64::max));
+    let off = tol * far.iter().map(|x| 1.0 / (x * x)).sum::<f64>().sqrt();
+    // (as large as the rounding of the sums at the least)
+    let least = (n * (SLOPE * off * (1.0 + off)).powi(2)).max(1e-12 * n);
+    if !least.is_finite() {
+        return false;
+    }
+    let mut m = [[0.0; 10]; 10];
+    for p in &own {
+        let [x, y, z] = [0, 1, 2].map(|k| p[k] / far[k]);
+        let of = [1.0, x, y, z, x * x, y * y, z * z, x * y, x * z, y * z];
+        for (row, a) in m.iter_mut().zip(of) {
+            for (sum, b) in row.iter_mut().zip(of) {
+                *sum += a * b;
+            }
+        }
+    }
+    // the least eigenvalue is above `least` where the products less it are positive definite: every pivot is above 0
+    for (k, row) in m.iter_mut().enumerate() {
+        row[k] -= least;
+    }
+    for k in 0..10 {
+        let pivot = m[k];
+        if pivot[k].is_nan() || pivot[k] <= 0.0 {
+            return false;
+        }
+        for row in &mut m[k + 1..] {
+            let share = row[k] / pivot[k];
+            for (x, y) in row.iter_mut().zip(pivot) {
+                *x -= share * y;
+            }
+        }
+    }
+    true
+}
+
+/// The facets at places `first`, `first + every` and so on of `all` put in ascending order, without the rest being put in it.
+fn spread(all: &mut [usize], first: usize, every: usize, out: &mut Vec<usize>) {
+    if first < all.len() {
+        let half = (all.len() - first).div_ceil(every) / 2;
+        let (below, &mut middle, above) = all.select_nth_unstable(first + half * every);
+        spread(below, first, every, out);
+        out.push(middle);
+        spread(above, every - 1, every, out);
+    }
+}
+
 /// Whether one elementary surface holds every corner of the facets within `tol`. It is read from a few of them, spread
 /// evenly: were all on it, so would these be.
-fn elementary(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch) -> bool {
-    let few: Vec<usize> = facets.iter().step_by(facets.len().div_ceil(SAMPLE).max(1)).copied().collect();
-    KINDS.into_iter().any(|kind| {
+fn elementary(mesh: &Mesh, facets: impl ExactSizeIterator<Item = usize> + Clone, tol: f64, watch: &Watch) -> bool {
+    let mut few = Vec::with_capacity(SAMPLE);
+    let mut all: Vec<usize> = watch.watched(facets.clone()).collect();
+    let every = all.len().div_ceil(SAMPLE).max(1);
+    spread(&mut all, 0, every, &mut few);
+    // (most parts of a freeform face are refused here: a fit to each costs a hundred times as much)
+    let torus = off_every_quadric(mesh, &few, tol);
+    KINDS.into_iter().filter(|&kind| !torus || kind == Kind::Torus).any(|kind| {
         super::super::fit::fit_region_as(kind, &few, mesh, watch)
-            .is_some_and(|f| watch.watched(facets).all(|&t| (0..3).all(|k| f.surface.distance(mesh.corner(t, k)).abs() <= tol)))
+            .is_some_and(|f| watch.watched(facets.clone()).all(|t| (0..3).all(|k| f.surface.distance(mesh.corner(t, k)).abs() <= tol)))
     })
 }
 
@@ -673,7 +744,7 @@ impl<'m> Pieces<'m> {
     /// Whether node `top` is made of elementary faces: some lie on their surfaces as exactly as the file can say, or such
     /// surfaces hold most of it within what the mesh is known to, each by a good part.
     fn made_of_elementary(&self, tree: &Tree, top: u32, area: f64, watch: &Watch) -> Result<bool, Error> {
-        if self.certain(tree, top, watch)? >= TRACE * area {
+        if self.certain(tree, top, TRACE * area, watch)? {
             return Ok(true);
         }
         let (mut stack, mut sum) = (vec![(top, usize::MAX)], 0.0);
@@ -691,7 +762,7 @@ impl<'m> Pieces<'m> {
             if own < PART * area || count < LEAST {
                 continue;
             }
-            if elementary(self.mesh, &tree.facets(i, watch), self.mesh.exact(), watch) {
+            if elementary(self.mesh, tree.own(i).iter().map(|&t| t as usize), self.mesh.exact(), watch) {
                 sum += own;
             } else {
                 stack.extend(tree.parts(i).into_iter().flatten().map(|p| (p, count)));
@@ -701,10 +772,12 @@ impl<'m> Pieces<'m> {
         Ok(sum >= ELEMENTARY * area)
     }
 
-    /// The area of the faces under node `top` that were drawn as elementary ones without doubt (`CERTAIN`).
-    fn certain(&self, tree: &Tree, top: u32, watch: &Watch) -> Result<f64, Error> {
+    /// Whether the faces under node `top` that were drawn as elementary ones without doubt (`CERTAIN`) have an area of `enough`.
+    fn certain(&self, tree: &Tree, top: u32, enough: f64, watch: &Watch) -> Result<bool, Error> {
         let (mut stack, mut sum) = (vec![(top, usize::MAX)], 0.0);
-        while let Some((i, mut refused)) = stack.pop() {
+        while sum < enough
+            && let Some((i, mut refused)) = stack.pop()
+        {
             if watch.ticks(1) {
                 break;
             }
@@ -714,7 +787,8 @@ impl<'m> Pieces<'m> {
             }
             // (inside a face, one of almost the same facets as the last refused is not asked)
             if tree.parted(i) || count >= MANY && count as f64 <= AGAIN * refused as f64 {
-                if elementary(self.mesh, &tree.facets(i, watch), CERTAIN * self.mesh.rounding, watch) {
+                // (asked of thousands of nodes, most refused by the few)
+                if elementary(self.mesh, tree.own(i).iter().map(|&t| t as usize), CERTAIN * self.mesh.rounding, watch) {
                     sum += tree.area(i);
                     continue;
                 }
@@ -723,7 +797,7 @@ impl<'m> Pieces<'m> {
             stack.extend(tree.parts(i).into_iter().flatten().map(|p| (p, refused)));
         }
         watch.check()?;
-        Ok(sum)
+        Ok(sum >= enough)
     }
 
     fn push(&mut self, facets: Vec<usize>, surface: Option<Nurbs>, watch: &Watch) {
@@ -790,8 +864,8 @@ impl<'m> Pieces<'m> {
         let mut told: HashSet<[u32; 4]> = HashSet::default();
         let least = (WAVES * self.hold.wave).powi(2);
         for _ in 0..ROUNDS {
-            // what the maps take: a piece that goes leaves its own, and the one it goes to may grow (any other gives one
-            // border up for one)
+            // what the maps take: a piece that goes leaves its own, the one it goes to may grow, and so may any beside it,
+            // though it gives one border up for one
             let mut maps = watch.watched(&beside).map(map_bytes).sum::<usize>();
             let mut order: Vec<(f64, u32)> =
                 watch.watched(self.list.iter().enumerate()).filter_map(|(i, p)| p.as_ref().map(|p| (p.area, i as u32))).collect();
@@ -816,15 +890,18 @@ impl<'m> Pieces<'m> {
                                 q.surface = surface;
                             }
                         }
-                        maps -= map_bytes(&beside[i as usize]) + map_bytes(&beside[j as usize]);
+                        let mut before = map_bytes(&beside[i as usize]) + map_bytes(&beside[j as usize]);
                         for (c, border) in std::mem::take(&mut beside[i as usize]) {
+                            let own = if c == j { 0 } else { map_bytes(&beside[c as usize]) };
                             beside[c as usize].remove(&i);
                             if c != j {
                                 beside[j as usize].entry(c).or_default().add(border);
                                 beside[c as usize].entry(j).or_default().add(border);
+                                before += own;
+                                maps += map_bytes(&beside[c as usize]);
                             }
                         }
-                        maps += map_bytes(&beside[j as usize]);
+                        maps = (maps + map_bytes(&beside[j as usize])).saturating_sub(before);
                     }
                 }
             }
@@ -897,7 +974,7 @@ impl<'m> Pieces<'m> {
             let tol = if p.area < least { self.hold.corner } else { self.mesh.exact() };
             // (on fewer facets than its net has control points a surface tells nothing of the face)
             let net = surface.count()[0] * surface.count()[1];
-            if p.facets.len() < net || elementary(self.mesh, &p.facets, tol, watch) {
+            if p.facets.len() < net || elementary(self.mesh, p.facets.iter().copied(), tol, watch) {
                 continue;
             }
             // a closer one may wave more between the corners: where they are not found on it, the next, and the first last
@@ -970,4 +1047,64 @@ pub fn patches(mesh: &Mesh, face_tol: FaceTol, barriers: Option<&Barriers>, watc
     let out = pieces.laid(watch)?;
     step.done(|| format!("{} patches", out.len()));
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The mesh of `at` over the unit square in `n` by `n` cells, turned, moved off the origin and rounded to f32 as a file's.
+    fn sheet(n: usize, at: impl Fn(f64, f64) -> V3) -> Mesh {
+        let frame = [normalize([1.0, 2.0, -0.5]), normalize(cross([1.0, 2.0, -0.5], [0.3, -1.0, 0.8]))];
+        let frame = [frame[0], frame[1], cross(frame[0], frame[1])];
+        let put = |i: usize, j: usize| {
+            let p = at(i as f64 / n as f64, j as f64 / n as f64);
+            [0, 1, 2].map(|k| f64::from((p[0] * frame[0][k] + p[1] * frame[1][k] + p[2] * frame[2][k] + 40.0) as f32))
+        };
+        let mut flat = Vec::new();
+        for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))) {
+            for tri in [[put(i, j), put(i + 1, j), put(i, j + 1)], [put(i + 1, j), put(i + 1, j + 1), put(i, j + 1)]] {
+                flat.extend(tri.into_iter().flatten());
+            }
+        }
+        Mesh::new(flat).unwrap()
+    }
+
+    /// The sample is the one the facets in order would give.
+    #[test]
+    fn a_sample_is_spread_as_in_order() {
+        for (n, every) in [(0, 1), (1, 1), (31, 1), (32, 1), (33, 2), (100, 4), (1000, 32), (4097, 129)] {
+            let mut mixed: Vec<usize> = (0..n).map(|k| (k * 7919 + 13) % 104_729).collect();
+            let mut sorted = mixed.clone();
+            sorted.sort_unstable();
+            let mut few = Vec::new();
+            spread(&mut mixed, 0, every, &mut few);
+            assert_eq!(few, sorted.into_iter().step_by(every).collect::<Vec<_>>(), "{n} by {every}");
+        }
+    }
+
+    /// A sample a plane, a sphere, a cylinder or a cone holds is never told off them all, however little of it there is, and
+    /// one of a face that bends otherwise is.
+    #[test]
+    fn a_quadric_is_never_told_off() {
+        let off = |m: &Mesh| {
+            let few: Vec<usize> = (0..m.count).step_by(m.count.div_ceil(SAMPLE)).collect();
+            off_every_quadric(m, &few, CERTAIN * m.rounding)
+        };
+        for wide in [0.01, 0.1, 0.5, 1.5, 3.0] {
+            for n in [4, 12] {
+                let turn = |r: f64, a: f64| [r * (wide * a).cos(), r * (wide * a).sin()];
+                let on = |kind: &str, m: Mesh| assert!(!off(&m), "a {kind} {wide} rad wide, {n} cells");
+                on("plane", sheet(n, |u, v| [9.0 * u, 4.0 * wide * v, 0.0]));
+                on("cylinder", sheet(n, |u, v| [turn(5.0, u)[0], turn(5.0, u)[1], 7.0 * v]));
+                on("cone", sheet(n, |u, v| [turn(6.0 - 4.0 * v, u)[0], turn(6.0 - 4.0 * v, u)[1], 7.0 * v]));
+                on("cone's tip", sheet(n, |u, v| [turn(4.0 * v, u)[0], turn(4.0 * v, u)[1], 7.0 * v]));
+                let ball = |u: f64, v: f64| (5.0 * (0.4 * wide * v).cos(), 5.0 * (0.4 * wide * v).sin(), u);
+                on("sphere", sheet(n, |u, v| [turn(ball(u, v).0, u)[0], turn(ball(u, v).0, u)[1], ball(u, v).1]));
+            }
+        }
+        let ring = |u: f64, v: f64| (9.0 + 3.0 * (2.0 * v).cos(), 3.0 * (2.0 * v).sin(), 1.5 * u);
+        assert!(off(&sheet(12, |u, v| [ring(u, v).0 * ring(u, v).2.cos(), ring(u, v).0 * ring(u, v).2.sin(), ring(u, v).1])), "a torus");
+        assert!(off(&sheet(12, |u, v| [40.0 * u, 30.0 * v, 5.0 * (2.0 * u).sin() * (2.1 * v + 0.2).sin()])), "a waved sheet");
+    }
 }
