@@ -6,9 +6,10 @@ use super::super::super::mesh::Mesh;
 use super::super::super::painting::{Group, Painted};
 use super::super::super::surface::Surface;
 use super::super::super::watch::Watch;
+use super::super::gaps::{BodyGaps, Gaps};
 use super::super::of_brep::{Made, of_brep};
 use super::super::{Checks, Defect, DefectKind, Note, Part};
-use super::{blame, judge};
+use super::{blame, blame_gaps, judge};
 
 /// The box, 10 wide, its corners' facets outward: bottom, top, then the four sides; every side but the top painted on
 /// its plane.
@@ -116,6 +117,25 @@ fn a_facet_faces_defect_blames_the_faces_on_surfaces_beside_it() {
     }
     let x = one(&b, &w, DefectKind::FacesCross, face_part(&w, top[0]), Some(face_part(&w, top[1])));
     assert_eq!((x.at, x.near), (vec![], sides));
+}
+
+/// A gap past the tolerance with no defect beside it is blamed on the face it is at, or on those beside a facet face; one
+/// within the tolerance on nothing.
+#[test]
+fn a_gap_alone_blames_the_face_it_is_at() {
+    let (b, w) = boxed();
+    let (top, on) = faces(&b);
+    let at = |face: usize, gap: f64| {
+        let Part::Face(f) = face_part(&w, face) else { panic!("a face") };
+        let body =
+            BodyGaps { closed: true, open_edges: 0, vertex_gap: 0.0, edge_gap: gap, edge_gap_at: Some((Some(0), f, [1.0, 2.0, 3.0])), unmeasured: 0 };
+        blame_gaps(&Gaps { tolerance: 1e-6, bodies: vec![body] }, &w, &b, &Watch::none())
+    };
+    let own = at(on[0], 2e-6);
+    assert_eq!((own.len(), &own[0].at, own[0].near.len(), own[0].place), (1, &vec![on[0]], 0, [1.0, 2.0, 3.0]));
+    let beside = at(top[0], 2e-6);
+    assert_eq!((beside.len(), beside[0].at.len(), beside[0].near.len()), (1, 0, 4));
+    assert!(at(on[0], 5e-7).is_empty());
 }
 
 /// Defects named by an edge: the faces on surfaces either side, nothing near, though one side be a facet face.
