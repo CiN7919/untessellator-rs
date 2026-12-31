@@ -271,28 +271,32 @@ fn stops_at_any_ask<T: std::fmt::Debug>(name: &str, least: usize, run: &dyn Fn(&
     };
     // each run starts at the same count of the thread's iterations, which goes on from one watch to the next: it then asks
     // as often as the others
-    let afresh = || Watch::none().ticks(usize::MAX);
-    afresh();
+    Watch::none().ticks(usize::MAX);
     run(&Watch::new(&count, &|_| {})).unwrap();
     let total = asks.load(Ordering::Relaxed);
     assert!(total > least, "{name}: only {total} asks");
     for k in 0..24 {
-        let n = 1 + k * (total - 1) / 23;
-        let asked = AtomicUsize::new(0);
-        let when: Mutex<Option<Instant>> = Mutex::new(None);
-        let stop = || {
-            let yes = asked.fetch_add(1, Ordering::Relaxed) + 1 >= n;
-            if yes {
-                when.lock().unwrap().get_or_insert_with(Instant::now);
-            }
-            yes
-        };
-        afresh();
-        let got = run(&Watch::new(&stop, &|_| {}));
-        assert_eq!(got.err(), Some(Error::Cancelled), "{name}: stopped at ask {n} of {total}");
-        let after = when.lock().unwrap().map_or(Duration::ZERO, |w| w.elapsed());
-        assert!(after <= STOPS_WITHIN, "{name}: stopped at ask {n} of {total}: returned {after:?} after");
+        stops_at(name, 1 + k * (total - 1) / 23, run);
     }
+}
+
+/// Stopped at ask `n`, `run` is cancelled, soon.
+fn stops_at<T: std::fmt::Debug>(name: &str, n: usize, run: &dyn Fn(&Watch) -> Result<T, Error>) {
+    let asked = AtomicUsize::new(0);
+    let when: Mutex<Option<Instant>> = Mutex::new(None);
+    let stop = || {
+        let yes = asked.fetch_add(1, Ordering::Relaxed) + 1 >= n;
+        if yes {
+            when.lock().unwrap().get_or_insert_with(Instant::now);
+        }
+        yes
+    };
+    // (each run starts at the same count of the thread's iterations)
+    Watch::none().ticks(usize::MAX);
+    let got = run(&Watch::new(&stop, &|_| {}));
+    assert_eq!(got.err(), Some(Error::Cancelled), "{name}: stopped at ask {n}");
+    let after = when.lock().unwrap().map_or(Duration::ZERO, |w| w.elapsed());
+    assert!(after <= STOPS_WITHIN, "{name}: stopped at ask {n}: returned {after:?} after");
 }
 
 /// A mesh made of a file that gives every facet twice (mesh::once): stopped at any ask, there is none.
@@ -715,6 +719,62 @@ fn patches_read_stop_when_told() {
             assert_eq!(e.iter().map(|p| p.facets.len()).collect::<Vec<_>>(), [m.count / 2; 2]);
         })
     });
+}
+
+/// A prism on a wavy outline: `n` segments of a curve no line or arc is, in `rows` rows, open at its ends.
+fn wavy_wall(n: usize, rows: usize) -> Mesh {
+    wall(n, rows, |i| {
+        let t = 40.0 * i as f64 / n as f64;
+        [t, 3.0 * (0.31 * t).sin() + 0.02 * t * t]
+    })
+}
+
+/// A prism on an ellipse of `n` segments, in `rows` rows, closed all round and open at its ends.
+fn oval_wall(n: usize, rows: usize) -> Mesh {
+    wall(n, rows, |i| {
+        let a = std::f64::consts::TAU * (i % n) as f64 / n as f64;
+        [30.0 * a.cos(), 18.0 * a.sin()]
+    })
+}
+
+/// A prism 25 high on the outline of the points `foot` (of 0..=n), in `rows` rows, open at its ends.
+fn wall(n: usize, rows: usize, foot: impl Fn(usize) -> [f64; 2]) -> Mesh {
+    let at = |i: usize, j: usize| {
+        let [x, y] = foot(i);
+        [x, y, 25.0 * j as f64 / rows as f64].map(|x| f64::from(x as f32))
+    };
+    let mut flat = Vec::new();
+    for i in 0..n {
+        for j in 0..rows {
+            for tri in [[at(i, j), at(i + 1, j), at(i + 1, j + 1)], [at(i, j), at(i + 1, j + 1), at(i, j + 1)]] {
+                flat.extend(tri.iter().flatten());
+            }
+        }
+    }
+    Mesh::new(flat).unwrap()
+}
+
+/// The extrusions read from the facets (painting::extrusions: the panels, the creases, the walls, the profiles, the fit):
+/// stopped at any ask it is cancelled, soon.
+#[test]
+fn extrusions_read_stop_when_told() {
+    let read = |m: &Mesh, w: &Watch| {
+        painting::extrusions(m, None, w).map(|e| {
+            assert_eq!(e.iter().map(|p| p.facets.len()).sum::<usize>(), m.count);
+            e.len()
+        })
+    };
+    let open = wavy_wall(120, 6);
+    stops_at_any_ask("extrusions read", 10, &|w| read(&open, w));
+    let closed = oval_wall(120, 6);
+    stops_at_any_ask("extrusions read all round", 10, &|w| read(&closed, w));
+    // the profile of a closed one is read thrice round, all of it at the asks these begin with
+    for (n, rows) in [(120, 1), (120, 6), (1500, 1)] {
+        let m = oval_wall(n, rows);
+        for ask in 1..=100 {
+            stops_at(&format!("extrusions read round {n} segments in {rows} rows"), ask, &|w| read(&m, w));
+        }
+    }
 }
 
 /// A linear extrusion's fit (patch::fit_extruded: the region, the walk along its profile, the solves, the feet) on a

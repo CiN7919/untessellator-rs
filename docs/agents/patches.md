@@ -59,6 +59,8 @@ paints (`painting/patches_ng.rs`, RFC 0005, section 13), and fits each with `pat
   profile that turns otherwise than the facets under it (curls at an end) is never taken for one that holds them.
   It is a `Nurbs` of degree 3 x 1 with two rows a constant step apart, and only those numbers say so
   (`Nurbs::extrusion`, `nurbs::extrusion_of`; `painting::patch_kind`, `extrusion_count`; `patch_count` leaves it out).
+  Drawn by hand, or read from the facets when the NG pipeline is asked to (`painting/extruded_ng.rs`, which picks the facets
+  and fits them with `fit_extruded`).
   A solid's edge on a patch keeps nearer its faces than a loose tolerance asks (`brep.rs`'s `nearness`): a line or an
   arc only where the face runs so, not wherever its bow is within the tolerance.
   Its edge with a plane across its direction is the profile's stretch carried onto the plane (`brep.rs`'s `sectioned`),

@@ -70,6 +70,11 @@ Options:
   --patches         not with --classic: the freeform faces, those bent both ways as no elementary surface is, are read
                     from the facets first, each one group on a B-spline surface; by default such a face is painted
                     in the many pieces that tori, cones and cylinders hold within the tolerance
+  --extrusions      not with --classic: the faces swept straight from a profile that is no line or arc (a gear's
+                    flank, a cam, a moulding) are read from the facets first, each one group on a linear extrusion;
+                    by default such a face is painted in the strips a plane or a cylinder holds. Only where the
+                    mesh's vertices lie on the face to the file's precision, as a CAD program's do: in a scan or a
+                    simplified mesh none is found
   --classic         the classic pipeline: the tolerance game, plane detection, then the regions passes (the one the
                     CI gate and the tests run). --passes, --tol-rounds and --no-planes are its alone
   --passes <n>      with --classic: at most n regions passes: the first fill, then passes reclaiming neighbours while one makes
@@ -105,7 +110,7 @@ fn main() -> ExitCode {
     let mut allow_invalid = false;
     let mut brep_check = true;
     let mut budget: Option<f64> = None;
-    let (mut bodies, mut patches) = (false, false);
+    let (mut bodies, mut patches, mut extrusions) = (false, false, false);
     let mut tol: Option<f64> = None;
     let mut memory: Option<usize> = None;
     let mut settings = painting::Settings::default();
@@ -168,6 +173,10 @@ fn main() -> ExitCode {
             "--bodies" => bodies = true,
             "--patches" => {
                 patches = true;
+                ng_only = Some(args[i].clone());
+            }
+            "--extrusions" => {
+                extrusions = true;
                 ng_only = Some(args[i].clone());
             }
             "--no-planes" => settings.planes = false,
@@ -260,7 +269,7 @@ fn main() -> ExitCode {
             std::process::exit(i32::from(CANCELLED));
         }
     });
-    let options = pipeline::Options { tol, settings, solid, flow, barriers: None, bodies, patches };
+    let options = pipeline::Options { tol, settings, solid, flow, barriers: None, bodies, patches, extrusions };
     let result = run(
         &input,
         out_dir.as_deref(),

@@ -47,6 +47,8 @@ A workspace (see README, Crates); keep each to its part:
   (`painting::Barriers`, `painting/barrier_ng.rs`, given by `pipeline::Options::barriers`; the classic flow reads none).
   With `pipeline::Options::patches` (off by default) the freeform faces are read before it (`painting::patches`,
   `painting/patches_ng.rs`, step `4.0`) and their facets held; the module's header has its steps.
+  With `pipeline::Options::extrusions` (off by default) the faces that are linear extrusions are read before it
+  (`painting::extrusions`, `painting/extruded_ng.rs`, step `4.0`; RFC 0007, section 8) and their facets held.
 - `pipeline::Options::bodies` (off by default; the CLI's `--bodies`): a solid of several bodies (`brep::bodies`,
   asked only of a mesh not in one piece, `brep::in_one_piece`) is painted body by body, each body's facets a mesh of
   their own through steps 1 to 6 (step 0 and its `0.1`.. round them), then the paintings joined into one of the

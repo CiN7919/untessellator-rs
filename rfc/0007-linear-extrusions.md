@@ -1,6 +1,7 @@
 # RFC 0007: Linear extrusions: a profile swept straight, painted by hand and written to STEP
 
-- Status: implemented 2026-12-25, manual editing only. Section 7 (edited as a patch is) implemented the same day.
+- Status: implemented 2026-12-25, manual editing only. Section 7 (edited as a patch is) implemented the same day. Section 8
+  (read from the facets, asked for) added 2026-12-30.
 - Depends on: patches (RFC 0005), the Edit state (`web/wasm/src/edit.rs`, `web/edit.js`), the solid (`brep.rs`) and
   its STEP (`untessellator-export`).
 - Not ported from the studio: there is no JavaScript source for it.
@@ -19,7 +20,7 @@ is one still when undone, applied, saved or opened again. Where no extrusion hol
 nearest is made, a draft, as a patch's is; facets on one plane are refused, nothing changed. **Edit extrusion** in its
 menu opens it as a patch is opened (section 7).
 
-Auto never chooses it, and no pipeline and no command-line flag makes one.
+Auto never chooses it, and by default no pipeline makes one. The NG pipeline does when asked to (`--extrusions`, section 8).
 
 ## 3. How it is carried: a patch that is straight one way
 
@@ -65,7 +66,7 @@ no profile holds; `fit_extruded_near`, which the page uses, gives the nearest th
 - The direction taken from a neighbour's axis or normal.
 - A sharp corner within one profile: a crease ends the region, as for a patch.
 - Curvature breaks found by the fit itself: a line marks them (7.2).
-- Reading an extrusion automatically.
+- Reading an extrusion automatically (since then: section 8).
 
 ## 7. Edited as a patch is
 
@@ -147,3 +148,30 @@ A strip a mesher left, 18 degrees of bend over 2.8 mm, half a millimetre wide, i
   ends included (within BEND_MAX of their mean normal), and a draft takes a finer profile only for half the distance.
 - **A line along the bend is no sweep line.** At a loose tolerance a side of the strip is straight enough. A V line along
   which the facets turn more than across it is left out (`Bent`).
+
+## 8. Read from the facets (`painting::extrusions`, `--extrusions`)
+
+A part's flanks, cams and mouldings were painted in the strips a plane or a cylinder holds: 343 faces for a gear of 111.
+Asked for (`pipeline::Options::extrusions`; the command line's `--extrusions`; off by default, and the classic pipeline has
+none), the NG pipeline reads such faces before it paints anything (step `4.0`), holds their facets, and paints the others.
+
+- **No surface is tried.** A mesher puts its vertices on the face, so they lie on it but for the rounding of the file's
+  numbers (`Mesh::rounding`). The step reads the facets to that precision, some hundred times finer than the tolerance: what
+  is one plane, which creases run one way, which points of the profile are on one circle. That is what tells an extrusion
+  from a face that only looks like one within the tolerance (a wall drawn half a degree in, a wide torus).
+- **The steps** (the module's header has them): panels of one plane; the creases between them; the walls whose creases run
+  one way; the wall's profile as a chain of points; the stretches of it on no line and no arc, parted at corners; a stretch
+  that is one column of a face bent both ways left out (its ends go on smoothly into one other wall, or on nearly all of
+  both sides into facets about as high as its own); the facets round holes; the surface (section 4's fit).
+- **Arcs and lines stay the painter's.** A stretch is an arc where its points are on one circle to the file's precision and
+  the profile leaves it at once: any finely parted curve has three or more points in a row on a circle, but leaves it slowly.
+  Where a finely parted curve bends neither way, many of its chords are one plane to the file's precision: it is no line where
+  the curvature beside it falls evenly towards it, and by so much that the profile turns less within it than the file can tell.
+- **All round** (an elliptical bore) it is two halves, as no surface here closes on itself. A closed profile is read all
+  round: an arc or a line may go on past the point it begins at. That point, the way a profile runs and which of two equal
+  creases comes first are told by where they lie, so the facets' order changes nothing.
+- **What it does not read:** a profile of so few chords that no net the facets allow holds it (12 chords of an S; 20 are
+  enough); a mesh whose vertices are not on the face (a scan, a mesh simplified or repaired); a face bent both ways, whose
+  strips stay as they were.
+- **Checked** on the 1050 parts of the gallery and the annotated set, against their STEP files: see `tests/extrusions.rs` for
+  the cases made here, and the pull request for the numbers.
