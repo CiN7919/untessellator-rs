@@ -75,8 +75,9 @@ paints (`painting/patches_ng.rs`, RFC 0005, section 13), and fits each with `pat
   patch, with `distance`, `normal` and `foot`); its face is `FaceSurface::BSpline` with the patch's own numbers, and
   `Face::fit` is None for it: ask `Face::on_surface()` / `is_facet()`, never `fit`, whether a face is a facet. Its
   edges are B-splines through points on both surfaces, with two behaviours where a patch is one of the two, the
-  analytic path unchanged: `snap` takes no step ten times longer than the point is off (a patch all but tangent to
-  its neighbour, as across a smooth seam, makes their meeting ill-conditioned): on both within the tolerance the
+  analytic path unchanged (a checked solid's layout may take `snap_beside` there): `snap` takes no step ten times longer than
+  the point is off (a patch all but tangent to its neighbour, as across a smooth seam, makes their meeting
+  ill-conditioned): on both within the tolerance the
   point stays, else it moves by the mean of each surface's own step; and the edge's curve is `thinned`, the sparsest
   cubic through every 2^k-th of `refine`'s points that holds both surfaces, as a reader integrates a face over every
   span of its edges. `Curve::meeting`, `coincide`, `canonical` and `facing` stay analytic. A patch's face is demoted

@@ -428,9 +428,29 @@ fn a_checked_solid_is_counted() {
     let check = brep::Check::by(&judge, 0.5, "8");
     checked_is_counted("solid checked", &m, &painted, &check);
     // a loft whose faces leave the mesh, given up for that
-    let (m, painted) = common::gridded::painted_loft(32, 10, 0.2, 1e-3);
+    let (m, painted) = common::gridded::painted_loft(8, 16, 0.1, 5e-3);
     let judge = |_: &brep::Brep| brep::Judged { valid: true, ..Default::default() };
     checked_is_counted("solid brought onto its mesh", &m, &painted, &brep::Check::by(&judge, 0.5, "8"));
+}
+
+/// A solid not repaired with its corners beside where surfaces all but tangent meet is built again without: the one first
+/// built is let go before, so as much is held while the second is judged as while the first was.
+#[test]
+fn a_solid_built_again_does_not_hold_the_first() {
+    let _alone = alone();
+    let (m, painted) = common::gridded::painted_loft(24, 6, 0.15, 5e-4);
+    let held = std::cell::RefCell::new(Vec::with_capacity(8));
+    let judge = |b: &brep::Brep| {
+        held.borrow_mut().push((NOW.load(Relaxed), b.facet_face.len() * size_of::<usize>() + b.vertices.len() * size_of::<[f64; 3]>()));
+        brep::Judged::default()
+    };
+    // (no area to give up: the second ends with its first round)
+    let (_, c) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 1e-9, "8"), &Watch::none()).unwrap();
+    let held = held.borrow();
+    println!("held {held:?}");
+    assert!(held.len() == c.rounds && c.rounds > 1 && c.ended == brep::Ended::Budget, "{c:?}");
+    let ([first, ..], [.., second]) = (&held[..], &held[..]) else { panic!("{c:?}") };
+    assert!(second.0 < first.0 + first.1, "{held:?}");
 }
 
 /// Work the rest can do without (Watch::if_it_fits) has the memory the quota leaves: where it needs more it is given up

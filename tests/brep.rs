@@ -4865,7 +4865,7 @@ fn a_straight_wall_beside_a_round_stays_straight() {
 /// bring that far and leaves as it was first built.
 #[test]
 fn reconstruct_gives_up_the_faces_behind_a_defect() {
-    let (mesh, beside) = (common::gridded::round_to_square(96, 8, 0.3), common::gridded::round_to_square(16, 8, 0.3));
+    let (mesh, beside) = (common::gridded::round_to_square(40, 8, 0.3), common::gridded::round_to_square(16, 8, 0.3));
     let mut points: Vec<V3> = mesh.positions.as_chunks::<3>().0.to_vec();
     points.extend(beside.positions.as_chunks::<3>().0.iter().map(|p| add(*p, [50.0, 0.0, 0.0])));
     let triangles: Vec<[u32; 3]> = (0..points.len() as u32 / 3).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect();
@@ -4885,7 +4885,7 @@ fn reconstruct_gives_up_the_faces_behind_a_defect() {
 fn the_check_gives_up_faces_that_leave_the_mesh() {
     let none = Watch::none();
     let judge = |_: &brep::Brep| brep::Judged { valid: true, blames: Vec::new(), line: "made".into() };
-    for (around, up, turn, rel) in [(32, 12, 0.0, 1e-3), (32, 4, 0.3, 5e-4), (16, 8, 0.3, 2e-3)] {
+    for (around, up, turn, rel) in [(16, 8, 0.0, 1e-3), (32, 4, 0.3, 5e-4), (24, 6, 0.15, 5e-4)] {
         let (m, painted) = common::gridded::painted_loft(around, up, turn, rel);
         let plain = brep::build(&m, &painted).unwrap();
         let off = plain.off_mesh(&m, &none).unwrap();
@@ -4906,20 +4906,155 @@ fn the_check_gives_up_faces_that_leave_the_mesh() {
 #[test]
 fn the_first_valid_solid_is_kept_where_the_mesh_is_not_reached() {
     let none = Watch::none();
-    let (m, painted) = common::gridded::painted_loft(32, 10, 0.2, 1e-3);
+    let (m, painted) = common::gridded::painted_loft(8, 16, 0.1, 5e-3);
     let given = std::cell::RefCell::new(Vec::new());
     let judge = |b: &brep::Brep| {
         given.borrow_mut().push(b.demoted);
         brep::Judged { valid: given.borrow().len() > 1, blames: Vec::new(), line: "made".into() }
     };
     let (_, all) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 1.0, "8"), &none).unwrap();
-    assert_eq!((all.rounds, all.given_up, all.ended), (3, 3, brep::Ended::Clean));
+    assert_eq!((all.rounds, all.given_up, all.ended), (3, 2, brep::Ended::Clean));
     given.borrow_mut().clear();
     let (b, c) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 0.99 * all.share(), "8"), &none).unwrap();
-    assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (2, 2, brep::Ended::Budget, true));
+    assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (2, 1, brep::Ended::Budget, true));
     assert!(c.area > 0.0 && c.area < all.area);
     assert!(!b.off_mesh(&m, &none).unwrap().is_empty());
     assert_eq!(given.borrow().last(), Some(&b.demoted));
+}
+
+/// A slab `long`, with one edge rounded, the round's cylinder fitted `deep` tolerances into the slab's top and side (less
+/// than 0: short of them): where they meet then lies tens of tolerances from the line where the part has them touch, or
+/// nowhere.
+fn a_round_all_but_touching(deep: f64, long: f64) -> (Mesh, painting::Painted) {
+    let n = 16;
+    let arc = |i: usize| (std::f64::consts::FRAC_PI_2 * i as f64 / n as f64).sin_cos();
+    let mut profile = vec![[0.0, 0.0], [30.0, 0.0]];
+    profile.extend((0..=n).map(|i| [20.0 + 10.0 * arc(i).1, 5.0 + 10.0 * arc(i).0]));
+    profile.push([0.0, 15.0]);
+    let last = profile.len() - 1;
+    let side = |k: usize| match k {
+        0 => 0,
+        1 => 1,
+        k if k == last => 4,
+        k if k == last - 1 => 3,
+        _ => 2,
+    };
+    let soup = extrude(&|_| profile.clone(), &[0.0, long], &|x, y, z| [x, y, z], &side, [5, 6]);
+    let mesh = soup.mesh();
+    let off = deep * mesh.exact();
+    let flat = |origin: V3, normal: V3| Some(Surface::Plane { origin, normal });
+    let round = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [20.0 + off, 5.0 + off, 0.0], radius: 10.0 };
+    let surfaces = [
+        flat([0.0; 3], [0.0, -1.0, 0.0]),
+        flat([30.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        Some(round),
+        flat([0.0, 15.0, 0.0], [0.0, 1.0, 0.0]),
+        flat([0.0; 3], [-1.0, 0.0, 0.0]),
+        flat([0.0; 3], [0.0, 0.0, -1.0]),
+        flat([0.0, 0.0, long], [0.0, 0.0, 1.0]),
+    ];
+    let painted = hand(&soup.labels, &surfaces);
+    (mesh, painted)
+}
+
+/// The face on a surface that lies on a plane across axis `k`, at `at` (its corners may lie beside that).
+fn flat_at(b: &brep::Brep, k: usize, at: f64) -> Option<usize> {
+    let on =
+        |f: &brep::Face| matches!(f.surface, brep::FaceSurface::Plane { frame } if frame.axis[k].abs() > 0.9 && (frame.origin[k] - at).abs() < 0.1);
+    b.faces.iter().position(|f| f.on_surface() && on(f))
+}
+
+/// A round whose fit all but touches the flats beside it keeps its face: its corners lie where the part has them, not
+/// where the fits' rounding moves the line the surfaces meet in. Laid only where they meet, it is given up as facets.
+#[test]
+fn a_round_that_all_but_touches_its_flats_keeps_its_face() {
+    let none = Watch::none();
+    for deep in [0.5, 1.2, -1.2, -1.6] {
+        let (m, painted) = a_round_all_but_touching(deep, 40.0);
+        let alone = brep::build(&m, &painted).unwrap();
+        assert!(alone.demoted > 0, "{deep}: nothing is lost");
+        let (b, c) = brep::build_checked(&m, &painted, &brep::Check::new(0.05, "8"), &none).unwrap();
+        // and nothing lost, no second solid is built
+        let as_built = (b.demoted, b.surface_faces(), b.faces.len(), c.rounds, c.ended, c.kept);
+        assert_eq!(as_built, (0, 7, 7, 1, brep::Ended::Clean, true), "{deep}: {c:?}");
+        assert!(b.off_mesh(&m, &none).unwrap().is_empty() && b.faults(&none).unwrap().is_empty(), "{deep}");
+    }
+    // a loft of surfaces all but tangent that leave its mesh: on it, with none of them given up
+    let (m, painted) = common::gridded::painted_loft(32, 12, 0.0, 1e-3);
+    let plain = brep::build(&m, &painted).unwrap();
+    let judge = |_: &brep::Brep| brep::Judged { valid: true, ..Default::default() };
+    let (b, c) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 0.15, "8"), &none).unwrap();
+    assert!(!plain.off_mesh(&m, &none).unwrap().is_empty() && b.off_mesh(&m, &none).unwrap().is_empty(), "{c:?}");
+    assert!((c.given_up, c.ended, c.kept) == (0, brep::Ended::Clean, true) && b.surface_faces() >= plain.surface_faces(), "{c:?}");
+    // one that touches them keeps it as it is, in one round
+    let (m, painted) = a_round_all_but_touching(0.0, 40.0);
+    let (b, c) = brep::build_checked(&m, &painted, &brep::Check::new(0.05, "8"), &none).unwrap();
+    assert_eq!((b.demoted, b.faces.len(), c.rounds, c.ended, c.kept), (0, 7, 1, brep::Ended::Clean, false), "{c:?}");
+}
+
+/// The side has its place only beside where its plane meets the round: a layout without a check loses it, and a check that
+/// blames it gives it up whatever its budget, and counts it. With the round gone it has its place, and the budget limits
+/// it: at the budget the check goes back to the solid without corners laid so, where the layout loses the side itself.
+#[test]
+fn a_face_with_its_place_only_beside_goes_uncounted_by_the_budget_alone() {
+    let (m, painted) = a_round_all_but_touching(0.5, 40.0);
+    let area: f64 = m.areas.iter().sum();
+    let (round, side) = (10.0 * std::f64::consts::FRAC_PI_2 * 40.0, 5.0 * 40.0);
+    let blame = |f: usize| blamed("made", vec![f], Vec::new());
+    let (b, c) = checked_by(&m, &painted, 0.5 * side / area, &|b| flat_at(b, 0, 30.0).map(blame).into_iter().collect());
+    assert_eq!((b.demoted, c.given_up, c.ended, c.kept), (1, 1, brep::Ended::Clean, true), "{c:?}");
+    assert!((c.area - side).abs() < 1e-3 && (c.share() - c.area / area).abs() < 1e-12, "{c:?}");
+    // the round's area within the budget, the two together past it
+    let seen = std::cell::RefCell::new(Vec::new());
+    let (b, c) = checked_by(&m, &painted, (round + 0.5 * side) / area, &|b| {
+        let round = b.faces.iter().position(|f| f.on_surface() && matches!(f.surface, brep::FaceSurface::Cylinder { .. }));
+        let side = flat_at(b, 0, 30.0);
+        seen.borrow_mut().push((round.is_some(), side.is_some()));
+        // the round while the side is there, then the side
+        side.map(|side| blame(round.unwrap_or(side))).into_iter().collect()
+    });
+    assert_eq!(seen.borrow()[..], [(true, true), (false, true), (true, false)]);
+    assert_eq!((b.demoted, c.rounds, c.given_up, c.ended), (2, 3, 0, brep::Ended::Clean), "{c:?}");
+}
+
+/// Of a solid that lost three small faces with its corners beside where surfaces all but tangent meet, and one without that
+/// lost two larger ones, the one that leaves less of the mesh as facets is the answer, the other way round too.
+#[test]
+fn the_solid_that_leaves_less_of_the_mesh_as_facets_is_taken() {
+    for (long, demoted) in [(80.0, 3), (40.0, 2)] {
+        let (m, painted) = a_round_all_but_touching(0.5, long);
+        let judge = |b: &brep::Brep| {
+            // the side and both ends, unless the top is gone (as without corners laid so it is, with the side), or they are
+            let small = [(0, 30.0), (2, 0.0), (2, long)].into_iter().filter_map(|(k, at)| flat_at(b, k, at));
+            let blames: Vec<_> = small.filter(|_| flat_at(b, 1, 15.0).is_some()).map(|f| blamed("made", vec![f], Vec::new())).collect();
+            brep::Judged { valid: blames.is_empty(), blames, line: "made".into() }
+        };
+        let (b, c) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 1.0, "8"), &Watch::none()).unwrap();
+        assert_eq!((b.demoted, c.ended, c.kept), (demoted, brep::Ended::Clean, demoted == 3), "{long}: {c:?}");
+        let facets: f64 = m.areas.iter().zip(&b.facet_face).filter(|(_, f)| !b.faces[**f].on_surface()).map(|(a, _)| a).sum();
+        let [two, three] = [(20.0 + 5.0) * long, 5.0 * long + 2.0 * (350.0 + 25.0 * std::f64::consts::PI)];
+        assert!((facets - f64::min(two, three)).abs() < 2.0, "{long}: {facets} of {two} and {three}");
+    }
+}
+
+/// A solid that lost faces with its corners beside where surfaces all but tangent meet is built a second time without:
+/// the one that loses less is the answer. Short of memory for both it is the one first built, and only with too little
+/// for that is the quota passed.
+#[test]
+fn a_solid_short_of_memory_is_the_one_first_built() {
+    let (m, painted) = a_round_all_but_touching(0.5, 40.0);
+    // whole it is refused at three of its flats, and the round and its side given up it is not
+    let judge = |b: &brep::Brep| {
+        let blames = [0, 5, 6].map(|face| blamed("made", vec![face], Vec::new())).into();
+        brep::Judged { valid: b.demoted > 0, blames, line: "made".into() }
+    };
+    let run = |w: &Watch| brep::build_checked(&m, &painted, &brep::Check::by(&judge, 1.0, "8"), w).map(|(b, _)| b.demoted);
+    let (watch, alone) = (Watch::none(), brep::build(&m, &painted).unwrap().demoted);
+    assert_eq!((run(&watch), alone), (Ok(2), 2));
+    let found: Vec<_> = (1..=100).map(|k| run(&Watch::none().with_quota(watch.peak() * k / 100))).collect();
+    assert_eq!(found.last(), Some(&Ok(2)));
+    assert!(found.contains(&Ok(3)), "the first solid is never the answer");
+    assert!(found.iter().all(|r| matches!(r, Ok(2 | 3) | Err(untessellator::watch::Error::OverQuota { .. }))), "{found:?}");
 }
 
 /// A solid valid only stating a finer tolerance, with edges off the mesh: the finer tolerance alone does not end the
@@ -4927,7 +5062,7 @@ fn the_first_valid_solid_is_kept_where_the_mesh_is_not_reached() {
 #[test]
 fn a_solid_stating_a_finer_tolerance_is_still_brought_onto_the_mesh() {
     let none = Watch::none();
-    let (m, painted) = common::gridded::painted_loft(96, 8, 0.3, 1e-2);
+    let (m, painted) = common::gridded::painted_loft(16, 4, 0.45, 2e-3);
     let plain = brep::build(&m, &painted).unwrap();
     let judge = |b: &brep::Brep| brep::Judged { valid: b.tolerance < plain.tolerance, blames: Vec::new(), line: "made".into() };
     let (b, c) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 0.5, "8"), &none).unwrap();

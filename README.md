@@ -233,6 +233,11 @@ their body's); for a mesh that is none, its pieces joined across edges, with the
 - **Demotion.** Where the surfaces do not meet near the mesh (a corner or an edge that will not land), the doubtful
   face, else the one with fewer facets, becomes planar facets and the faces are laid out again. The solid is
   therefore closed whenever the mesh is.
+- **Surfaces that all but touch** (a fillet and its wall). Their fits' rounding moves the line they meet in far along
+  them, or parts them by a hair. Where the solid is checked and a face would be lost at such a corner, a corner that
+  would slide more than 5 times the tolerance is moved straight onto the surfaces instead, near enough that its edges
+  keep to them too. Where faces are lost all the same, the solid is built a second time with no corner moved so, until
+  it has lost more than the first, and the one that leaves less of the mesh as facets is taken.
 - **Facet vertices merged** (`brep/merge.rs`). A fine mesh has edges shorter than the solid's tolerance, and a reader
   takes two vertices that close as one. So facet faces' vertices within the tolerance of each other are merged where
   that folds no facet over and keeps the topology, none moving by more than the tolerance; a vertex on the border of a
@@ -328,7 +333,9 @@ Otherwise the check gives up to facets the faces the failing defects are blamed 
 names, else those at its edges and vertices), and builds it again, round by round (8.1, 8.2, ...). Each round gives up, for
 each blame, the weakest face there: doubtful first,
 then the least mesh area. It ends when the solid is valid, when nothing blamed is left to give up, or when the next face
-would take the area given up past the budget (`brep::CHECK_BUDGET`, 15%; `--brep-check-budget <percent>`). The
+would take the area given up past the budget (`brep::CHECK_BUDGET`, 15%; `--brep-check-budget <percent>`). A face
+that the layout would have lost without a check too (one of the surfaces that all but touch, above) goes whatever its
+area, and is told with the others. The
 corners and edges off the mesh (`Brep::off_mesh`) are blamed too, though the solid be valid with them: first, and alone in
 their round, as faces carried off the mesh cross others and turn their edges back. Where giving up more does not bring
 a valid solid onto the mesh, the first valid one is kept, with a warning of what is off. Otherwise all or

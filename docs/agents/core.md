@@ -83,7 +83,8 @@ A workspace (see README, Crates); keep each to its part:
   brought onto the mesh is kept (the first such). The caller writes the finished solid's file, reads it back
   and checks it once (`step::judge`), whatever the rounds found. It ends clean, with nothing to give up, refused, stopped, or at the budget
   (`CHECK_BUDGET`, the given-up mesh area over the mesh's, per body built apart; the give-up that would pass it not
-  made). All or nothing: unless clean, the solid returned is the first round's (`Checked::kept` false), byte for
+  made; a face that has its place only beside where its surfaces meet, `Beside::spares`, goes uncounted there, as the
+  layout loses it without a check, but is in `Checked`'s numbers). All or nothing: unless clean, the solid returned is the first round's (`Checked::kept` false), byte for
   byte the unchecked build's; bodies built apart are built again unchecked unless all are clean. `brep::Checked`
   says rounds, faces given up, area share, why it ended (`Ended`) and whether they are kept. Its arrays are counted
   as "the solid's check" (the first round's solid kept beside the rounds after).

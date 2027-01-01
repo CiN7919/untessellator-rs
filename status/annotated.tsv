@@ -1,8 +1,8 @@
 # What `untessellator --solid` makes of the annotated set's parts (those whose original faces are all analytic).
 # Written by ci/status.sh --update; the columns are explained in tests/gallery/status.rs.
-# 630 parts: 531 clean, 54 warning, 20 invalid, 23 error, 2 skipped; 66486 of 70532 original faces whole; 1316 given up, in 60 parts
+# 630 parts: 537 clean, 50 warning, 18 invalid, 23 error, 2 skipped; 66573 of 70532 original faces whole; 1146 given up, in 57 parts
 part	step	faces	comment
-00000002_001	clean	37/44	2 given up (8.91%)
+00000002_001	clean	38/44	3 given up (10.53%)
 00000005_000	clean	60/60	-
 00000006_001	clean	15/15	-
 00000007_000	clean	3/3	-
@@ -15,7 +15,7 @@ part	step	faces	comment
 00000029_009	clean	13/14	-
 00000031_011	warning	25/27	2 given up (0.02%), edges-overlap
 00000032_012	clean	49/49	-
-00000035_000	warning	73/82	5 given up (1.04%), edges-overlap, loop-thin
+00000035_000	clean	78/82	-
 00000038_001	clean	17/17	-
 00000039_002	clean	16/16	-
 00000042_005	clean	23/23	-
@@ -49,10 +49,10 @@ part	step	faces	comment
 00000081_000	error	-	refused
 00000089_001	clean	126/126	-
 00000092_004	clean	-	-
-00000095_000	invalid	19/22	edges-overlap, faces-cross
+00000095_000	warning	19/22	edges-overlap
 00000099_000	skipped	-	-
 00000102_002	clean	3/3	-
-00000103_000	warning	8/13	50 given up (1.04%), edges-overlap, loop-thin
+00000103_000	warning	8/13	3 given up (0.87%), edges-overlap
 00000104_001	clean	11/11	-
 00000105_002	clean	11/11	-
 00000106_003	clean	16/16	-
@@ -60,7 +60,7 @@ part	step	faces	comment
 00000111_003	clean	44/44	-
 00000112_004	clean	35/36	-
 00000113_005	clean	47/98	-
-00000114_006	warning	305/405	21 given up (9.84%), edges-overlap, loop-thin
+00000114_006	clean	307/405	10 given up (8.45%)
 00000115_007	warning	170/184	5 given up (0.09%), edges-overlap, loop-thin
 00000116_008	clean	92/92	-
 00000117_009	clean	65/65	-
@@ -71,11 +71,11 @@ part	step	faces	comment
 00000125_000	clean	53/53	-
 00000126_001	clean	15/15	-
 00000127_002	clean	48/48	-
-00000128_003	warning	51/57	6 given up (3.56%), edges-overlap, loop-thin
+00000128_003	clean	57/57	-
 00000131_000	clean	4/4	-
 00000133_000	clean	4/4	-
 00000134_000	clean	6/6	-
-00000136_001	warning	19/26	edges-overlap, loop-thin
+00000136_001	warning	20/26	edges-overlap, loop-thin
 00000137_000	clean	39/39	-
 00000138_001	clean	170/170	-
 00000140_003	clean	25/25	-
@@ -95,7 +95,7 @@ part	step	faces	comment
 00000166_000	clean	21/21	-
 00000167_000	clean	84/84	-
 00000168_000	clean	14/14	-
-00000169_000	warning	261/286	7 given up (1.40%), edges-overlap, loop-thin
+00000169_000	warning	265/286	7 given up (1.40%), edges-overlap, loop-thin
 00000170_000	clean	24/25	-
 00000171_001	clean	9/9	-
 00000172_002	clean	46/46	-
@@ -139,7 +139,7 @@ part	step	faces	comment
 00000261_006	clean	24/24	-
 00000262_007	clean	12/12	-
 00000263_008	clean	16/16	-
-00000264_009	warning	254/260	6 given up (1.40%), edges-overlap, loop-thin
+00000264_009	warning	254/260	5 given up (1.42%), edges-overlap, loop-thin
 00000265_010	clean	20/20	-
 00000266_011	warning	26/26	edges-overlap, loop-thin
 00000267_012	clean	12/12	-
@@ -150,7 +150,7 @@ part	step	faces	comment
 00000273_001	clean	14/14	-
 00000274_002	clean	22/22	-
 00000275_003	clean	20/22	164 given up (3.52%)
-00000276_004	warning	23/24	edges-overlap
+00000276_004	clean	24/24	-
 00000283_004	clean	7/7	-
 00000284_005	clean	18/18	-
 00000285_000	invalid	24/25	vertices-coincide
@@ -163,7 +163,7 @@ part	step	faces	comment
 00000296_001	clean	93/93	-
 00000298_003	clean	6/6	-
 00000299_004	error	-	refused
-00000302_000	warning	24/32	18 given up (0.86%), edges-overlap, loop-thin
+00000302_000	clean	27/32	14 given up (0.67%)
 00000303_000	clean	349/357	-
 00000304_000	invalid	310/340	edge-off-mesh, edges-overlap, faces-cross, gap-past-edge, loop-direction, loop-on-pole, loop-thin, vertices-coincide
 00000312_007	clean	75/75	-
@@ -174,7 +174,7 @@ part	step	faces	comment
 00000319_014	clean	8/8	-
 00000320_015	error	-	refused
 00000321_016	clean	12/12	-
-00000322_017	warning	110/120	4 given up (0.05%), edges-overlap
+00000322_017	warning	111/120	3 given up (0.04%), edges-overlap
 00000325_020	clean	9/9	-
 00000327_000	clean	111/117	-
 00000328_000	clean	21/21	-
@@ -193,7 +193,7 @@ part	step	faces	comment
 00000347_003	clean	91/91	-
 00000348_004	clean	20/20	-
 00000349_005	clean	49/49	-
-00000350_006	warning	132/143	edges-overlap, loop-thin
+00000350_006	warning	134/143	edges-overlap, loop-thin
 00000351_007	warning	206/211	25 given up (0.95%), edges-overlap
 00000352_008	clean	60/60	-
 00000353_009	error	-	refused
@@ -218,8 +218,8 @@ part	step	faces	comment
 00000375_008	clean	45/45	-
 00000376_009	clean	209/211	-
 00000377_010	clean	86/86	-
-00000379_000	warning	139/178	5 given up (0.05%), edges-overlap, loop-thin
-00000380_001	warning	338/411	31 given up (1.12%), edges-overlap, loop-thin
+00000379_000	warning	143/178	2 given up (0.00%), edges-overlap, loop-thin
+00000380_001	warning	339/411	17 given up (1.90%), edges-overlap
 00000382_003	clean	8/10	-
 00000384_005	clean	27/27	-
 00000385_006	clean	27/27	-
@@ -228,7 +228,7 @@ part	step	faces	comment
 00000391_000	clean	1000/1000	-
 00000395_000	warning	547/574	23 given up (6.79%), edges-overlap, loop-thin
 00000399_003	clean	3/3	-
-00000400_004	warning	39/49	9 given up (10.00%), edges-overlap, loop-thin
+00000400_004	warning	39/49	10 given up (16.23%), edges-overlap, loop-thin
 00000403_000	clean	46/46	-
 00000405_002	clean	4/4	-
 00000406_003	clean	6/6	-
@@ -257,7 +257,7 @@ part	step	faces	comment
 00000462_010	clean	14/14	-
 00000470_005	clean	3/3	-
 00000477_002	warning	40/50	2 given up (4.32%), edges-overlap
-00000479_004	warning	4/7	32 given up (0.71%), edges-overlap, loop-thin
+00000479_004	warning	4/7	5 given up (35.54%), edges-overlap, loop-thin
 00000480_000	clean	63/65	1 given up (1.93%)
 00000485_002	clean	45/47	-
 00000486_003	clean	53/53	-
@@ -272,12 +272,12 @@ part	step	faces	comment
 00000510_002	clean	20/20	-
 00000512_000	clean	12/12	-
 00000513_001	clean	42/42	-
-00000514_000	warning	1378/1431	68 given up (0.04%), edges-overlap, loop-thin
+00000514_000	warning	1378/1431	69 given up (0.04%), edges-overlap, loop-thin
 00000522_000	clean	65/65	-
 00000523_000	clean	64/65	-
 00000525_000	clean	36/36	-
 00000526_000	warning	56/60	5 given up (0.05%), edges-overlap, loop-thin
-00000528_000	warning	176/179	edges-overlap
+00000528_000	warning	179/179	edges-overlap
 00000529_001	error	-	refused
 00000532_004	clean	65/68	11 given up (1.16%)
 00000537_000	clean	191/196	-
@@ -290,9 +290,9 @@ part	step	faces	comment
 00000544_000	clean	6/6	-
 00000549_000	clean	16/16	-
 00000551_002	clean	29/29	-
-00000553_004	warning	98/103	13 given up (0.63%), edges-overlap
-00000554_005	clean	103/107	4 given up (2.73%)
-00000555_006	clean	838/847	5 given up (1.47%)
+00000553_004	warning	100/103	1 given up (0.02%), edges-overlap
+00000554_005	clean	106/107	-
+00000555_006	clean	841/847	1 given up (0.74%)
 00000556_007	warning	198/202	17 given up (3.95%), edges-overlap, loop-thin
 00000557_008	warning	394/402	edges-overlap
 00000559_000	clean	18/18	-
@@ -303,10 +303,10 @@ part	step	faces	comment
 00000586_000	clean	107/107	-
 00000587_000	clean	72/72	-
 00000588_001	clean	441/441	-
-00000589_002	warning	64/118	11 given up (9.16%), edges-overlap, loop-thin
+00000589_002	warning	62/118	13 given up (9.17%), edges-overlap, loop-thin
 00000590_003	clean	48/48	-
 00000591_004	clean	37/37	-
-00000592_005	clean	392/438	6 given up (0.54%)
+00000592_005	clean	396/438	4 given up (0.40%)
 00000607_000	clean	998/998	-
 00000608_000	clean	18/18	-
 00000609_000	clean	58/58	-
@@ -332,7 +332,7 @@ part	step	faces	comment
 00000643_000	clean	11/11	-
 00000648_000	invalid	627/871	corner-off-mesh, edge-off, edge-off-mesh, edge-turns-back, edges-overlap, faces-cross, gap-past-edge, loop-thin, vertices-coincide
 00000651_001	error	-	refused
-00000652_000	warning	99/119	5 given up (0.30%), edges-overlap, loop-thin
+00000652_000	warning	100/119	5 given up (0.30%), edges-overlap, loop-thin
 00000653_001	clean	42/45	-
 00000654_002	clean	13/13	-
 00000655_003	clean	4/4	-
@@ -362,10 +362,10 @@ part	step	faces	comment
 00000686_002	clean	18/18	-
 00000695_000	clean	6/6	-
 00000696_000	clean	6/6	-
-00000697_000	warning	55/234	28 given up (7.87%), edges-overlap, loop-thin
-00000698_001	warning	53/202	23 given up (8.13%), edges-overlap, loop-thin
+00000697_000	warning	68/234	8 given up (3.69%), edges-overlap, loop-thin
+00000698_001	warning	65/202	6 given up (3.31%), edges-overlap, loop-thin
 00000699_000	clean	10/10	-
-00000701_000	warning	43/53	6 given up (0.54%), edges-overlap, loop-thin
+00000701_000	warning	43/53	8 given up (0.55%), edges-overlap, loop-thin
 00000704_000	clean	18/18	-
 00000705_001	clean	28/28	-
 00000706_002	invalid	63/66	edges-overlap, off-tolerance
@@ -386,7 +386,7 @@ part	step	faces	comment
 00000731_000	clean	71/72	-
 00000734_000	clean	49/49	-
 00000738_003	clean	25/25	-
-00000744_002	clean	118/131	2 given up (0.93%)
+00000744_002	warning	117/131	15 given up (1.15%), edges-overlap
 00000749_000	clean	3/3	-
 00000751_000	clean	38/38	-
 00000752_001	clean	6/6	-
@@ -460,7 +460,7 @@ part	step	faces	comment
 00000887_027	clean	10/10	-
 00000888_028	clean	32/32	-
 00000889_000	clean	38/46	-
-00000891_000	clean	672/682	2 given up (0.51%)
+00000891_000	clean	678/682	3 given up (0.59%)
 00000892_001	clean	8/8	-
 00000893_002	clean	108/108	-
 00000895_004	clean	135/135	-
@@ -485,13 +485,13 @@ part	step	faces	comment
 00000941_000	clean	22/22	-
 00000942_001	clean	26/26	-
 00000946_005	clean	52/52	-
-00000947_006	clean	100/102	-
+00000947_006	clean	102/102	-
 00000949_008	clean	6/6	-
 00000951_001	clean	56/56	-
 00000952_000	clean	12/12	-
 00000953_000	clean	16/16	-
 00000956_002	clean	35/35	-
-00000957_003	clean	221/231	-
+00000957_003	clean	229/231	-
 00000958_000	clean	21/21	-
 00000960_000	clean	10/10	-
 00000962_001	clean	62/62	-
@@ -540,7 +540,7 @@ part	step	faces	comment
 00001034_000	clean	6/6	-
 00001037_002	clean	29/29	-
 00001038_003	clean	29/29	-
-00001039_000	clean	356/357	-
+00001039_000	clean	357/357	-
 00001040_000	clean	17/17	-
 00001041_000	clean	42/44	-
 00001044_000	clean	30/30	-
@@ -549,13 +549,13 @@ part	step	faces	comment
 00001047_003	clean	12/12	-
 00001049_005	clean	12/12	-
 00001050_006	clean	14/14	-
-00001051_000	clean	8/11	1 given up (0.77%)
+00001051_000	clean	9/11	1 given up (0.77%)
 00001052_001	clean	17/17	-
 00001053_002	clean	36/36	-
 00001055_000	error	-	refused
 00001057_000	clean	28/28	-
 00001059_000	invalid	178/179	edges-overlap, loop-thin, off-tolerance
-00001062_000	invalid	33/33	loop-direction
+00001062_000	clean	33/33	-
 00001063_000	clean	61/61	-
 00001064_001	clean	23/23	-
 00001065_002	clean	20/22	-
@@ -567,10 +567,10 @@ part	step	faces	comment
 00001071_005	clean	11/11	-
 00001072_006	error	-	refused
 00001073_007	error	-	refused
-00001082_005	warning	77/84	1 given up (0.13%), edges-overlap, loop-thin
+00001082_005	clean	76/84	3 given up (2.77%)
 00001083_006	clean	159/162	-
 00001088_011	invalid	356/426	corner-off-mesh, edge-doubled, edge-off, edge-off-mesh, edges-overlap, faces-cross, gap-past-edge, loop-direction, loop-on-pole, loop-open, loop-thin, vertices-coincide
-00001089_012	warning	338/404	294 given up (9.84%), edges-overlap, loop-thin
+00001089_012	warning	338/404	278 given up (11.43%), edges-overlap, loop-thin
 00001093_001	clean	190/194	-
 00001097_001	clean	12/12	-
 00001098_002	clean	29/29	-
@@ -592,7 +592,7 @@ part	step	faces	comment
 00001121_000	clean	8/8	-
 00001124_000	clean	14/14	-
 00001126_000	clean	34/34	-
-00001128_000	warning	82/111	50 given up (4.71%), edges-overlap
+00001128_000	warning	83/111	51 given up (4.71%), edges-overlap
 00001130_002	clean	6/6	-
 00001131_003	clean	150/154	-
 00001132_004	clean	35/35	-

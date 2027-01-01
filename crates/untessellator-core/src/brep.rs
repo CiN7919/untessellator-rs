@@ -17,6 +17,7 @@ use super::solid::surfaces::segment_distance;
 use super::surface::{Kind, Surface};
 use super::watch::{ASK_EVERY, Charge, Error, Stage, Watch, map_bytes, vec_bytes};
 use std::borrow::Cow;
+use std::cell::Cell;
 
 mod faults;
 mod inside;
@@ -106,7 +107,9 @@ pub struct Judged {
 
 /// The share of the mesh's area (each body's, built apart) a check may give up by default ([`Check::budget`]): the
 /// faces it gives up take at most this much of the area; the give-up that would pass it is not made, and the check
-/// goes back to the solid as first built.
+/// goes back to the solid as first built. Not limited are the faces the layout has no place for but beside where their
+/// surfaces meet ([`build_stepped`]): without a check it gives those up itself, whatever their area. They are told with
+/// the others ([`Checked`]).
 pub const CHECK_BUDGET: f64 = 0.15;
 
 /// A check of the solid as it is built ([`build_checked`]): its judge (the core's own,
@@ -117,17 +120,17 @@ pub struct Check<'a> {
     budget: f64,
     step: &'a str,
     /// The rounds told so far (bodies built apart number theirs on).
-    told: std::cell::Cell<usize>,
+    told: Cell<usize>,
     /// Bodies are being built apart: their solids are put together at the widest of their tolerances, so none of them
     /// states a finer one ([`finer`]).
-    apart: std::cell::Cell<bool>,
+    apart: Cell<bool>,
 }
 
 impl<'a> Check<'a> {
     /// A check of the solid in memory, as its file would read back ([`solid::judge`](super::solid::judge::judge)), giving
     /// up at most `budget` of the mesh's area, its rounds told as sub-steps of `step`.
     pub fn new(budget: f64, step: &'a str) -> Self {
-        Check { judge: None, budget, step, told: std::cell::Cell::new(0), apart: std::cell::Cell::new(false) }
+        Check { judge: None, budget, step, told: Cell::new(0), apart: Cell::new(false) }
     }
 
     /// [`Check::new`], by the caller's `judge` instead.
@@ -174,10 +177,11 @@ impl Ended {
     }
 }
 
-/// What a check did ([`build_checked`]): the rounds it judged, the faces it gave up and their mesh area, the mesh's
-/// area, why it ended (over bodies built apart: the sums, and the last of the reasons in [`Ended`]'s order), and
-/// whether what it did is kept (the faces given up, or the finer tolerance stated, [`build_checked`]): only where it
-/// ended [`Ended::Clean`]; otherwise the solid is the one first built, and `given_up` and `area` say what the check gave up and went back on.
+/// What a check did ([`build_checked`]): the rounds it judged, the faces it gave up and their mesh area (those its budget
+/// does not limit too, [`CHECK_BUDGET`]), the mesh's area, why it ended (over bodies built apart: the sums, and the last of
+/// the reasons in [`Ended`]'s order), and whether what it did is kept (the faces given up, or the finer tolerance stated,
+/// [`build_checked`]): only where it ended [`Ended::Clean`]; otherwise the solid is the one first built, and `given_up` and
+/// `area` say what the check gave up and went back on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Checked {
     pub rounds: usize,
@@ -871,6 +875,11 @@ fn each_apart(
 ///
 /// Facet vertices closer than the tolerance are merged as the faces are laid out ([`merge::merge_close`]); should
 /// the facets so merged give a solid build refuses, it is built from the facets as they were welded instead.
+///
+/// With a check that may give faces up, a corner of surfaces all but tangent is laid beside where they meet ([`snap_beside`]) before a face is
+/// given up for it. A solid that so ends valid with faces lost all the same is built a second time without, and that
+/// one is taken where it is valid and leaves no more of the mesh as facets. The second is built only until it has lost
+/// more than the first: what it gives up it never takes back. It is done without where the quota has no room for both.
 fn build_stepped(
     mesh: &Mesh,
     painted: &Painted,
@@ -878,10 +887,84 @@ fn build_stepped(
     watch: &Watch,
     step: &dyn Fn(usize) -> Result<(), Error>,
 ) -> Result<(Brep, Checked), Error> {
+    let way = Way { beside: check.is_some_and(|c| c.budget > 0.0), ..Way::default() };
+    let built = build_laid(mesh, painted, check, &way, watch, step);
+    if !way.beside || !way.wanted.get() {
+        return built;
+    }
+    let plain = Way::default();
+    let (brep, done) = match built {
+        Ok((brep, done)) if done.ended == Ended::Clean => (brep, Checked { kept: true, ..done }),
+        // not repaired so: as if no corner had been laid beside
+        Ok((brep, Checked { rounds, .. })) => {
+            drop(brep);
+            let (brep, done) = build_laid(mesh, painted, check, &plain, watch, &|_| watch.check())?;
+            return Ok((brep, Checked { rounds: rounds + done.rounds, ..done }));
+        }
+        Err(Error::Refused(_)) => return build_laid(mesh, painted, check, &plain, watch, &|_| watch.check()),
+        Err(e) => return Err(e),
+    };
+    let first = way.lost.get();
+    if first == 0.0 {
+        return Ok((brep, done));
+    }
+    let plain = Way { most: first, ..plain };
+    let second = watch.if_it_fits(|within| {
+        let mut held = within.charge("the solid as first built");
+        held.set(brep_bytes(&brep));
+        within.check()?;
+        match build_laid(mesh, painted, check, &plain, within, &|_| within.check()) {
+            Err(Error::Refused(_)) => Ok(None),
+            built => built.map(Some),
+        }
+    })?;
+    let Some((other, again)) = second.flatten() else { return Ok((brep, done)) };
+    let rounds = done.rounds + again.rounds;
+    let better = again.ended == Ended::Clean && !plain.passed.get();
+    Ok(if better { (other, Checked { rounds, ..again }) } else { (brep, Checked { rounds, ..done }) })
+}
+
+/// How [`build_laid`] lays a solid's corners out, and what it tells of the solid it last set out to build ([`faces_of`]).
+struct Way {
+    /// Corners laid beside where their surfaces meet, where a face would be lost without ([`Beside`]).
+    beside: bool,
+    /// The build ends once the faces it has given up take more of the mesh's area than this, refused and `passed` set.
+    most: f64,
+    passed: Cell<bool>,
+    /// Told that some corner was laid beside.
+    wanted: Cell<bool>,
+    /// The mesh area of the faces given up (those of the solid returned, where it ended clean).
+    lost: Cell<f64>,
+}
+
+impl Default for Way {
+    fn default() -> Self {
+        Way { beside: false, most: f64::INFINITY, passed: Cell::default(), wanted: Cell::default(), lost: Cell::default() }
+    }
+}
+
+impl Way {
+    /// Nothing told yet: what an attempt given up before this one told says nothing of it.
+    fn begin(&self) {
+        self.passed.set(false);
+        self.wanted.set(false);
+        self.lost.set(0.0);
+    }
+}
+
+/// [`build_stepped`]'s solid, its corners laid out in one `way`.
+fn build_laid(
+    mesh: &Mesh,
+    painted: &Painted,
+    check: Option<&Check>,
+    way: &Way,
+    watch: &Watch,
+    step: &dyn Fn(usize) -> Result<(), Error>,
+) -> Result<(Brep, Checked), Error> {
     // the welded facets (held by `_facets` while the solid is built), each in its body, outward
     let Topology { verts, tv, src, body, twin, bodies, shell, shells, volume: mesh_volume, tol, held: _facets } = topology(mesh, watch, step)?;
     // each step told once: built again from the facets as welded, the steps laid out and assembled are not told twice
-    let told = std::cell::Cell::new(2);
+    let told = Cell::new(2);
     let once = |k: usize| -> Result<(), Error> {
         if k > told.get() {
             told.set(k);
@@ -893,13 +976,13 @@ fn build_stepped(
     let facets = merge::Facets { tv, src, body, shell, twin };
     let mut original = None;
     let whole = (bodies, shells.clone(), mesh_volume);
-    match faces_of(mesh, painted, &verts, facets, whole, tol, (Some(&mut original), check), watch, &once) {
-        Err(Error::Refused(_)) if original.is_some() => {
+    match faces_of(mesh, painted, &verts, facets, whole, tol, (Some(&mut original), check, way), watch, &once) {
+        Err(Error::Refused(_)) if original.is_some() && !way.passed.get() => {
             let Some(welded) = original else { return Err(Error::Cancelled) };
             let mut held = watch.charge("the solid's facets as welded");
             held.set(welded.bytes());
             watch.check()?;
-            faces_of(mesh, painted, &verts, welded, (bodies, shells, mesh_volume), tol, (None, check), watch, &once)
+            faces_of(mesh, painted, &verts, welded, (bodies, shells, mesh_volume), tol, (None, check, way), watch, &once)
         }
         built => built,
     }
@@ -916,7 +999,7 @@ fn faces_of(
     mut f: merge::Facets,
     (bodies, shells, mesh_volume): (usize, Vec<Shell>, f64),
     tol: f64,
-    (mut original, check): (Option<&mut Option<merge::Facets>>, Option<&Check>),
+    (mut original, check, way): (Option<&mut Option<merge::Facets>>, Option<&Check>, &Way),
     watch: &Watch,
     step: &dyn Fn(usize) -> Result<(), Error>,
 ) -> Result<(Brep, Checked), Error> {
@@ -984,20 +1067,35 @@ fn faces_of(
     // a face its neighbours' surfaces do not meet near the mesh becomes facets, the weaker of two first; where they
     // missed, by candidate; a face a check blames, the same, the defect's kind its reason and its place where
     let mut keep = vec![true; cands.len()];
+    // each one's mesh area (its facets' share of their mesh facets'), and whether too much is lost by now
+    let share = |&t: &usize| -> Option<f64> {
+        let m = *f.src.get(t)?;
+        Some(mesh.areas.get(m)? / at.get(m)?.len().max(1) as f64)
+    };
+    let areas: Vec<f64> = watch.watched(&cands).map(|c| watch.watched(&c.tris).filter_map(share).sum()).collect();
+    way.begin();
+    let passed = |keep: &[bool]| -> bool {
+        let lost: f64 = watch.watched(keep.iter().zip(&areas)).filter(|(k, _)| !**k).map(|(_, a)| a).sum();
+        way.lost.set(lost);
+        way.passed.set(lost > way.most);
+        way.passed.get()
+    };
     let mut missed: Vec<Option<V3>> = vec![None; cands.len()];
     let mut reason: Vec<Reason> = vec![Reason::Missed; cands.len()];
     // each vertex where the layout moved it onto its faces' surfaces, kept from round to round: a face given up changes
     // the surfaces only at its own facets' corners, which are moved again (None: to be moved)
     let mut snapped: Vec<Option<V3>> = vec![None; verts.len()];
+    let mut beside = Beside::of(way, verts.len(), cands.len());
+    let beside_bytes = beside.bytes() + vec_bytes(&areas);
     let mut held_snapped = watch.charge("the solid's rounds");
-    held_snapped.set(vec_bytes(&snapped));
+    held_snapped.set(vec_bytes(&snapped) + beside_bytes);
     // the fans round the vertices, and each vertex's facets, which no choice of faces changes (merged vertices do:
     // they are made again)
     let mut fan = fans(&f.tv, &f.twin, watch);
-    held_snapped.set(vec_bytes(&snapped) + vec_bytes(&fan));
+    held_snapped.set(vec_bytes(&snapped) + vec_bytes(&fan) + beside_bytes);
     let mut around = Around::of(&f.tv, verts.len(), watch);
     let rounds = |snapped: &Vec<Option<V3>>, fan: &Vec<usize>, around: &Around| {
-        vec_bytes(snapped) + vec_bytes(fan) + vec_bytes(&around.start) + vec_bytes(&around.facets)
+        vec_bytes(snapped) + vec_bytes(fan) + vec_bytes(&around.start) + vec_bytes(&around.facets) + beside_bytes
     };
     held_snapped.set(rounds(&snapped, &fan, &around));
     // what the merges keep from round to round
@@ -1006,6 +1104,8 @@ fn faces_of(
     // the check's rounds: the mesh's area, and each candidate's (its facets' share of their mesh facets')
     let mesh_area: f64 = watch.watched(&mesh.areas).sum();
     let mut checked = Checked::none(mesh_area);
+    // the area of the faces given up that the budget limits
+    let mut limited = 0.0;
     let mut picked = vec![false; if check.is_some() { cands.len() } else { 0 }];
     let mut held_check = watch.charge("the solid's check");
     // the solid as first built, with none of the check's give-ups: the one returned unless the check repairs it
@@ -1051,7 +1151,13 @@ fn faces_of(
                 let now = borders.get_or_insert_with(|| Borders::of(&f.tv, &f.twin, &fan, verts.len(), on, watch));
                 held_borders.set(now.bytes());
                 watch.check()?;
-                let laid = lay_out(verts, (&f.tv, &f.twin, &fan, &around), tri_face, surfaces, now, tol, &mut snapped, watch);
+                // the one of some faces that goes where they have no place together
+                let weakest = |faces: &[usize]| -> Option<usize> {
+                    let of = |&face: &usize| cand_of.get(face).copied().filter(|&c| c != NONE);
+                    watch.watched(faces).filter_map(of).min_by_key(|&c| (!cands[c].doubtful, cands[c].tris.len()))
+                };
+                let welded = (&f.tv[..], &f.twin[..], &fan[..], &around);
+                let laid = lay_out(verts, welded, tri_face, surfaces, now, tol, (&mut snapped, &mut beside, &weakest), watch);
                 watch.check()?;
                 match laid? {
                     Ok(l) => {
@@ -1075,35 +1181,29 @@ fn faces_of(
                         borders = None;
                         around = Around::of(&f.tv, verts.len(), watch);
                         for &v in watch.watched(&changed) {
-                            if let Some(s) = snapped.get_mut(v) {
-                                *s = None;
-                            }
+                            beside.anew(v, &mut snapped);
                         }
                         held_snapped.set(rounds(&snapped, &fan, &around));
                         watch.check()?;
                     }
-                    Err((faces, at)) => {
-                        let weakest = |&c: &usize| (!cands[c].doubtful, cands[c].tris.len());
-                        let mut out: Vec<usize> = watch.watched(&faces).map(|&face| cand_of[face]).filter(|&c| c != NONE).collect();
-                        out.sort_by_key(weakest);
-                        match out.first() {
-                            Some(&c) => {
-                                keep[c] = false;
-                                missed[c] = Some(at);
-                                if let Some(b) = &mut borders {
-                                    b.give_up(&cands[c].tris, &f.tv, &f.twin, &fan, watch);
-                                }
-                                for &t in watch.watched(&cands[c].tris) {
-                                    for i in f.tv.get(t).copied().unwrap_or_default() {
-                                        if let Some(s) = snapped.get_mut(i as usize) {
-                                            *s = None;
-                                        }
-                                    }
+                    Err((faces, at)) => match weakest(&faces) {
+                        Some(c) => {
+                            keep[c] = false;
+                            missed[c] = Some(at);
+                            if passed(&keep) {
+                                return Err(String::from("more lost than before").into());
+                            }
+                            if let Some(b) = &mut borders {
+                                b.give_up(&cands[c].tris, &f.tv, &f.twin, &fan, watch);
+                            }
+                            for &t in watch.watched(&cands[c].tris) {
+                                for i in f.tv.get(t).copied().unwrap_or_default() {
+                                    beside.anew(i as usize, &mut snapped);
                                 }
                             }
-                            None => return Err(String::from("a facet's corner is off its own plane").into()),
                         }
-                    }
+                        None => return Err(String::from("a facet's corner is off its own plane").into()),
+                    },
                 }
             };
             step(3)?;
@@ -1223,10 +1323,11 @@ fn faces_of(
         // at a face the round gives up already passed over. Weakest:
         // doubtful first, then the least mesh area (not the fewest facets: those count the tessellation, and a large
         // flat face has few), then the first candidate
-        let area_of = |c: usize| -> f64 {
-            watch.watched(&cands[c].tris).filter_map(|&t| Some(mesh.areas.get(*f.src.get(t)?)? / at.get(*f.src.get(t)?)?.len().max(1) as f64)).sum()
-        };
         let mut chosen: Vec<(usize, usize)> = Vec::new();
+        // the blamed faces laid out again with their corners beside where their surfaces meet
+        let mut again: Vec<usize> = Vec::new();
+        // whether one goes that the budget does not limit: the next round may end otherwise than this one would
+        let mut free = false;
         let (mut area, mut over) = (checked.area, false);
         for (k, blame) in watch.watched(judged.blames.iter().enumerate()) {
             let pick = |faces: &[usize]| {
@@ -1234,7 +1335,7 @@ fn faces_of(
                     .watched(faces)
                     .filter_map(|&face| cand_of.get(face).copied())
                     .filter(|&c| c != NONE && keep[c] && !picked[c])
-                    .map(|c| (!cands[c].doubtful, area_of(c), c))
+                    .map(|c| (!cands[c].doubtful, areas[c], c))
                     .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)))
             };
             // a defect at a face this round gives up already is left to it: that face's going may take it away
@@ -1243,20 +1344,43 @@ fn faces_of(
                 continue;
             }
             let Some((_, a, c)) = pick(&blame.at).or_else(|| pick(&blame.near)) else { continue };
-            if area + a > check.budget * mesh_area {
+            let corners = |c: usize| watch.watched(&cands[c].tris).flat_map(|&t| f.tv.get(t).copied().unwrap_or_default()).map(|v| v as usize);
+            let slid = |&v: &usize| {
+                let moved = snapped.get(v).copied().flatten().zip(verts.get(v)).map_or(0.0, |(q, &x)| norm(sub(q, x)));
+                moved > SLID * tol && !beside.is(v)
+            };
+            let slid: Vec<usize> = corners(c).filter(slid).collect();
+            if !slid.is_empty() {
+                beside.wanted.set(true);
+                if let Some(at) = &mut beside.at {
+                    for v in slid {
+                        at[v] = true;
+                        snapped[v] = None;
+                    }
+                    picked[c] = true;
+                    again.push(c);
+                    continue;
+                }
+            }
+            if beside.spares(c, corners(c)) {
+                free = true;
+            } else if limited + a > check.budget * mesh_area {
                 over = true;
                 break;
+            } else {
+                limited += a;
             }
             area += a;
             picked[c] = true;
             chosen.push((c, k));
         }
-        if held_check.set(kept_bytes(&picked, &first, &sound) + vec_bytes(&chosen) + vec_bytes(&judged.blames)) {
+        if held_check.set(kept_bytes(&picked, &first, &sound) + vec_bytes(&chosen) + vec_bytes(&again) + vec_bytes(&judged.blames)) {
             watch.check()?;
         }
         watch.check()?;
         let ended = match (over, chosen.is_empty()) {
             _ if judged.valid => Some(Ended::Clean),
+            _ if free || !again.is_empty() => None,
             (true, _) => Some(Ended::Budget),
             (false, true) => Some(Ended::NothingToGiveUp),
             (false, false) => None,
@@ -1284,7 +1408,13 @@ fn faces_of(
             round.done(|| format!("{}; {}; nothing kept", judged.line, ended.says()));
             return Ok((first, checked));
         }
-        round.done(|| format!("{}; {} faces given up", judged.line, chosen.len()));
+        round.done(|| match again.len() {
+            0 => format!("{}; {} faces given up", judged.line, chosen.len()),
+            n => format!("{}; {} faces given up, {n} laid out again beside where their surfaces meet", judged.line, chosen.len()),
+        });
+        for &c in &again {
+            picked[c] = false;
+        }
         for &(c, k) in watch.watched(&chosen) {
             let Some(blame) = judged.blames.get(k) else { continue };
             keep[c] = false;
@@ -1293,11 +1423,12 @@ fn faces_of(
             reason[c] = Reason::Check(blame.kind.clone());
             for &t in watch.watched(&cands[c].tris) {
                 for i in f.tv.get(t).copied().unwrap_or_default() {
-                    if let Some(s) = snapped.get_mut(i as usize) {
-                        *s = None;
-                    }
+                    beside.anew(i as usize, &mut snapped);
                 }
             }
+        }
+        if passed(&keep) {
+            return Err(Error::Refused(String::from("more lost than before")));
         }
         let before = (checked.given_up, checked.area);
         checked.given_up += chosen.len();
@@ -1316,12 +1447,81 @@ fn faces_of(
     }
 }
 
+/// The corners laid beside where their surfaces meet ([`snap_beside`]), from layout to layout.
+struct Beside<'a> {
+    /// Each vertex: whether it is laid so (None: none is).
+    at: Option<Vec<bool>>,
+    /// Each vertex: the face (its candidate) lost there otherwise, as the corner lies where it does now for want of any
+    /// other place (NONE: none).
+    spared: Vec<usize>,
+    /// Each candidate: whether it would have been lost at an edge of the last layout.
+    along: Vec<bool>,
+    /// Told that a face is lost that corners laid so might keep.
+    wanted: &'a Cell<bool>,
+}
+
+impl<'a> Beside<'a> {
+    /// None laid so yet, of `nv` vertices, with `nc` candidates for a face.
+    fn of(way: &'a Way, nv: usize, nc: usize) -> Self {
+        let n = |n| if way.beside { n } else { 0 };
+        Beside { at: way.beside.then(|| vec![false; nv]), spared: vec![NONE; n(nv)], along: vec![false; n(nc)], wanted: &way.wanted }
+    }
+
+    fn bytes(&self) -> usize {
+        self.at.as_ref().map_or(0, vec_bytes) + vec_bytes(&self.spared) + vec_bytes(&self.along)
+    }
+
+    /// Whether vertex `v` is laid so.
+    fn is(&self, v: usize) -> bool {
+        self.at.as_ref().and_then(|at| at.get(v)).is_some_and(|&b| b)
+    }
+
+    /// The corner at vertex `v`, or an edge (None), that has no place where its faces' surfaces meet, laid beside that by
+    /// `lay` where corners may be. `lost`: the face that would go for it.
+    fn hold<T>(&mut self, v: Option<usize>, lost: Option<usize>, lay: impl FnOnce() -> Option<T>) -> Option<T> {
+        let laid = lay()?;
+        self.wanted.set(true);
+        let at = self.at.as_mut()?;
+        match v {
+            Some(v) => {
+                if let Some((at, spared)) = at.get_mut(v).zip(self.spared.get_mut(v)) {
+                    (*at, *spared) = (true, lost.unwrap_or(NONE));
+                }
+            }
+            None => {
+                if let Some(along) = lost.and_then(|c| self.along.get_mut(c)) {
+                    *along = true;
+                }
+            }
+        }
+        Some(laid)
+    }
+
+    /// Vertex `v` is moved anew by the next layout, its faces not those it was `snapped` onto: a corner laid beside for want
+    /// of another place may have one now, and its face is spared no longer.
+    fn anew(&mut self, v: usize, snapped: &mut [Option<V3>]) {
+        if let Some(s) = snapped.get_mut(v) {
+            *s = None;
+        }
+        if let Some((at, spared)) = self.at.as_mut().and_then(|at| at.get_mut(v)).zip(self.spared.get_mut(v))
+            && *spared != NONE
+        {
+            (*at, *spared) = (false, NONE);
+        }
+    }
+
+    /// Whether the layout would have lost candidate `c`, as the faces are now, at one of its `corners` or an edge.
+    fn spares(&self, c: usize, mut corners: impl Iterator<Item = usize>) -> bool {
+        self.along.get(c).is_some_and(|&b| b) || corners.any(|v| self.spared.get(v) == Some(&c))
+    }
+}
+
 /// The faces' topology and geometry; Ok(Err((faces, at))) when some corner or edge cannot lie on all its faces'
 /// surfaces near the mesh (the faces concerned, one of which should become facets, and the corner's point or the
 /// edge's middle vertex).
 /// `fan`: each half-edge's fan ([`fans`]); `around`: each vertex's facets; `borders`: of these faces. `snapped`: each vertex where an earlier
 /// layout moved it onto the surfaces it lies on, as it is moved again where those are the same (None: to be moved;
-/// those moved here are kept in it).
+/// those moved here are kept in it). `weakest`: which of some faces goes where they have no place together, for `beside`.
 /// Stopped by `watch`, it may fail for want of what it did not reach: the caller checks the watch first.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // the welded mesh, its faces, the tolerance and the watch
 fn lay_out<'a>(
@@ -1331,7 +1531,7 @@ fn lay_out<'a>(
     surfaces: Vec<Option<On<'a>>>,
     borders: &Borders,
     tol: f64,
-    snapped: &mut [Option<V3>],
+    (snapped, beside, weakest): (&mut [Option<V3>], &mut Beside, &dyn Fn(&[usize]) -> Option<usize>),
     watch: &Watch,
 ) -> Result<Result<Layout<'a>, (Vec<usize>, V3)>, String> {
     let stopped = || String::from("stopped");
@@ -1391,6 +1591,7 @@ fn lay_out<'a>(
     };
 
     // vertices moved onto every surface they lie on
+    beside.along.fill(false);
     let mut pos = verts.to_vec();
     for v in watch.indices(nv).filter(|&v| out[v] > 0) {
         if let Some(p) = snapped.get(v).copied().flatten() {
@@ -1399,7 +1600,12 @@ fn lay_out<'a>(
         }
         let at = faces_at(v);
         let on: Vec<On> = at.iter().filter_map(|&f| surfaces[f]).collect();
-        match snap(verts[v], &on, tol, 100.0 * tol) {
+        let lay = |snap: Snap| snap(verts[v], &on, tol, 100.0 * tol);
+        let mut laid = lay(if beside.is(v) { snap_beside } else { snap });
+        if laid.is_none() {
+            laid = beside.hold(Some(v), weakest(&at), || lay(snap_beside));
+        }
+        match laid {
             Some(p) => {
                 pos[v] = p;
                 if let Some(s) = snapped.get_mut(v) {
@@ -1525,10 +1731,15 @@ fn lay_out<'a>(
                         *q = k.project(*q);
                     }
                 }
-                (Some(a), Some(b), None) => match refine(&p, &[a, b], tol, watch) {
-                    Some(q) => p = q,
-                    None => return Ok(Err((vec![fa, fb], verts[he_to(piece[(piece.len() - 1) / 2])]))),
-                },
+                (Some(a), Some(b), None) => {
+                    let by = |snap: Snap| refine_by(snap, &p, &[a, b], tol, watch);
+                    let near = beside.is(va) || piece.iter().any(|&h| beside.is(he_to(h)));
+                    let along = by(if near { snap_beside } else { snap });
+                    match along.or_else(|| beside.hold(None, weakest(&[fa, fb]), || by(snap_beside))) {
+                        Some(q) => p = q,
+                        None => return Ok(Err((vec![fa, fb], verts[he_to(piece[(piece.len() - 1) / 2])]))),
+                    }
+                }
                 _ => {}
             }
             sides.push((fa, fb));
@@ -2770,12 +2981,40 @@ fn volume(verts: &[V3], tv: &[[u32; 3]], tris: &[usize], watch: &Watch) -> f64 {
         .sum()
 }
 
+/// How far (in tolerances) a point may slide along surfaces all but tangent to where they meet: what takes it farther is
+/// the rounding of their fits, not the part's shape ([`snap_beside`]).
+const SLID: f64 = 5.0;
+
+/// How near (in tolerances) [`snap_beside`] brings a point to surfaces all but tangent: an edge between such points is
+/// farther off than they are, and has the same tolerance to keep.
+const BESIDE: f64 = 0.1;
+
+/// A way to bring a point onto surfaces: [`snap`] or [`snap_beside`].
+type Snap = fn(V3, &[On], f64, f64) -> Option<V3>;
+
+/// [`snap`], but where surfaces all but tangent would have the point slide farther than [`SLID`] to where they meet, or
+/// meet nowhere near, it goes straight onto them: a fillet and its wall touch in a line, and their fits' rounding moves
+/// the line they cross in far along them, or parts them by a hair.
+fn snap_beside(x0: V3, on: &[On], tol: f64, reach: f64) -> Option<V3> {
+    let exact = snap(x0, on, tol, reach);
+    if exact.is_some_and(|x| norm(sub(x, x0)) <= SLID * tol) {
+        return exact;
+    }
+    snap_within(x0, on, tol, reach, Some(BESIDE * tol)).or(exact)
+}
+
 /// The point nearest `x0` on every surface (Gauss-Newton, the least-norm step, halved while it does not bring the
 /// point closer; least squares past three surfaces), or None when they do not meet within `reach` of it, to `tol`.
 /// Where a step cannot be solved, the point so far is judged.
 /// Steps stop short of the surfaces only where they are tangent and the point is on both already.
 /// A patch is asked once per step for its distance and normal together ([`On::foot`]).
 fn snap(x0: V3, on: &[On], tol: f64, reach: f64) -> Option<V3> {
+    snap_within(x0, on, tol, reach, on.iter().any(|f| matches!(f, On::Patch(_))).then_some(tol))
+}
+
+/// [`snap`]; with `near`, a step that slides along surfaces all but tangent is not taken: within `near` of all of them the
+/// point stays, else it goes straight onto them.
+fn snap_within(x0: V3, on: &[On], tol: f64, reach: f64, near: Option<f64>) -> Option<V3> {
     let worst = |x: V3| on.iter().map(|f| f.distance(x).abs()).fold(0.0, f64::max);
     let mut x = x0;
     let mut now = worst(x);
@@ -2828,10 +3067,12 @@ fn snap(x0: V3, on: &[On], tol: f64, reach: f64) -> Option<V3> {
         // a patch all but tangent to another surface (two patches either side of a smooth seam, a patch rising
         // from a plane): their meeting is ill-conditioned, the least-norm step slides along them by the residual
         // over the sine of their angle, and the patch's own distances are resolved only so far. A step ten times
-        // longer than the point is off is not taken: on both within the tolerance, the point stays; else it
+        // longer than the point is off is not taken: on both within `near`, the point stays; else it
         // moves by the mean of each surface's own step to it, onto both within how far they lie apart there
-        if norm(dx) > 10.0 * now && on.iter().any(|f| matches!(f, On::Patch(_))) {
-            if now <= tol {
+        if let Some(near) = near
+            && norm(dx) > 10.0 * now
+        {
+            if now <= near {
                 break;
             }
             let k = n.len() as f64;
@@ -2880,21 +3121,26 @@ fn nearness(p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> f64 {
 /// than `tol` (on a patch, [`nearness`]), the middle moved onto both (at most a quarter of the chord away: a curve farther off is not this
 /// boundary), past a step back within `tol` ([`steady`]). None when that fails.
 fn refine(p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> Option<Vec<V3>> {
+    refine_by(snap, p, on, tol, watch)
+}
+
+/// [`refine`], each middle moved by `snap`.
+fn refine_by(snap: Snap, p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> Option<Vec<V3>> {
     let p = &*steady(p, tol, watch);
     // nearer than the tolerance asks where the surfaces allow it; where they do not (all but tangent), as it asks
     let near = nearness(p, on, tol, watch);
     if near < tol
-        && let Some(out) = refined(p, on, near, watch)
+        && let Some(out) = refined(snap, p, on, near, watch)
     {
         return Some(out);
     }
-    refined(p, on, tol, watch)
+    refined(snap, p, on, tol, watch)
 }
 
 /// [`refine`]'s points, to within `tol` as it is given.
-fn refined(p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> Option<Vec<V3>> {
+fn refined(snap: Snap, p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> Option<Vec<V3>> {
     // each split a tick: a recursion as long as the edge is
-    fn split(a: V3, b: V3, on: &[On; 2], tol: f64, depth: u32, out: &mut Vec<V3>, watch: &Watch) -> Option<()> {
+    fn split((a, b): (V3, V3), snap: Snap, on: &[On; 2], tol: f64, depth: u32, out: &mut Vec<V3>, watch: &Watch) -> Option<()> {
         if watch.ticks(1) {
             return None;
         }
@@ -2909,12 +3155,12 @@ fn refined(p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> Option<Vec<V3>> {
         } else {
             return None;
         };
-        split(a, m, on, tol, depth - 1, out, watch)?;
-        split(m, b, on, tol, depth - 1, out, watch)
+        split((a, m), snap, on, tol, depth - 1, out, watch)?;
+        split((m, b), snap, on, tol, depth - 1, out, watch)
     }
     let mut out = vec![*p.first()?];
     for w in p.windows(2) {
-        split(w[0], w[1], on, tol, 12, &mut out, watch)?;
+        split((w[0], w[1]), snap, on, tol, 12, &mut out, watch)?;
     }
     Some(out)
 }
@@ -4015,6 +4261,24 @@ mod tests {
         t.iter().map(|v| v / total).collect()
     }
 
+    /// An attempt that lost faces and was given up (the merged facets refused) says nothing of the one after it, from the facets
+    /// as welded: that one, which has no face to lose, has lost none.
+    #[test]
+    fn an_attempt_given_up_says_nothing_of_the_next() {
+        let corner = |i: usize| [i & 1, i >> 1 & 1, i >> 2].map(|b| b as f64);
+        let sides = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+        let facets = sides.iter().flat_map(|q| [q[0], q[1], q[2], q[0], q[2], q[3]]);
+        let mesh = Mesh::new(facets.flat_map(corner).collect()).expect("a cube");
+        let painted = Painted { owner: vec![-1; mesh.count], unpainted: mesh.count, ..Painted::default() };
+        let way = Way { beside: true, most: 2.0, ..Way::default() };
+        way.lost.set(3.0);
+        way.passed.set(true);
+        way.wanted.set(true);
+        let none = Watch::none();
+        build_laid(&mesh, &painted, None, &way, &none, &|_| none.check()).expect("a solid");
+        assert_eq!((way.lost.get(), way.passed.get(), way.wanted.get()), (0.0, false, false));
+    }
+
     /// The faces of a torus's facets given up one after another, some of patches, some of facets here and there: the
     /// borders kept up to date are those counted anew.
     #[test]
@@ -4069,6 +4333,29 @@ mod tests {
         let x = snap(x0, &fitted(&[floor, roll]), TOL, 100.0 * TOL).expect("they meet along the tangent line");
         assert!(floor.distance(x).abs() <= TOL && roll.distance(x).abs() <= TOL, "{x:?}");
         assert!(norm(sub(x, x0)) < 100.0 * TOL, "moved {}", norm(sub(x, x0)));
+    }
+
+    /// A fillet fitted a part of a tol into its wall, or short of it: the two cross tens or hundreds of tol away, or
+    /// nowhere. A corner beside the line where the part has them touch stays there, on both. Surfaces that cross at any
+    /// other angle have it where they meet, as [`snap`] does.
+    #[test]
+    fn snap_beside_stays_where_a_fillet_all_but_touches_its_wall() {
+        let wall = plane([0.0; 3], Z);
+        for deep in [0.3, 0.5, -0.5] {
+            let fillet = Surface::Cylinder { axis: [1.0, 0.0, 0.0], point: [0.0, 0.0, 10.0 - deep * TOL], radius: 10.0 };
+            let x0 = [0.3, 0.02, 0.0];
+            let on = fitted(&[wall, fillet]);
+            assert!(snap(x0, &on, TOL, 100.0 * TOL).is_none_or(|x| norm(sub(x, x0)) > SLID * TOL), "{deep}: it slides nowhere");
+            let x = snap_beside(x0, &on, TOL, 100.0 * TOL).unwrap_or_else(|| panic!("{deep}: nowhere"));
+            assert!(norm(sub(x, x0)) <= TOL, "{deep}: moved {}", norm(sub(x, x0)));
+            assert!(wall.distance(x).abs() <= TOL && fillet.distance(x).abs() <= TOL, "{deep}: {x:?}");
+        }
+        for height in [0.0, 9.0] {
+            let roll = Surface::Cylinder { axis: [1.0, 0.0, 0.0], point: [0.0, 0.0, height], radius: 10.0 };
+            let x0 = [0.3, (100.0_f64 - height * height).sqrt() + 2.0 * TOL, TOL];
+            let on = fitted(&[wall, roll]);
+            assert_eq!(snap_beside(x0, &on, TOL, 100.0 * TOL), snap(x0, &on, TOL, 100.0 * TOL), "{height}");
+        }
     }
 
     /// One plane given twice, from a point 5 x tol off it: the point moved onto that plane.
