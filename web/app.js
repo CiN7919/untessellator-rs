@@ -27,7 +27,10 @@ const $ = (id) => document.getElementById(id);
 // (window.UNTESSELLATOR: the module in base64, the worker's source); served, the worker is worker.js beside the page,
 // its source fetched here (null when it did not load: no worker can start)
 const ONE = window.UNTESSELLATOR ?? null;
-const workerSource = ONE ? ONE.worker : await fetch(new URL('worker.js', import.meta.url)).then((r) => (r.ok ? r.text() : null), () => null);
+// what the page fetches itself is asked of the server each time (unchanged: answered so, not sent again): a reload, even a
+// forced one, may leave these to the browser's cache, and an older module then runs under newer scripts
+const FRESH = { cache: 'no-cache' };
+const workerSource = ONE ? ONE.worker : await fetch(new URL('worker.js', import.meta.url), FRESH).then((r) => (r.ok ? r.text() : null), () => null);
 window.untessellatorReady = true;
 hints();
 
@@ -729,7 +732,7 @@ const served = new Map();
 function servedModule(name) {
   if (!served.has(name)) {
     const load = async () => {
-      const res = await fetch(new URL(`pkg/${name}`, import.meta.url));
+      const res = await fetch(new URL(`pkg/${name}`, import.meta.url), FRESH);
       if (!res.ok) throw new Error(`pkg/${name}: ${res.status} (run web/build.sh first)`);
       return WebAssembly.compile(await res.arrayBuffer());
     };
@@ -2142,7 +2145,7 @@ let buildInfo = null;
 async function showBuild() {
   let b = ONE?.build;
   if (!b) {
-    try { const r = await fetch(new URL('pkg/build.json', import.meta.url)); if (r.ok) b = await r.json(); } catch { /* none */ }
+    try { const r = await fetch(new URL('pkg/build.json', import.meta.url), FRESH); if (r.ok) b = await r.json(); } catch { /* none */ }
   }
   if (!b) return;
   buildInfo = b;
