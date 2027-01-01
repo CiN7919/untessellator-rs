@@ -431,6 +431,21 @@ fn a_solid_merging_its_facet_vertices_stops_when_told() {
     stops_at_any_ask("a solid merging its facet vertices", 10, &|w| brep::build_watched(&m, &painted, w).map(|s| s.faces.len()));
 }
 
+/// Open sheets beside a box and on it (brep::bodies_watched, brep::build_watched), and a mesh whose search for them goes on
+/// to its limit: stopped at any ask they are cancelled, soon.
+#[test]
+fn a_solid_with_open_sheets_stops_when_told() {
+    for (name, m) in common::gridded::sheets_beside() {
+        let painted = common::gridded::unpainted(&m);
+        assert_eq!(brep::build(&m, &painted).unwrap().sheets(), 1, "{name}");
+        stops_at_any_ask(name, 3, &|w| brep::bodies_watched(&m, w));
+        stops_at_any_ask(name, 10, &|w| brep::build_watched(&m, &painted, w).map(|s| s.faces.len()));
+    }
+    let m = common::gridded::every_triangle(40);
+    assert!(brep::bodies(&m).refused.is_some());
+    stops_at_any_ask("every triangle of 40 points", 100, &|w| brep::bodies_watched(&m, w));
+}
+
 /// A solid checked as it is built (brep::build_checked), a judge blaming one face on a surface each round so that
 /// faces are given up over several rounds: stopped at any ask it is cancelled, soon.
 #[test]

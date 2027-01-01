@@ -18,6 +18,8 @@ struct Side {
     begins: bool,
     /// Which of the edge's angles it stands at ([`ONE_ANGLE`]).
     at: usize,
+    /// Its angle round the edge, as measured.
+    angle: f64,
 }
 
 /// Two facets round an edge within this angle of each other (1 degree) stand at one, as far as what lies between them
@@ -80,9 +82,9 @@ pub(super) fn twins(verts: &[V3], tv: &[[u32; 3]], outside: &[usize], tol: f64, 
         let mut held = watch.charge("the solid's shells told apart");
         let mut shells = Shells::new(&twin, &unclear, watch);
         // an edge left is kept at every shell it is of, one a facet of it at most, and tells a pair of two facets at most
-        // at a time; the facets of one edge are held five times over while they are paired by their order
+        // at a time; the facets of one edge are held six times over while they are paired by their order
         let most = watch.watched(&unclear).map(Vec::len).max().unwrap_or(0);
-        let kept = vec_bytes(&shells.up) + vec_bytes(&shells.rest) + map_bytes(&shells.own) + map_bytes(&shells.at) + 5 * most * size_of::<Side>();
+        let kept = vec_bytes(&shells.up) + vec_bytes(&shells.rest) + map_bytes(&shells.own) + map_bytes(&shells.at) + 6 * most * size_of::<Side>();
         let doubted = vec_bytes(&doubted) + watch.watched(&doubted).map(vec_bytes).sum::<usize>();
         held.set(
             doubted
@@ -207,7 +209,7 @@ fn wedges(verts: &[V3], tv: &[[u32; 3]], [a, b]: [u32; 2], hs: &[usize], tol: f6
         }
     }
     fan.rotate_left(start);
-    let side = |f: &(usize, bool, f64, f64), at: usize| Side { half: f.0, begins: f.1, at };
+    let side = |f: &(usize, bool, f64, f64), at: usize| Side { half: f.0, begins: f.1, at, angle: f.2 };
     let wedge = |p: &(usize, bool, f64, f64), q: &(usize, bool, f64, f64)| (q.2 - p.2).rem_euclid(std::f64::consts::TAU);
     let within = |p: &(usize, bool, f64, f64), q: &(usize, bool, f64, f64)| wedge(p, q) * p.3.min(q.3) <= tol;
     if fan.as_chunks::<2>().0.iter().all(|[p, q]| p.1 && !q.1 && !within(p, q)) {
@@ -233,21 +235,15 @@ fn wedges(verts: &[V3], tv: &[[u32; 3]], [a, b]: [u32; 2], hs: &[usize], tol: f6
 /// that begin before either ends, each may end as it began, the first first (two bodies through each other), or one lie
 /// inside the other. Two facets at one angle are hardly each other's: nobody makes a body that is nothing there, or all
 /// round but for a cut with no width. So of the facets from where material begins to where none is left, it is the way
-/// that pairs fewer of those; and either where the two differ in nothing but which of the facets at one angle is whose.
-/// Else the order does not tell, and they are left out.
+/// that pairs fewer of those; and where the two differ in nothing but which of the facets at one angle is whose, each
+/// wedge ends as it began by the angles as measured: a facet beside a sliver lower than the tolerance counts as at one
+/// angle with it however far round it stands, and so the two sides of the sliver, in a wall two bodies have in common,
+/// might as well be each other's. Else the order does not tell, and they are left out.
 fn by_order(round: &[Side]) -> Vec<[usize; 2]> {
-    // the turn begun where the least material is left behind
-    let (mut depth, mut least, mut start) = (0i64, 0i64, 0);
-    for (i, s) in round.iter().enumerate() {
-        depth += if s.begins { 1 } else { -1 };
-        if depth < least {
-            (least, start) = (depth, i + 1);
-        }
-    }
     let mut told = Vec::with_capacity(round.len() / 2);
     let (mut begun, mut ended, mut open): (Vec<Side>, Vec<Side>, Vec<Side>) = Default::default();
     let mut inside: Vec<[Side; 2]> = Vec::new();
-    for &s in round[start..].iter().chain(&round[..start]) {
+    for s in from_least(round) {
         if s.begins {
             begun.push(s);
             open.push(s);
@@ -265,14 +261,31 @@ fn by_order(round: &[Side]) -> Vec<[usize; 2]> {
             (at.iter().filter(|[b, e]| b == e).count(), at)
         };
         let ((none, at), (none_inside, at_inside)) = (angles(&through), angles(&inside));
-        if none < none_inside || at == at_inside {
+        if none < none_inside {
             told.extend(through.iter().map(|p| p.map(|s| s.half)));
         } else if none > none_inside {
             told.extend(inside.iter().map(|p| p.map(|s| s.half)));
+        } else if at == at_inside {
+            let mut measured: Vec<Side> = through.into_iter().flatten().collect();
+            measured.sort_by(|p, q| p.angle.total_cmp(&q.angle).then(p.begins.cmp(&q.begins)));
+            let of = |begins: bool| from_least(&measured).filter(move |s| s.begins == begins).map(|s| s.half);
+            told.extend(of(true).zip(of(false)).map(|(b, e)| [b, e]));
         }
         inside.clear();
     }
     told
+}
+
+/// The facets `round` an edge, the turn begun where the least material is left behind.
+fn from_least(round: &[Side]) -> impl Iterator<Item = Side> {
+    let (mut depth, mut least, mut start) = (0i64, 0i64, 0);
+    for (i, s) in round.iter().enumerate() {
+        depth += if s.begins { 1 } else { -1 };
+        if depth < least {
+            (least, start) = (depth, i + 1);
+        }
+    }
+    round[start..].iter().chain(&round[..start]).copied()
 }
 
 /// What is not yet paired of an edge's facets, of them all or of one shell's: how many begin material there and how many

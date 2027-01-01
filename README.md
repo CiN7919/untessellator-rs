@@ -38,7 +38,8 @@ is told a note, and `mesh.given(t)` is facet `t`'s number in `positions`.
 `untessellator_core::reconstruct(positions, triangles, tolerance)` does all of it for a mesh given as points and
 triangles (`reconstruct_watched` with a watch), as the command line does with `--tol`, `--bodies` and `--solid`: the NG
 flow, then the solid checked as it is built. It gives a solid a body, each with its own tolerance, its triangles and
-what the check found (`brep::Checked`: valid, and on its mesh, where it ended `Clean`).
+what the check found (`brep::Checked`: whether it is `valid`, and on its mesh too, where it ended `Clean`), and after them
+each open sheet beside them, which is no solid (`brep.sheets()` is 1).
 
 ## Use
 
@@ -207,14 +208,26 @@ solid takes such a group as a face on its surface.
 the painting's tolerance.
 
 The mesh is checked before it is painted (`brep::check`, which `reconstruct` and the command line run first): it
-must be closed, every edge's facets must pair (bodies may touch along an edge or face to face), no facet may lie on
-another the same way round, and each body must enclose a volume. One that is not is refused, and the error counts what
-is wrong in it as given: open edges, edges of more than two facets, edges two facets run the same way, and facets lying
-on another (a surface sheet stacked on a solid's faces, say, or a body given twice, a rounding apart).
+must be closed, every edge's facets must pair (bodies may touch along an edge or face to face), no facet of a body may
+lie on another the same way round, and each body must enclose a volume; open sheets may lie beside its bodies, or on
+them. One that is not is refused, and the error counts what is wrong in it as given: open edges, edges of more than two
+facets, edges two facets run the same way, and facets lying on another (a body given twice, a rounding apart, say).
+
+- **Open sheets** (`brep/sheet.rs`). A mesh of closed bodies and facets that are none of theirs (a surface modelled
+  beside the solids, or on their faces) is parted into the two: the facets left out are those of the least area that
+  leave every edge closed. Each connected piece of them is a shell of its own in the same STEP file, open, in a surface
+  model as CAD programs write a surface body, with a warning that names it, its area and its border. It is never closed
+  and never counted as a solid, so it has no volume. A body with a hole beside a closed one is such a sheet too, told
+  the same way; a mesh with nothing closed in it is refused as before, and so is one with a cracked body, whose border
+  runs out and back beside itself all along (the two ends of a slit sleeve run opposite ways too, but apart), one with an edge that just two facets meet at and run the same way (a facet wound
+  wrong, no border), or one where a facet left out as a repeat leaves the hole. A sheet's border has no second face to
+  take its edges from, so they are read from its points: lines, arcs and circles within the tolerance, else a B-spline
+  through them.
 
 `brep::bodies` tells the mesh's separate bodies before any painting, each facet its own: for a solid, the bodies the
 solid is built with, numbered alike (bodies touching along an edge or face to face apart, a cavity's facets with
-their body's); for a mesh that is none, its pieces joined across edges, with the reason it is no solid.
+their body's), then its open sheets; for a mesh that is none, its pieces joined across edges, with the reason it is no
+solid.
 
 - **Faces.** Every group on an analytic surface (plane, cylinder, cone, sphere, torus), doubtful or exact, or on a
   patch made by hand, becomes one face on that surface per connected piece. Facets with no trusted surface (unpainted,
@@ -242,8 +255,9 @@ their body's); for a mesh that is none, its pieces joined across edges, with the
   - The mesh's vertices are welded (to 1e-6 of the diagonal).
   - A sliver, a facet whose middle vertex lies on its long edge (an STL's way of filling a T-junction), is dropped,
     and the single facet across that edge is split at the vertex.
-  - Each body is turned outward, a mesh given inside out too. A mesh with holes or unfilled T-junctions, facets wound
-    inconsistently, no facets with area, or a body enclosing no volume is refused.
+  - Each body is turned outward, a mesh given inside out too, and an open sheet left the way round it is given. A mesh
+    with no closed body, unfilled T-junctions, facets wound inconsistently, no facets with area, or a body enclosing no
+    volume is refused.
   - Bodies that touch, along an edge or face to face, are paired apart round each edge they share: each facet goes
     with the next one running the other way through its material, and two facets within the tolerance of one angle
     lie on each other. Where bodies pass through each other, or lie closer than that, the facets go by the shells that
@@ -313,7 +327,7 @@ the nearest facet) and `edge-off-mesh` (an edge farther than that and what its f
 there, as a coarse mesh's edges are chords of a curved face; a surface that itself bulges off its facets is not told).
 
 The verdict (`step::judge`, the command line's and the web page's both) holds the file back when it is no valid
-solid: it does not read back, or reads back with no body; a body is not closed; a vertex or an edge lies off its
+solid: it does not read back, or reads back with no body; a body is not closed (an open sheet is no body); a vertex or an edge lies off its
 curve or face past the file's tolerance; the writer had to leave part of the solid out (`step::Omitted`); or the
 checks find a defect that fails a solid. Each is a line: the command line's `error:` (exit code 4, the file not
 written) or, with `--allow-invalid`, its `warning:`; the page asks before downloading. Faces demoted to facets, the
@@ -332,7 +346,9 @@ would take the area given up past the budget (`brep::CHECK_BUDGET`, 15%; `--brep
 corners and edges off the mesh (`Brep::off_mesh`) are blamed too, though the solid be valid with them: first, and alone in
 their round, as faces carried off the mesh cross others and turn their edges back. Where giving up more does not bring
 a valid solid onto the mesh, the first valid one is kept, with a warning of what is off. Otherwise all or
-nothing: unless it ends valid, the solid is the one first built, as `--no-brep-check` gives it. The
+nothing: unless it ends valid, the solid is the one first built, as `--no-brep-check` gives it. A solid and the open
+sheets beside it are checked each on its own, as bodies painted apart are: each with the budget of its own facets' area,
+and what was given up is kept where all of them are valid. The
 finished solid's file is still written, read back and checked, once, for the verdict above.
 
 The volume and areas come without tessellating: each face's share of the volume is a third of ∬ p·n dA, taken
@@ -430,7 +446,7 @@ Not in the studio, in the core:
 | `certainty.rs` | how likely a surface is what its facets are of, a level by kind (RFC 0003) |
 | `nurbs.rs` | a B-spline surface (`Nurbs`: clamped, non-rational): its points and derivatives, the nearest point, its lines and grid to draw; the B-spline basis |
 | `patch.rs`, `patch/` | faces made by hand: the space a seam or crease closes (`space`) and a B-spline surface fitted to it (`fit`), with guides (`fit_guided`; `guides.rs`, `cut.rs`, `walls.rs`, `found.rs`), or a linear extrusion (`fit_extruded`; `extruded.rs`); `fill.rs`, `pinch.rs` and `even.rs` deal with holes, pinched borders and uneven nets |
-| `brep.rs`, `brep/` | the painted part as a B-rep solid: the builder, which shells are inside which (`inside.rs`), facet vertices merged (`merge.rs`), its seams (`seams.rs`), the model checked (`faults.rs`), and measured against its mesh (`off_mesh.rs`) |
+| `brep.rs`, `brep/` | the painted part as a B-rep solid: the builder, which shells are inside which (`inside.rs`), facet vertices merged (`merge.rs`), its seams (`seams.rs`), the model checked (`faults.rs`), and measured against its mesh (`off_mesh.rs`); what is nearest a point, by a tree of boxes (`nearest.rs`) |
 | `solid.rs`, `solid/` | a solid as its checks see it, whatever it was made from, all by index (`solid::Model`); made from a solid in memory as its file would read back (`of_brep.rs`), its gaps (`gaps.rs`), and the verdict on it with the faces to blame (`judge.rs`); the checks (`checks.rs`: `solid::check`), a face's loops in its surface's parameters (`chart.rs`), its edges' curves and its surfaces followed (`curves.rs`, `params.rs`, `surfaces.rs`) |
 | `validate.rs` | bugs and warnings besides deviation (`untessellator-validate`; the `validate` feature) |
 | `watch.rs` | stopping, progress and the memory ledger |

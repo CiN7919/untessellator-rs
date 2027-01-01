@@ -82,8 +82,9 @@ pub struct BodyMeasure {
 }
 
 impl Measure {
-    /// A line for people: bodies, closed, faces by kind, volume; then, a line each, what is wrong: a body not
-    /// closed, a gap past the tolerance, a volume that could not be measured.
+    /// A line for people: bodies, closed, faces by kind, volume (the solids', where there is one: open sheets beside
+    /// them are neither closed nor of a volume); then, a line each, what is wrong: a body not closed, a gap past the
+    /// tolerance, a volume that could not be measured.
     pub fn summary(&self) -> String {
         let n = self.bodies.len();
         let mut faces: BTreeMap<&str, usize> = BTreeMap::new();
@@ -94,20 +95,22 @@ impl Measure {
         }
         let count: usize = faces.values().sum();
         let kinds: Vec<String> = faces.iter().map(|(k, v)| format!("{v} {k}")).collect();
-        let volume: Result<f64, &String> = self.bodies.iter().map(|b| b.volume.as_ref()).sum();
+        let sheet_only = self.bodies.iter().all(|b| b.sheet);
+        let solids = || self.bodies.iter().filter(|b| sheet_only || !b.sheet);
+        let volume: Result<f64, &String> = solids().map(|b| b.volume.as_ref()).sum();
         let (voids, sheets) = (self.bodies.iter().map(|b| b.voids).sum::<usize>(), self.bodies.iter().filter(|b| b.sheet).count());
         let mut out = format!(
             "{n} {}{}{}, {}, {count} faces ({}), volume {}",
             if n == 1 { "body" } else { "bodies" },
             if voids > 0 { format!(" ({voids} {})", if voids == 1 { "void" } else { "voids" }) } else { String::new() },
             if sheets > 0 { format!(" ({sheets} open {})", if sheets == 1 { "sheet" } else { "sheets" }) } else { String::new() },
-            if n > 0 && self.bodies.iter().all(|b| b.closed) { "closed" } else { "NOT closed" },
+            if n > 0 && solids().all(|b| b.closed) { "closed" } else { "NOT closed" },
             kinds.join(", "),
             volume.map_or("?".into(), |v| format!("{v:.3} mm3"))
         );
         for b in &self.bodies {
             let mut say = |what: String| out.push_str(&format!("\n  body #{}: {what}", b.record));
-            if !b.closed {
+            if !b.closed && (sheet_only || !b.sheet) {
                 say(format!("{} edges not used once each way", b.open_edges));
             }
             if b.vertex_gap > self.tolerance {

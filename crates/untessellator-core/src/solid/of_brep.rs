@@ -218,7 +218,8 @@ pub struct Laid<'a> {
     /// Whether each face is written, and its loops that are (indices into the sealed ones).
     pub face_ok: Vec<bool>,
     pub kept: Vec<Vec<usize>>,
-    /// Each solid written: its outer shell and its voids (the solid's shells' indices), in the bodies' order.
+    /// Each body written: its outer shell, or the open sheet it is, and its voids (the solid's shells' indices), in the
+    /// bodies' order.
     pub solids: Vec<(usize, Vec<usize>)>,
     /// The distance the file states it is accurate to.
     pub tolerance: f64,
@@ -606,6 +607,7 @@ pub fn of_brep(brep: &Brep, watch: &Watch) -> Result<Made, Error> {
     for (b, (outer, voids)) in watch.watched(laid.solids.iter().enumerate()) {
         mk.vertex_at.clear();
         mk.edge_at.clear();
+        let open = brep.shells.get(*outer).is_some_and(|sh| sh.open.is_some());
         let mut made = Vec::with_capacity(1 + voids.len());
         for (&s, void) in watch.watched(std::iter::once((outer, false)).chain(voids.iter().map(|v| (v, true)))) {
             let own = shells.get(s).map_or(&[][..], Vec::as_slice);
@@ -614,9 +616,9 @@ pub fn of_brep(brep: &Brep, watch: &Watch) -> Result<Made, Error> {
                 faces.extend(mk.face(brep, fi, void, b).map(|f| (f, void)));
                 held.at(i, || sealed + mk.held());
             }
-            made.push(Shell { faces, void, closed: true });
+            made.push(Shell { faces, void, closed: !open });
         }
-        mk.m.bodies.push(Body { sheet: false, shells: made });
+        mk.m.bodies.push(Body { sheet: open, shells: made });
         held.set(sealed + mk.held());
         watch.check()?;
     }

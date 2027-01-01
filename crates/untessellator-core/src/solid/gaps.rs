@@ -66,6 +66,9 @@ fn sample(c: &Curve, run: &[(f64, f64)], watch: &Watch) -> Vec<V3> {
 pub struct BodyGaps {
     /// Every shell closed: each edge used once each way within it, every loop read.
     pub closed: bool,
+    /// As closed as it is meant to be: a solid `closed`; a sheet with every loop read, and no edge used more than once
+    /// one way.
+    pub whole: bool,
     /// Edges not used exactly once each way within their shell, and loops that could not be read.
     pub open_edges: usize,
     /// The largest distance of a vertex from its edge's curve.
@@ -86,7 +89,8 @@ pub struct Gaps {
 }
 
 impl Gaps {
-    /// What makes the model no solid, a line each: no body, bodies not closed, the largest gap of a vertex from its
+    /// What makes the model no solid, a line each: no body, bodies not closed (an open sheet beside them is none of
+    /// those), the largest gap of a vertex from its
     /// edge's curve and of an edge from its face's surface where past the tolerance. `named`: a part's name.
     pub fn blockers(&self, named: impl Fn(Part) -> String) -> Vec<String> {
         let mut out = Vec::new();
@@ -94,7 +98,7 @@ impl Gaps {
             out.push("read back with no body".to_string());
             return out;
         }
-        let open: Vec<_> = self.bodies.iter().filter(|b| !b.closed).collect();
+        let open: Vec<_> = self.bodies.iter().filter(|b| !b.whole).collect();
         if !open.is_empty() {
             let edges: usize = open.iter().map(|b| b.open_edges).sum();
             out.push(format!(
@@ -146,20 +150,21 @@ struct Cx<'a> {
 impl Cx<'_> {
     fn body(&self, b: &super::Body) -> BodyGaps {
         let watch = self.watch;
-        let mut out = BodyGaps { closed: !b.shells.is_empty(), open_edges: 0, vertex_gap: 0.0, edge_gap: 0.0, edge_gap_at: None, unmeasured: 0 };
+        let any = !b.shells.is_empty();
+        let mut out = BodyGaps { closed: any, whole: any, open_edges: 0, vertex_gap: 0.0, edge_gap: 0.0, edge_gap_at: None, unmeasured: 0 };
         let mut seen: HashSet<usize> = HashSet::default();
         for sh in watch.watched(&b.shells) {
             let mut uses: HashMap<usize, (u32, u32)> = HashMap::default();
             if sh.faces.is_empty() {
-                out.closed = false;
+                (out.closed, out.whole) = (false, false);
             }
             for &(fi, turned) in watch.watched(&sh.faces) {
                 let Some(f) = self.m.faces.get(fi) else {
-                    out.closed = false;
+                    (out.closed, out.whole) = (false, false);
                     continue;
                 };
                 let Some((edges, points)) = self.loops(f) else {
-                    out.closed = false;
+                    (out.closed, out.whole) = (false, false);
                     out.open_edges += 1;
                     continue;
                 };
@@ -186,6 +191,7 @@ impl Cx<'_> {
             let open = watch.watched(uses.values()).filter(|&&u| u != (1, 1)).count();
             out.open_edges += open;
             out.closed &= open == 0;
+            out.whole &= if b.sheet { watch.watched(uses.values()).all(|u| u.0 <= 1 && u.1 <= 1) } else { open == 0 };
         }
         out
     }

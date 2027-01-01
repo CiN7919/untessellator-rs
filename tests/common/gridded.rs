@@ -110,3 +110,28 @@ pub fn boxes_in_a_box(cells: usize) -> Mesh {
     }
     Mesh::new(soup).unwrap()
 }
+
+/// A box crossed by strips of cells with open sheets: a saddle beside it, and its own top given once more the other way
+/// round and reaching no further, so that every edge of the top has three facets or four.
+pub fn sheets_beside() -> [(&'static str, Mesh); 2] {
+    let solid = strips(16, 3, 0.5);
+    let corners: Vec<f64> = (0..solid.count * 3).flat_map(|c| solid.corner(c / 3, c % 3)).collect();
+    let high = corners.iter().skip(2).step_by(3).copied().fold(f64::MIN, f64::max);
+    let saddle = untessellator_shapes::saddle(40).0.as_chunks::<3>().0.iter().flat_map(|p| [p[0] + 1e3, p[1], p[2]]).collect();
+    let top = corners.as_chunks::<9>().0.iter().filter(|t| t[2] == high && t[5] == high && t[8] == high);
+    let over = top.flat_map(|t| [&t[..3], &t[6..], &t[3..6]].concat()).collect();
+    [("a saddle beside a box", saddle), ("a sheet on a box", over)]
+        .map(|(name, sheet): (_, Vec<f64>)| (name, Mesh::new([corners.clone(), sheet].concat()).unwrap()))
+}
+
+/// Every triangle of `n` points, wound by no rule: no solid, and as many facets at every edge as there are points, so that
+/// the search for the facets to leave out goes on to its limit.
+pub fn every_triangle(n: usize) -> Mesh {
+    let at = |i: usize| [5, 7, 11].map(|k| ((i * i * k + 13 * i * k) % 997) as f64);
+    let mut positions = Vec::new();
+    for (i, j, k) in (0..n).flat_map(|i| (0..i).flat_map(move |j| (0..j).map(move |k| (i, j, k)))) {
+        let (j, k) = if (i * 31 + j * 17 + k * 7) % 5 < 2 { (k, j) } else { (j, k) };
+        positions.extend([at(i), at(j), at(k)].concat());
+    }
+    Mesh::new(positions).unwrap()
+}

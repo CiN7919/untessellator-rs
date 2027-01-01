@@ -8,7 +8,7 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
-import { brepState, checkSaid, foundSaid } from './brep.js';
+import { brepState, checkSaid, foundSaid, sheetsSaid } from './brep.js';
 import { editState, colourFacet, surfOf, splitGeometry } from './edit.js';
 import { navCube } from './navcube.js';
 import { panShift, pixelAt } from './pan.js';
@@ -972,7 +972,8 @@ function stepsShow() {
 // `n` bytes for people
 const sizeText = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} kB`);
 // the file built downloaded, and said on one line: its name, size and the read-back summary; a warning sign when faces
-// were demoted to facets, the solid did not read back closed or it is no valid solid (`blockers`: saved all the same)
+// were demoted to facets, open sheets lie beside the bodies, the solid did not read back closed or it is no valid solid
+// (`blockers`: saved all the same)
 function solidSave(built) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(built.blob);
@@ -987,7 +988,7 @@ function solidSave(built) {
   // what a modeller may still refuse a valid solid for
   const risks = invalid ? [] : foundSaid(i, true);
   const noted = risks.length ? `; a modeller may refuse some of its faces (${risks.join('; ')}): Check shows which` : '';
-  status(`Saved ${built.name} (${sizeText(built.blob.size)})${invalid}: ${back}${demoted}${check}${noted}`, '', risks.length > 0 || i.demoted > 0 || i.readBack == null || !i.closed || i.blockers?.length > 0);
+  status(`Saved ${built.name} (${sizeText(built.blob.size)})${invalid}: ${back}${sheetsSaid(i)}${demoted}${check}${noted}`, '', risks.length > 0 || i.demoted > 0 || i.sheets?.length > 0 || i.readBack == null || !i.closed || i.blockers?.length > 0);
 }
 // the share of the mesh's area the B-rep check may give up, in percent (0 to 100), as set in the STEP question's box:
 // every solid built takes it, for other files too, remembered as the theme is; null: the module's default
@@ -1008,7 +1009,7 @@ const solidAsked = (i) => i.blockers?.length > 0 || (i.check?.kept && i.check.gi
 // what the status says of a file built and asked about
 const solidPending = (i) => (i.blockers?.length
   ? `it is not a valid solid (${i.blockers.join('; ')})${checkSaid(i) ? `; ${checkSaid(i)}` : ''}`
-  : `it is a valid solid; ${checkSaid(i)}`);
+  : `it is a valid solid; ${checkSaid(i)}`) + sheetsSaid(i);
 // the question's box for the file built (solidAsked), on every click: no valid solid, its reasons (and what the check
 // tried); valid, what the check gave up to make it so, the kinds of defects it gave faces up for; the read-back summary
 // and the checks folded under them, and the check's budget with Build again (the solid built anew with it, the cached
@@ -1028,7 +1029,8 @@ function stepAsk(built) {
       : `The B-rep check gave up ${c.givenUp} faces, ${(100 * c.area).toFixed(2)}% of the area, to make it so; the checks found at them:`;
     // and, where the B-rep check gave faces up and went back (or could give none up), that it did and why
     const tried = checkSaid(i) && !c?.kept ? [checkSaid(i)] : [];
-    const lines = bad ? [...i.blockers, ...foundSaid(i), ...tried] : [...(c.kinds ?? []), ...foundSaid(i).map((t) => `still a warning: ${t}`)];
+    const beside = (i.sheets ?? []).map((t) => `a warning: ${t}`);
+    const lines = bad ? [...i.blockers, ...foundSaid(i), ...tried, ...beside] : [...(c.kinds ?? []), ...foundSaid(i).map((t) => `still a warning: ${t}`), ...beside];
     $('stepAskWhy').replaceChildren(...lines.map((t) => Object.assign(document.createElement('li'), { textContent: t })));
     const back = i.readBack != null ? `read back: ${i.readBack}` : `not read back: ${i.readBackError ?? 'no reason given'}`;
     $('stepAskChecks').textContent = `${back}\n\nchecks: ${i.checks ?? 'not run (not read back)'}`;
@@ -1145,7 +1147,7 @@ function solidRow() {
   const k = S.solid, i = k?.built?.info;
   row.hidden = !i && !k?.refused;
   row.lastElementChild.innerHTML = i
-    ? `${i.demoted > 0 || i.readBack == null || !i.closed || i.blockers?.length ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml(i.solid)}${i.check?.kept && checkSaid(i) ? `; ${escHtml(checkSaid(i))}` : ''}; read back: ${escHtml(i.readBack ?? `failed (${i.readBackError})`)}${i.blockers?.length ? `; not a valid solid: ${escHtml(i.blockers.join('; '))}` : ''}`
+    ? `${i.demoted > 0 || i.sheets?.length || i.readBack == null || !i.closed || i.blockers?.length ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml(i.solid + sheetsSaid(i))}${i.check?.kept && checkSaid(i) ? `; ${escHtml(checkSaid(i))}` : ''}; read back: ${escHtml(i.readBack ?? `failed (${i.readBackError})`)}${i.blockers?.length ? `; not a valid solid: ${escHtml(i.blockers.join('; '))}` : ''}`
     : k?.refused ? `none: ${escHtml(k.refused)}` : '';
 }
 // a request (`msg`: `kind` 'solid' with its `name`, 'faults', 'gaps', 'patch' with its `group`, 'meetKept' with its `jobs` and `tol`, or an edit's) to the worker kept (or here, on the page's thread),

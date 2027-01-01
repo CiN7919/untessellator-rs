@@ -47,7 +47,7 @@ impl Brep {
         for (s, shell) in watch.watched(shells.iter().enumerate()) {
             if let Some((b, _)) = made.get_mut(shell.body) {
                 shell_at[s] = b.shells.len();
-                b.shells.push(Shell { body: 0, void: shell.void });
+                b.shells.push(Shell { body: 0, ..*shell });
             }
         }
         // an edge is the body's whose faces it bounds: both sides of it are of one shell
@@ -103,7 +103,8 @@ impl Brep {
             let (o, volume) = sum.get_or_insert((p, 0.0));
             *volume += dot(sub(p, *o), cross(sub(q, *o), sub(r, *o))) / 6.0;
         }
-        for (shell, sum) in watch.watched(shells.iter().zip(&around)) {
+        // (an open sheet encloses nothing)
+        for (shell, sum) in watch.watched(shells.iter().zip(&around)).filter(|(shell, _)| shell.open.is_none()) {
             if let (Some((b, _)), Some((_, volume))) = (made.get_mut(shell.body), sum) {
                 b.mesh_volume += if shell.void { -volume.abs() } else { volume.abs() };
             }

@@ -1,6 +1,6 @@
 # What `untessellator --solid` makes of the annotated set's parts (those whose original faces are all analytic).
 # Written by ci/status.sh --update; the columns are explained in tests/gallery/status.rs.
-# 630 parts: 531 clean, 56 warning, 18 invalid, 23 error, 2 skipped; 66487 of 70532 original faces whole; 1314 given up, in 59 parts
+# 630 parts: 531 clean, 67 warning, 18 invalid, 12 error, 2 skipped; 68806 of 72872 original faces whole; 1317 given up, in 60 parts
 part	step	faces	comment
 00000002_001	clean	37/44	2 given up (8.91%)
 00000005_000	clean	60/60	-
@@ -46,7 +46,7 @@ part	step	faces	comment
 00000077_018	clean	16/16	-
 00000078_019	clean	21/21	-
 00000080_000	clean	64/70	4 given up (2.95%)
-00000081_000	error	-	refused
+00000081_000	warning	34/36	3 given up (3.44%), edges-overlap, loop-thin, open-sheet
 00000089_001	clean	126/126	-
 00000092_004	clean	-	-
 00000095_000	invalid	19/22	edges-overlap, faces-cross
@@ -126,7 +126,7 @@ part	step	faces	comment
 00000238_001	clean	38/38	-
 00000240_003	clean	49/51	-
 00000241_004	clean	7/7	-
-00000242_005	error	-	refused
+00000242_005	warning	51/60	open-sheet
 00000243_006	clean	17/17	-
 00000246_001	clean	9/9	-
 00000249_000	clean	24/24	-
@@ -298,7 +298,7 @@ part	step	faces	comment
 00000559_000	clean	18/18	-
 00000561_000	clean	1/1	-
 00000562_000	clean	82/82	-
-00000584_000	error	-	refused
+00000584_000	warning	382/382	open-sheet
 00000585_000	clean	5/5	-
 00000586_000	clean	107/107	-
 00000587_000	clean	72/72	-
@@ -331,7 +331,7 @@ part	step	faces	comment
 00000642_002	clean	16/16	-
 00000643_000	clean	11/11	-
 00000648_000	invalid	627/871	corner-off-mesh, edge-off, edge-off-mesh, edges-overlap, faces-cross, gap-past-edge, loop-thin, vertices-coincide
-00000651_001	error	-	refused
+00000651_001	warning	70/77	edge-off-mesh, open-sheet
 00000652_000	warning	99/119	5 given up (0.30%), edges-overlap, loop-thin
 00000653_001	clean	42/45	-
 00000654_002	clean	13/13	-
@@ -348,10 +348,10 @@ part	step	faces	comment
 00000671_004	clean	74/74	-
 00000672_005	clean	68/68	-
 00000673_006	clean	12/12	-
-00000674_007	error	-	refused
-00000675_008	error	-	refused
-00000676_009	error	-	refused
-00000677_010	error	-	refused
+00000674_007	warning	103/103	open-sheet
+00000675_008	warning	199/199	open-sheet
+00000676_009	warning	649/649	open-sheet
+00000677_010	warning	689/689	open-sheet
 00000678_011	clean	6/6	-
 00000679_012	clean	6/6	-
 00000680_013	clean	60/60	-
@@ -502,7 +502,7 @@ part	step	faces	comment
 00000967_000	clean	24/24	-
 00000968_000	clean	72/72	-
 00000969_000	clean	12/12	-
-00000970_000	error	-	refused
+00000970_000	warning	55/55	open-sheet
 00000972_000	clean	148/148	-
 00000974_000	clean	14/14	-
 00000975_000	clean	12/12	-
@@ -545,14 +545,14 @@ part	step	faces	comment
 00001041_000	clean	42/44	-
 00001044_000	clean	30/30	-
 00001045_001	clean	22/22	-
-00001046_002	error	-	refused
+00001046_002	warning	10/12	open-sheet
 00001047_003	clean	12/12	-
 00001049_005	clean	12/12	-
 00001050_006	clean	14/14	-
 00001051_000	clean	8/11	1 given up (0.77%)
 00001052_001	clean	17/17	-
 00001053_002	clean	36/36	-
-00001055_000	error	-	refused
+00001055_000	warning	77/78	open-sheet
 00001057_000	clean	28/28	-
 00001059_000	warning	178/179	edges-overlap, loop-thin
 00001062_000	invalid	33/33	loop-direction

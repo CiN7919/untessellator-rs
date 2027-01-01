@@ -57,24 +57,26 @@ pub mod watch;
 pub mod waves;
 
 /// What [`reconstruct`] made of one body of a mesh: a solid of faces on fitted surfaces, with their edges and
-/// vertices, the tolerance the surfaces were fitted to, and what the check of it found.
+/// vertices, the tolerance the surfaces were fitted to, and what the check of it found. Or of one open sheet beside the
+/// bodies, which is no solid and encloses nothing: [`brep::Brep::sheets`] is 1 then, and 0 of a body.
 pub struct Reconstruction {
-    /// The body's solid, of this one body; its `facet_face` is by `triangles`.
+    /// The body's solid, of this one body, or the sheet; its `facet_face` is by `triangles`.
     pub brep: brep::Brep,
     /// The tolerance the surfaces were fitted to (mm), after the limits [`reconstruct`] states.
     pub tolerance: f64,
     /// The body's triangles, as the caller numbered them, ascending. (One of no area may be no body's; one that repeats
     /// another, the same corners in the same turn, is left out: [`mesh::once`].)
     pub triangles: Vec<usize>,
-    /// What the B-rep check did ([`brep::build_checked`]): the solid is a valid one, and on its mesh, where it ended
-    /// [`brep::Ended::Clean`].
+    /// What the B-rep check did ([`brep::build_checked`]), and whether the solid is a valid one: on its mesh too where it
+    /// ended [`brep::Ended::Clean`].
     pub checked: brep::Checked,
 }
 
 /// `triangles` over `positions` (mm) rebuilt by THE FLOW ([`pipeline`]) as the command line does it with `--tol`,
 /// `--bodies` and `--solid`: painted into face groups by the NG flow, each on a plane, cylinder, cone, sphere or torus
 /// that holds its vertices within `tolerance` (or a region's own, up to 2.5 times it), and built into closed solids
-/// on those surfaces, one a body, in the order of [`brep::bodies`] (a cavity is its body's). Each solid is checked as it
+/// on those surfaces, one a body, in the order of [`brep::bodies`] (a cavity is its body's), then the open sheets that
+/// lie beside them or on them, each a [`Reconstruction`] of its own ([`brep::Brep::sheets`]). Each solid is checked as it
 /// is built ([`brep::build_checked`]): faces on surfaces behind a defect, or where the solid leaves its mesh, are given
 /// up to the mesh's planar facets, up to [`brep::CHECK_BUDGET`] of the body's area. Freeform forms are not fitted: a
 /// face no primitive holds stays facets too. Each body is painted, built and checked as the part it is. The tolerance is
@@ -83,7 +85,7 @@ pub struct Reconstruction {
 /// # Errors
 /// The input is hostile: no triangles, a tolerance that is not a positive length, a triangle naming
 /// a vertex past `positions`, a vertex that is not a finite point, a mesh with no extent, or a mesh that is
-/// no solid (open, not manifold, or a body enclosing no volume: [`brep::check`], before any painting).
+/// no solid (nothing closed in it, not manifold, or a body enclosing no volume: [`brep::check`], before any painting).
 pub fn reconstruct(positions: &[[f64; 3]], triangles: &[[u32; 3]], tolerance: f64) -> Result<Vec<Reconstruction>, String> {
     reconstruct_watched(positions, triangles, tolerance, &watch::Watch::none()).map_err(|e| e.to_string())
 }

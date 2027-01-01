@@ -1,6 +1,7 @@
 //! A solid checked against what its writer and any reader of it rely on ([`Brep::faults`]): its numbers finite and
 //! its placements proper, its curves well formed and through their edges' vertices, every index in range, and its
-//! shells closed and oriented: each loop closing, each edge run once each way by the faces of one shell.
+//! shells closed and oriented: each loop closing, each edge run once each way by the faces of one shell (an open
+//! sheet's border once).
 
 use super::super::geom::{V3, add, dot, finite3, norm, scale, sub};
 use super::super::nurbs::Nurbs;
@@ -36,7 +37,7 @@ pub enum Fault {
     Loop(usize, usize),
     /// A face without loops that is not the whole of a sphere or a torus alone in its shell.
     Whole(usize),
-    /// An edge not run exactly twice, once each way, by the faces of one shell.
+    /// An edge not run exactly twice, once each way, by the faces of one shell; or, on an open shell's border, once.
     EdgeUse(usize),
     /// A shell naming a body the solid has not, or with no face.
     Shell(usize),
@@ -126,7 +127,7 @@ const MIXED: usize = NONE - 1;
 
 impl Brep {
     /// What is wrong with the solid, in the order found (see [`Fault`]): none for one its writer writes as a valid
-    /// file of closed, oriented shells, each edge on its curve between its vertices. Counted to `watch`.
+    /// file of oriented shells, closed but for the open sheets', each edge on its curve between its vertices. Counted to `watch`.
     ///
     /// # Errors
     /// [`Error::Cancelled`] when the watch said to stop (or the quota was passed).
@@ -214,7 +215,8 @@ impl Brep {
             }
         }
         for (e, r) in watch.watched(runs.iter().enumerate()) {
-            if r.forward != 1 || r.backward != 1 || r.shell == MIXED {
+            let border = r.forward + r.backward == 1 && self.shells.get(r.shell).is_some_and(|sh| sh.open.is_some());
+            if !border && (r.forward != 1 || r.backward != 1 || r.shell == MIXED) {
                 out.push(Fault::EdgeUse(e));
             }
         }

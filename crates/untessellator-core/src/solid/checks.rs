@@ -630,7 +630,7 @@ impl<'a> Ck<'a> {
         let mut faces: Vec<usize> = Vec::new();
         let mut seen = vec![false; m.faces.len()];
         for sh in watch.watched(&body.shells) {
-            // edges not used once each way in their shell
+            // edges not used once each way in their shell (a sheet's: more than once one way)
             let mut counted = watch.charge("a shell's edge uses");
             let mut uses: BTreeMap<usize, (u32, u32)> = BTreeMap::new();
             for (i, &(fi, turned)) in watch.watched(sh.faces.iter().enumerate()) {
@@ -653,14 +653,11 @@ impl<'a> Ck<'a> {
                 }
             }
             for (e, u) in watch.watched(uses) {
-                if u != (1, 1) && e < m.edges.len() {
+                if u != (1, 1) && !(body.sheet && u.0 <= 1 && u.1 <= 1) && e < m.edges.len() {
                     let note = format!("its length; used {} times one way and {} the other", u.0, u.1);
                     self.tell(DefectKind::EdgeUse, bi, Part::Edge(e), None, String::new(), self.middle(e), self.len[e], note);
                 }
             }
-        }
-        if body.sheet {
-            return;
         }
         let mut lists = watch.charge("a body's edges and vertices");
         let of = |&f: &usize| self.loops[f].iter().flat_map(|lp| lp.uses.iter().map(|u| u.0));

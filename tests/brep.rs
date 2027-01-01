@@ -292,17 +292,21 @@ fn read_back(b: &brep::Brep) -> Result<(), String> {
         }
     }
     // the shells: each body's outer one first, then its voids, turned round
-    if m.bodies.len() != b.bodies || m.bodies.iter().any(|mb| mb.sheet) {
-        return Err(format!("{} bodies read, {} written", m.bodies.len(), b.bodies));
+    let sheets = m.bodies.iter().filter(|mb| mb.sheet).count();
+    if m.bodies.len() != b.bodies || sheets != b.sheets() {
+        return Err(format!("{} bodies read, {sheets} sheets, {} and {} written", m.bodies.len(), b.bodies, b.sheets()));
     }
     let face_of: std::collections::HashMap<usize, usize> = faces.iter().enumerate().map(|(i, &f)| (f, i)).collect();
     for (k, mb) in m.bodies.iter().enumerate() {
         let written: Vec<usize> = (0..b.shells.len()).filter(|&s| b.shells[s].body == k).collect();
         let mut want: Vec<(bool, Vec<usize>)> =
             written.iter().map(|&s| (b.shells[s].void, (0..b.faces.len()).filter(|&f| b.faces[f].shell == s).collect())).collect();
+        if written.iter().any(|&s| b.shells[s].open.is_some() != mb.sheet) {
+            return Err(format!("body {k}: an open shell read a solid's, or a closed one a sheet"));
+        }
         let mut got: Vec<(bool, Vec<usize>)> = Vec::new();
         for sh in &mb.shells {
-            if !sh.closed || sh.faces.iter().any(|&(_, turned)| turned != sh.void) {
+            if sh.closed == mb.sheet || sh.faces.iter().any(|&(_, turned)| turned != sh.void) {
                 return Err(format!("body {k}: a shell read open or turned otherwise"));
             }
             let mut fs: Vec<usize> = sh.faces.iter().map(|&(f, _)| face_of[&f]).collect();
@@ -374,9 +378,10 @@ fn the_check_refuses_before_painting_what_build_refuses() {
     two.extend(cube([1.0, 1.0, 0.0], false));
     assert_eq!(check(two), Ok(brep::Solidity { bodies: 2 }));
 
-    // a sheet on the cube's top: its two facets laid again on it, once the same way round and once the other
-    let mut sheet = cube([0.0; 3], false);
-    let top = sheet[18..36].to_vec();
+    // a cube with no bottom and a sheet on its top: the top's two facets laid again on it, once the same way round and
+    // once the other
+    let mut sheet = cube([0.0; 3], false)[18..].to_vec();
+    let top = sheet[..18].to_vec();
     sheet.extend(beside(&top[..9]));
     sheet.extend([&top[9..12], &top[15..18], &top[12..15]].concat());
     let err = check(sheet.clone()).unwrap_err();
@@ -1345,7 +1350,12 @@ fn bodies_apart(soup: &Soup, painted: &painting::Painted) -> Vec<(Mesh, Vec<usiz
 fn built_apart(soup: &Soup, surfaces: &[Option<Surface>]) -> Result<brep::Brep, String> {
     let painted = hand(&soup.labels, surfaces);
     let bodies = bodies_apart(soup, &painted);
-    let apart: Vec<brep::Apart> = bodies.iter().map(|(mesh, facets, groups)| brep::Apart { mesh, facets, groups: groups.clone() }).collect();
+    let whole = soup.mesh();
+    let solids = bodies.len() - brep::bodies(&whole).sheets;
+    let apart: Vec<brep::Apart> = (0..)
+        .zip(&bodies)
+        .map(|(k, (mesh, facets, groups))| brep::Apart { mesh, facets, sheet: (k >= solids).then_some(&whole), groups: groups.clone() })
+        .collect();
     brep::build_apart(&painted, &apart, &Watch::none()).map_err(|e| e.to_string())
 }
 
@@ -1415,7 +1425,8 @@ fn a_body_that_alone_is_no_solid_is_refused_by_its_number() {
     let open = Mesh::new(bodies[1].0.positions[..9 * 11].to_vec()).unwrap();
     bodies[1].0 = open;
     bodies[1].1.truncate(11);
-    let apart: Vec<brep::Apart> = bodies.iter().map(|(mesh, facets, groups)| brep::Apart { mesh, facets, groups: groups.clone() }).collect();
+    let apart: Vec<brep::Apart> =
+        bodies.iter().map(|(mesh, facets, groups)| brep::Apart { mesh, facets, sheet: None, groups: groups.clone() }).collect();
     let refused = brep::build_apart(&painted, &apart, &Watch::none()).err();
     assert!(
         matches!(&refused, Some(untessellator::watch::Error::Refused(why)) if why.starts_with("body 2: ") && why.contains("open edges")),
@@ -1445,23 +1456,50 @@ fn a_mesh_in_one_piece_is_told_by_its_edges() {
     assert!(brep::in_one_piece(&sliver_chain(12).mesh(), &Watch::none()));
 }
 
+/// An open sheet that stands on an edge of a body is no part of it, whichever of the body's facets the mesh pairs it with: on a
+/// top edge of a cube wound inside out, in a cube from one of its edges, and two on one edge, one in and one out of it.
+#[test]
+fn a_mesh_with_a_sheet_on_an_edge_is_not_in_one_piece() {
+    let cube = || cube_soup([0.0; 3], 1.0, 0, &[]);
+    let up = |z: f64| [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 0.0, z], [0.0, 0.0, z]];
+    let within = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 0.5, 0.5], [0.0, 0.5, 0.5]];
+    let cases = [
+        ("on a cube inside out", cube().flipped(), quads(&[up(101.0)]), 1),
+        ("turned over, on a cube inside out", cube().flipped(), quads(&[up(101.0)]).flipped(), 1),
+        ("in a cube", cube(), quads(&[within]), 1),
+        ("turned over, in a cube", cube(), quads(&[within]).flipped(), 1),
+        ("in a cube and out of it", cube(), quads(&[within, up(2.0)]), 2),
+    ];
+    for (name, mut soup, sheet, sheets) in cases {
+        soup.extend(&sheet);
+        let mesh = soup.mesh();
+        let told = brep::bodies(&mesh);
+        assert_eq!((told.count, told.sheets, &told.refused), (1 + sheets, sheets, &None), "{name}");
+        assert!(!brep::in_one_piece(&mesh, &Watch::none()), "{name}");
+    }
+}
+
 /// A mesh that is no solid has its pieces for bodies, the facets joined across its edges, numbered by their first
 /// facet, and says why it is none; a facet of no area starts none, and with no corner of a piece's it is no body's.
 #[test]
 fn a_mesh_that_is_no_solid_has_its_pieces_for_bodies() {
-    // a cube with a facet left out, and a whole one apart
-    let mut soup = cube_soup([5.0, 0.0, 0.0], 1.0, 0, &[]);
-    soup.p.truncate(9 * 11);
-    soup.labels.truncate(11);
-    soup.extend(&cube_soup([0.0; 3], 1.0, 6, &[]));
+    // two cubes apart, each with a facet left out
+    let open = |o: V3, label: usize| {
+        let mut soup = cube_soup(o, 1.0, label, &[]);
+        soup.p.truncate(9 * 11);
+        soup.labels.truncate(11);
+        soup
+    };
+    let mut soup = open([5.0, 0.0, 0.0], 0);
+    soup.extend(&open([0.0; 3], 6));
     let told = brep::bodies(&soup.mesh());
     assert_eq!(told.count, 2);
     assert!(told.refused.as_deref().is_some_and(|why| why.contains("not closed")), "{:?}", told.refused);
-    assert_eq!((&told.of[..11], &told.of[11..]), (&[0; 11][..], &[1; 12][..]));
+    assert_eq!((&told.of[..11], &told.of[11..]), (&[0; 11][..], &[1; 11][..]));
     // a facet with two corners at one point, apart from both: no piece of its own, and no body
     soup.tri([[9.0; 3], [9.0; 3], [9.0, 9.0, 8.0]], 12);
     let told = brep::bodies(&soup.mesh());
-    assert_eq!((told.count, told.of[23]), (2, brep::NO_BODY));
+    assert_eq!((told.count, told.of[22]), (2, brep::NO_BODY));
     // the same beside a solid: it is one still, the facet no body's
     let mut soup = cube_soup([0.0; 3], 1.0, 0, &[]);
     soup.tri([[9.0; 3], [9.0; 3], [9.0, 9.0, 8.0]], 6);
@@ -1485,13 +1523,16 @@ fn slivers_the_solid_absorbs_are_of_its_body() {
     assert!(told.of[..n].iter().all(|&b| b == 0) && told.of[n..].iter().all(|&b| b == 1), "{:?}", told.of);
 }
 
-/// Stopped at any of its asks, the bodies' telling is cancelled: of a solid, and of a mesh that is none.
+/// Stopped at any of its asks, the bodies' telling is cancelled: of a solid, of one with an open sheet beside it, and of
+/// a mesh that is none.
 #[test]
 fn the_bodies_telling_stops_when_told() {
     let soup = l_with_cubes(6);
-    let mut open = soup.clone();
-    open.p.truncate(9 * (open.count() - 1));
-    for (name, mesh) in [("a solid", soup.mesh()), ("no solid", Mesh::new(open.p).unwrap())] {
+    let mut sheet = soup.clone();
+    sheet.p.truncate(9 * (sheet.count() - 1));
+    // a facet left out of each cube, and some of the L
+    let open = soup.p.chunks(9).enumerate().filter(|(t, _)| t % 12 != 0).flat_map(|(_, f)| f.to_vec()).collect();
+    for (name, mesh) in [("a solid", soup.mesh()), ("a sheet", Mesh::new(sheet.p).unwrap()), ("no solid", Mesh::new(open).unwrap())] {
         let asks = std::sync::atomic::AtomicUsize::new(0);
         let count = || {
             asks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2073,6 +2114,58 @@ fn bodies_sharing_edges_come_apart_by_their_shells() {
     }
 }
 
+/// Two cubes with a side in common stay two where that side is meshed with slivers lower than the tolerance at each of
+/// their edges. The facets beside such a sliver count as at one angle with it, though not with each other: along the rim
+/// the sliver's two sides were paired as a body of no volume, and the mesh refused. So with one there, with one amid the
+/// side, and with two there that each cube has split its own way, whichever facets come first.
+#[test]
+fn slivers_in_a_side_two_bodies_have_in_common_are_each_bodys_own() {
+    // a cube's other five sides: those of QUADS but its last, x = 1, and the same over there
+    let open = |there: bool| {
+        let (cube, mut s) = (cube_soup([0.0; 3], 1.0, 0, &[]), Soup::default());
+        for t in 0..10 {
+            let [a, b, c] = [0, 1, 2].map(|k| cube.corner(t, k));
+            let over = |p: V3| [2.0 - p[0], p[1], p[2]];
+            s.tri(if there { [over(a), over(c), over(b)] } else { [a, b, c] }, 0);
+        }
+        s
+    };
+    // the side by its corners 0 to 3 and the slivers' `low`
+    let side = |low: &[[f64; 2]], facets: &[[usize; 3]]| {
+        let (mut s, at) = (Soup::default(), [&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], low].concat());
+        facets.iter().for_each(|t| s.tri(t.map(|i| [1.0, at[i][0], at[i][1]]), 0));
+        s
+    };
+    // half a turn of it lower than the tolerance (1e-5 of the diagonal), and no lower than the cell corners are welded in
+    // (1e-6 of it)
+    let h = 3.8e-6;
+    let rim = side(&[[0.5, h]], &[[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]]);
+    let amid =
+        side(&[[0.3, 0.5], [0.7, 0.5], [0.5, 0.5 + h]], &[[4, 5, 6], [0, 1, 5], [0, 5, 4], [1, 2, 5], [5, 2, 6], [2, 3, 6], [6, 3, 4], [3, 0, 4]]);
+    let split = |low: [[usize; 3]; 2]| {
+        let round = [[0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
+        side(&[[0.3, 0.5], [0.7, 0.5], [0.7, 0.5 + h], [0.3, 0.5 + h]], &[&low[..], &round].concat())
+    };
+    for (name, a, b) in [
+        ("along the rim", rim.clone(), rim),
+        ("amid the side", amid.clone(), amid),
+        ("split two ways", split([[4, 5, 6], [4, 6, 7]]), split([[4, 5, 7], [5, 6, 7]])),
+    ] {
+        let (sides, others) = ([(a, 0), (b.flipped(), 1)], [(open(false), 0), (open(true), 1)]);
+        for first in [true, false] {
+            let name = format!("{name}, the side first {first}");
+            let (mut soup, mut of) = (Soup::default(), Vec::new());
+            for (part, body) in if first { sides.iter().chain(&others) } else { others.iter().chain(&sides) } {
+                soup.extend(part);
+                of.extend(vec![*body; part.count()]);
+            }
+            let told = brep::bodies(&soup.mesh());
+            assert_eq!((told.count, told.refused, told.of), (2, None, of), "{name}");
+            assert_eq!(brep::check(&soup.mesh()), Ok(brep::Solidity { bodies: 2 }), "{name}");
+        }
+    }
+}
+
 /// A closed body that shares an edge with another and reaches out of it through the far side stays a body of its own
 /// whichever way round either is given: inside out, its facets follow the other's round that edge as a cavity's would,
 /// and the two were paired as one shell that crosses itself. So were an L and a wedge in its inner corner, too wide for
@@ -2184,6 +2277,321 @@ fn bodies_sharing_all_their_edges_are_told_apart_or_refused() {
     for (name, soup) in [("inside", both(lens(0.6, -0.6), &lens(0.3, -0.3))), ("through", both(lens(0.6, -0.3), &lens(0.3, -0.6)))] {
         let refused = brep::check(&soup.mesh()).expect_err(name);
         assert!(refused.contains("3 edges where bodies overlap"), "{name}: {refused}");
+    }
+}
+
+/// The facets `quads` (each four corners, in turn) are, two each.
+fn quads(quads: &[[V3; 4]]) -> Soup {
+    let mut soup = Soup::default();
+    for &[a, b, c, d] in quads {
+        soup.tri([a, b, c], 0);
+        soup.tri([a, c, d], 0);
+    }
+    soup
+}
+
+/// The solid's STEP read back: each solid's volume and each open sheet's area, closed the one and open the other.
+fn solids_and_sheets(b: &brep::Brep) -> (Vec<f64>, Vec<f64>) {
+    let ms = step::measure(&step::read(&step::write(b, "sheets")).unwrap());
+    let (sheets, solids): (Vec<_>, Vec<_>) = ms.bodies.iter().partition(|m| m.sheet);
+    assert!(solids.iter().all(|m| m.closed) && sheets.iter().all(|m| !m.closed), "{}", ms.summary());
+    (solids.iter().map(|m| *m.volume.as_ref().unwrap()).collect(), sheets.iter().map(|m| *m.area.as_ref().unwrap()).collect())
+}
+
+/// An open sheet beside closed bodies is a shell of its own, open, told by a warning, and the bodies are as they are
+/// without it: a plate beside a cube; one standing on an edge of the cube's top, where three facets meet; one lying on
+/// its top, turned over, and one reaching past it; one across the tops of two cubes, turned over as well. The same of
+/// bodies built apart, and of `reconstruct`, a sheet a part as a body is.
+#[test]
+fn an_open_sheet_beside_solids_is_a_shell_of_its_own() {
+    let cube = || cube_soup([0.0; 3], 1.0, 0, &[]);
+    let two = || {
+        let mut two = cube();
+        two.extend(&cube_soup([2.0, 0.0, 0.0], 1.0, 0, &[]));
+        two
+    };
+    // a plate from x0 to x1 over y 0 to 1 at height z
+    let plate = |x0: f64, x1: f64, z: f64| [[x0, 0.0, z], [x1, 0.0, z], [x1, 1.0, z], [x0, 1.0, z]];
+    let cases = [
+        ("beside", cube(), quads(&[plate(0.0, 2.0, 3.0)]), 2.0),
+        ("standing", cube(), quads(&[[[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 0.0, 3.0], [0.0, 0.0, 3.0]]]), 2.0),
+        ("on its top, turned over", cube(), quads(&[plate(0.0, 1.0, 1.0)]).flipped(), 1.0),
+        ("past its top, turned over", cube(), quads(&[plate(0.0, 1.0, 1.0), plate(1.0, 3.0, 1.0)]).flipped(), 3.0),
+        ("across two, turned over", two(), quads(&[plate(0.0, 1.0, 1.0), plate(1.0, 2.0, 1.0), plate(2.0, 3.0, 1.0)]).flipped(), 3.0),
+    ];
+    for (name, solids, sheet, area) in cases {
+        let count = solids.count() / 12;
+        let mut soup = solids;
+        soup.extend(&sheet);
+        let notes = std::sync::Mutex::new(Vec::new());
+        let note = |p: untessellator::watch::Progress| {
+            if let untessellator::watch::Progress::Note(n) = p {
+                notes.lock().unwrap().push(n.to_string());
+            }
+        };
+        let told = brep::bodies_watched(&soup.mesh(), &Watch::new(&|| false, &note)).unwrap();
+        assert_eq!((told.count, told.sheets, &told.refused), (count + 1, 1, &None), "{name}");
+        assert_eq!(soup.mesh().repeated, 0, "{name}");
+        assert_eq!(told.of.iter().filter(|&&b| b == count).count(), sheet.count(), "{name}");
+        let warned = notes.into_inner().unwrap();
+        let says = format!("warning: body {} is an open sheet, no solid: {} facets of {area:.3} mm2", count + 1, sheet.count());
+        assert!(warned.iter().any(|n| n.starts_with(&says)), "{name}: {warned:?}");
+        // a solid is counted one, a sheet none
+        assert_eq!(brep::check(&soup.mesh()), Ok(brep::Solidity { bodies: count }), "{name}");
+
+        // painted whole, a plane a group, whichever body's facets lie on it; and body by body
+        let (flat, planes) = by_planes(soup.clone());
+        let (mut labelled, mut surfaces) = (soup.clone(), Vec::new());
+        for body in 0..told.count {
+            let mine: Vec<usize> = (0..soup.count()).filter(|&t| told.of[t] == body).collect();
+            let mut part = Soup::default();
+            mine.iter().for_each(|&t| part.tri([0, 1, 2].map(|k| soup.corner(t, k)), 0));
+            let (part, own) = by_planes(part);
+            mine.iter().zip(&part.labels).for_each(|(&t, l)| labelled.labels[t] = surfaces.len() + l);
+            surfaces.extend(own);
+        }
+        for (way, b) in [("whole", built(&flat, &planes)), ("apart", built_apart(&labelled, &surfaces))] {
+            let b = b.unwrap_or_else(|e| panic!("{name}, {way}: {e}"));
+            assert_eq!((b.bodies, b.sheets(), b.facet_faces(), b.demoted), (count + 1, 1, 0, 0), "{name}, {way}");
+            assert_eq!(b.faces.len(), 6 * count + 1, "{name}, {way}");
+            assert_eq!(b.facet_face.iter().filter(|&&f| b.shells[b.faces[f].shell].open.is_some()).count(), sheet.count(), "{name}, {way}");
+            assert!((b.mesh_volume - count as f64).abs() < 1e-9, "{name}, {way}: {}", b.mesh_volume);
+            let (volumes, areas) = solids_and_sheets(&b);
+            assert!(volumes.len() == count && volumes.iter().all(|v| (v - 1.0).abs() < 1e-9), "{name}, {way}: {volumes:?}");
+            assert!(areas.len() == 1 && (areas[0] - area).abs() < 1e-9, "{name}, {way}: {areas:?}");
+        }
+
+        let points: Vec<V3> = (0..soup.count() * 3).map(|c| soup.corner(c / 3, c % 3)).collect();
+        let tris: Vec<[u32; 3]> = (0..soup.count() as u32).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect();
+        let parts = untessellator::reconstruct(&points, &tris, 1e-4).unwrap();
+        let sheets: Vec<usize> = parts.iter().map(|p| p.brep.sheets()).collect();
+        assert_eq!(sheets, [vec![0; count], vec![1]].concat(), "{name}");
+    }
+}
+
+/// Two closed bodies with a facet in common are no body and a sheet: the facet is there once, so one of them has a hole,
+/// but the hole is not the file's. Nor is a sheet that lost a facet to the body it lies on told as whole.
+#[test]
+fn a_hole_a_repeated_facet_left_is_no_sheets() {
+    let cube = || cube_soup([0.0; 3], 1.0, 0, &[]);
+    // one that stands in the other on the whole of its floor
+    let mut tall = cube();
+    tall.p.as_chunks_mut::<3>().0.iter_mut().filter(|p| p[2] > 0.5).for_each(|p| p[2] = 2.0);
+    let top = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]];
+    let past = [[1.0, 0.0, 1.0], [3.0, 0.0, 1.0], [3.0, 1.0, 1.0], [1.0, 1.0, 1.0]];
+    for (name, other) in [("one in the other", tall), ("a sheet on a body", quads(&[top, past]))] {
+        let mut soup = cube();
+        soup.extend(&other);
+        let mesh = soup.mesh();
+        assert_eq!((mesh.repeated, brep::bodies(&mesh).sheets), (2, 0), "{name}");
+        assert!(brep::check(&mesh).is_err(), "{name}");
+    }
+    // a body given twice leaves no hole: the sheet beside it is the file's
+    let mut soup = cube();
+    soup.extend(&cube());
+    soup.extend(&quads(&[past]));
+    assert_eq!((soup.mesh().repeated, brep::bodies(&soup.mesh()).sheets), (12, 1));
+}
+
+/// A mesh is no solid where nothing of it is closed, as before, whatever lies on it: a cube with a hole, alone and with
+/// a plate on its top. Beside a whole cube the one with the hole is an open sheet, never closed and never counted.
+#[test]
+fn a_body_with_a_hole_is_never_a_solid() {
+    let hole = |o: V3| {
+        let mut soup = cube_soup(o, 1.0, 0, &[]);
+        soup.p.truncate(9 * 11);
+        soup.labels.truncate(11);
+        soup
+    };
+    let alone = hole([0.0; 3]);
+    assert!(brep::check(&alone.mesh()).unwrap_err().contains("3 open edges (one facet)"));
+    let mut on = alone.clone();
+    on.extend(&quads(&[[[0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0, 1.0]]]));
+    assert!(brep::check(&on.mesh()).is_err());
+    let mut beside = cube_soup([3.0, 0.0, 0.0], 1.0, 0, &[]);
+    beside.extend(&alone);
+    let told = brep::bodies(&beside.mesh());
+    assert_eq!((told.count, told.sheets, &told.refused), (2, 1, &None));
+    assert_eq!(brep::check(&beside.mesh()), Ok(brep::Solidity { bodies: 1 }));
+    let (beside, surfaces) = by_planes(beside);
+    let b = built(&beside, &surfaces).unwrap();
+    assert_eq!((b.sheets(), b.facet_faces()), (1, 0));
+    assert!((b.mesh_volume - 1.0).abs() < 1e-9, "{}", b.mesh_volume);
+}
+
+/// A facet wound the wrong way leaves no border: beside a closed body its own, or the sheet it is of, is refused as it
+/// is alone, and is not taken for two open sheets, that facet and the rest.
+#[test]
+fn a_facet_wound_the_wrong_way_makes_no_sheets() {
+    let plate = quads(&[[[20.0, 0.0, 0.0], [25.0, 0.0, 0.0], [25.0, 5.0, 0.0], [20.0, 5.0, 0.0]]]);
+    for (name, mut wrong, same_way) in [("a cube", cube_soup([20.0, 0.0, 0.0], 10.0, 0, &[]), 3), ("a plate", plate, 1)] {
+        (0..3).for_each(|k| wrong.p.swap(3 + k, 6 + k));
+        let mut beside = cube_soup([0.0; 3], 10.0, 0, &[]);
+        beside.extend(&wrong);
+        for (where_, soup) in [("alone", &wrong), ("beside a cube", &beside)] {
+            let told = brep::bodies(&soup.mesh());
+            let says = format!("{same_way} edges two facets run the same way");
+            assert!(told.sheets == 0 && told.refused.as_ref().is_some_and(|why| why.contains(&says)), "{name}, {where_}: {:?}", told.refused);
+        }
+    }
+}
+
+/// A sheet is told to be one in the whole mesh's weld, and its own mesh is welded finer, by its own size. Where its facets
+/// lie a little apart, between the two, it comes apart there: a plate in two, or along a slit from its border to its
+/// middle. Built apart that is refused, and the mesh is built whole, with the one sheet that was told, its border the
+/// plate's four sides.
+#[test]
+fn a_sheet_that_comes_apart_by_its_own_size_is_built_with_the_whole() {
+    let at = |x: f64, y: f64| [2000.0 + x, y, 0.0];
+    let (a, b, c, d, middle) = (at(0.0, 0.0), at(5.0, 0.0), at(5.0, 5.0), at(0.0, 5.0), at(2.5, 2.5));
+    let off = 1e-4;
+    let (a_off, c_off) = (at(0.0, off), at(5.0 - off, 5.0));
+    let in_two = vec![[a, b, c], [a_off, c_off, d]];
+    let slit = vec![[a, b, middle], [b, c, middle], [c, d, middle], [d, a_off, middle]];
+    for (name, plate) in [("in two", in_two), ("a slit", slit)] {
+        let mut soup = cube_soup([0.0; 3], 1000.0, 0, &[]);
+        plate.iter().for_each(|&t| soup.tri(t, 0));
+        let told = brep::bodies(&soup.mesh());
+        assert_eq!((told.count, told.sheets, &told.refused), (2, 1, &None), "{name}");
+        let (soup, surfaces) = by_planes(soup);
+        let refused = built_apart(&soup, &surfaces).err().unwrap_or_else(|| panic!("{name}: built apart"));
+        assert!(refused.contains("body 2: the open sheet comes apart"), "{name}: {refused}");
+        let points: Vec<V3> = (0..soup.count() * 3).map(|c| soup.corner(c / 3, c % 3)).collect();
+        let tris: Vec<[u32; 3]> = (0..soup.count() as u32).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect();
+        let parts = untessellator::reconstruct(&points, &tris, 1e-3).unwrap();
+        let sheets: Vec<Option<usize>> = parts.iter().map(|p| p.brep.shells[0].open.map(|s| s.sides)).collect();
+        assert_eq!(sheets, [None, Some(4)], "{name}");
+    }
+}
+
+/// Quads from each pair of points to the next.
+fn ribbon(pairs: &[[V3; 2]]) -> Soup {
+    quads(&pairs.windows(2).map(|w| [w[0][0], w[1][0], w[1][1], w[0][1]]).collect::<Vec<_>>())
+}
+
+/// `turns` of a strip `wide` along z round the radius 10, climbing `pitch` a turn, 128 facets' sides to a turn.
+fn wound(turns: f64, pitch: f64, wide: f64) -> Vec<[V3; 2]> {
+    let n = (128.0 * turns).ceil() as usize;
+    let at = |k: usize| turns * k as f64 / n as f64;
+    (0..=n)
+        .map(|k| {
+            let (sin, cos) = (std::f64::consts::TAU * at(k)).sin_cos();
+            [0.0, wide].map(|up| [10.0 * cos, 10.0 * sin, pitch * at(k) + up])
+        })
+        .collect()
+}
+
+/// An open sheet whose border runs round nothing, seen from anywhere, is a sheet all the same: a sleeve with a slit, however
+/// narrow, its two round ends run opposite ways; and a strip wound once or twice round, its two long sides. They are told
+/// beside a cube, and built, one face on their cylinder.
+#[test]
+fn a_sheet_that_goes_all_the_way_round_is_no_crack() {
+    let round = std::f64::consts::TAU * 10.0;
+    let sleeve = |slit: f64| (format!("a sleeve, its slit {slit}"), wound(1.0 - slit / round, 0.0, 20.0), 20.0 * (round - slit));
+    let strip = |turns: f64| (format!("a strip, {turns} turns"), wound(turns, 10.0, 5.0), 5.0 * round * turns);
+    for (name, pairs, area) in [0.001, 0.01, 0.05, 0.07, 1.0].map(sleeve).into_iter().chain([0.5, 0.9, 1.0, 1.5, 2.0].map(strip)) {
+        for (way, sheet) in [("as made", ribbon(&pairs)), ("turned over", ribbon(&pairs).flipped())] {
+            let mut soup = cube_soup([30.0, 0.0, 0.0], 1.0, 0, &[]);
+            soup.p.extend(&sheet.p);
+            soup.labels.extend(sheet.labels.iter().map(|_| 6));
+            let told = brep::bodies(&soup.mesh());
+            assert_eq!((told.count, told.sheets, &told.refused), (2, 1, &None), "{name}, {way}");
+            let on = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: 10.0 };
+            let b = built(&soup, &[cube_planes([30.0, 0.0, 0.0], 1.0), vec![Some(on)]].concat()).unwrap();
+            assert_eq!((b.bodies, b.sheets(), b.facet_faces()), (2, 1, 0), "{name}, {way}");
+            let (_, areas) = solids_and_sheets(&b);
+            assert!(areas.len() == 1 && (areas[0] / area - 1.0).abs() < 1e-3, "{name}, {way}: {areas:?}, by hand {area}");
+        }
+    }
+}
+
+/// A closed body with a crack is no sheet, however long the crack and wherever it runs: a cylinder open along a slit from the
+/// middle of its floor over its side to the middle of its lid, and one whose side is open along a line that climbs round it
+/// almost once, the one bank as it was and the other up, or up and down by turns. Beside a cube it is refused as it is alone.
+#[test]
+fn a_body_with_a_crack_all_the_way_round_is_no_sheet() {
+    let round = std::f64::consts::TAU * 10.0;
+    let closed = |pairs: &[[V3; 2]]| {
+        let mut soup = ribbon(pairs);
+        for w in pairs.windows(2) {
+            soup.tri([[0.0; 3], w[1][0], w[0][0]], 0);
+            soup.tri([[0.0, 0.0, 20.0], w[0][1], w[1][1]], 0);
+        }
+        soup
+    };
+    let n = 64;
+    // the side in n x n cells, each split along the way the line climbs: the corners on it moved for the facets over it
+    let climbed = |bank: &dyn Fn(usize) -> f64| {
+        let at = |i: usize, j: usize, over: bool| {
+            let (sin, cos) = (std::f64::consts::TAU * (i % n) as f64 / n as f64).sin_cos();
+            let on_it = over && i == j && (1..n).contains(&i);
+            [10.0 * cos, 10.0 * sin, 20.0 * j as f64 / n as f64 + if on_it { bank(i) } else { 0.0 }]
+        };
+        let mut soup = Soup::default();
+        for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))) {
+            soup.tri([at(i, j, i < j), at(i + 1, j, i < j), at(i + 1, j + 1, i < j)], 0);
+            soup.tri([at(i, j, i <= j), at(i + 1, j + 1, i <= j), at(i, j + 1, i <= j)], 0);
+        }
+        for i in 0..n {
+            soup.tri([[0.0; 3], at(i + 1, 0, false), at(i, 0, false)], 0);
+            soup.tri([[0.0, 0.0, 20.0], at(i, n, false), at(i + 1, n, false)], 0);
+        }
+        soup
+    };
+    for (name, body) in [
+        ("a slit", closed(&wound(1.0 - 0.01 / round, 0.0, 20.0))),
+        ("a line that climbs", climbed(&|_| 0.01)),
+        ("a line that climbs, up and down by turns", climbed(&|i| if i % 2 == 0 { 0.01 } else { -0.01 })),
+    ] {
+        let mut beside = cube_soup([30.0, 0.0, 0.0], 1.0, 0, &[]);
+        beside.extend(&body);
+        for (where_, soup) in [("alone", &body), ("beside a cube", &beside)] {
+            let told = brep::bodies(&soup.mesh());
+            assert!(told.sheets == 0 && told.refused.as_ref().is_some_and(|why| why.contains("not closed")), "{name}, {where_}: {told:?}");
+        }
+    }
+    // with no gap it is closed
+    assert_eq!(brep::check(&climbed(&|_| 0.0).mesh()), Ok(brep::Solidity { bodies: 1 }));
+}
+
+/// A sheet's border has no second face to tell its edges by, so its points do: a disc's is one circle; a half pipe's
+/// two lines and two arcs; a plate's with rounded ends the same, where no corner shows but the lines end.
+#[test]
+fn a_sheets_border_is_lines_and_arcs() {
+    let n = 32;
+    let round = |k: usize| std::f64::consts::PI * k as f64 / n as f64;
+    let flat = Surface::Plane { origin: [0.0; 3], normal: [0.0, 0.0, 1.0] };
+    let mut disc = Soup::default();
+    (0..2 * n).for_each(|k| disc.tri([[0.0; 3], [round(k).cos(), round(k).sin(), 0.0], [round(k + 1).cos(), round(k + 1).sin(), 0.0]], 0));
+    let pipe = quads(
+        &(0..n)
+            .map(|k| {
+                let [a, b] = [round(k), round(k + 1)].map(|a| [a.cos(), a.sin()]);
+                [[a[0], a[1], 0.0], [b[0], b[1], 0.0], [b[0], b[1], 3.0], [a[0], a[1], 3.0]]
+            })
+            .collect::<Vec<_>>(),
+    );
+    let tube = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: 1.0 };
+    let mut slot = Soup::default();
+    let rim: Vec<V3> = (0..=n)
+        .map(|k| [2.0 + (round(k) - round(n) / 2.0).cos(), (round(k) - round(n) / 2.0).sin(), 0.0])
+        .chain((0..=n).map(|k| [-2.0 - (round(k) - round(n) / 2.0).cos(), -(round(k) - round(n) / 2.0).sin(), 0.0]))
+        .collect();
+    (0..rim.len()).for_each(|k| slot.tri([[0.0; 3], rim[k], rim[(k + 1) % rim.len()]], 0));
+    for (name, sheet, surface, curves, area) in [
+        ("disc", disc, flat, [0, 1, 0], std::f64::consts::PI),
+        ("half pipe", pipe, tube, [2, 2, 0], 3.0 * std::f64::consts::PI),
+        ("slot", slot, flat, [2, 2, 0], 8.0 + std::f64::consts::PI),
+    ] {
+        let mut soup = cube_soup([0.0, 0.0, 10.0], 1.0, 0, &[]);
+        soup.p.extend(&sheet.p);
+        soup.labels.extend(sheet.labels.iter().map(|l| 6 + l));
+        let b = built(&soup, &[cube_planes([0.0, 0.0, 10.0], 1.0), vec![Some(surface)]].concat()).unwrap();
+        assert_eq!((b.bodies, b.sheets(), b.facet_faces()), (2, 1, 0), "{name}");
+        let [lines, circles, others] = b.curve_counts();
+        assert_eq!([lines - 12, circles, others], curves, "{name}");
+        let (_, areas) = solids_and_sheets(&b);
+        assert!((areas[0] - area).abs() < 1e-3 * area, "{name}: {areas:?}, want {area}");
     }
 }
 
@@ -4584,7 +4992,7 @@ fn a_strip_on_the_top(share: f64, tilt: f64) -> (Mesh, painting::Painted) {
 /// The mesh built as one body apart ([`brep::build_apart_checked`]), where the check states no finer tolerance.
 fn apart_checked(m: &Mesh, painted: &painting::Painted, check: &brep::Check) -> (brep::Brep, brep::Checked) {
     let facets: Vec<usize> = (0..m.count).collect();
-    let body = brep::Apart { mesh: m, facets: &facets, groups: 0..painted.groups.len() };
+    let body = brep::Apart { mesh: m, facets: &facets, sheet: None, groups: 0..painted.groups.len() };
     brep::build_apart_checked(painted, &[body], check, &Watch::none()).unwrap()
 }
 
@@ -4694,6 +5102,104 @@ fn a_finer_tolerance_that_repairs_nothing_is_not_kept() {
     judged.borrow_mut().clear();
     brep::build_checked(&mesh, &painted, &check, &Watch::none()).unwrap();
     assert_eq!(judged.borrow().len(), 1);
+}
+
+/// A plate of 4 x 4 at x = 6.
+const PLATE: [V3; 4] = [[6.0, 0.0, 0.0], [6.0, 4.0, 0.0], [6.0, 4.0, 4.0], [6.0, 0.0, 4.0]];
+
+/// The mesh with `plates` (each four corners, in turn) beside it, each painted on its plane: open sheets. Its tolerance,
+/// x the diagonal, stays what it was.
+fn beside_plates((alone, mut painted): (Mesh, painting::Painted), plates: &[[V3; 4]]) -> (Mesh, painting::Painted) {
+    let mut at: Vec<f64> = (0..alone.count * 3).flat_map(|c| alone.corner(c / 3, c % 3)).collect();
+    for &[a, b, c, d] in plates {
+        let (id, first) = (painted.groups.len(), at.len() / 9);
+        at.extend([a, b, c, a, c, d].concat());
+        painted.owner.extend([id as i64; 2]);
+        let surface = Some(Surface::Plane { origin: a, normal: normalize(cross(sub(b, a), sub(c, a))) });
+        painted.groups.push(painting::Group { id, tris: vec![first, first + 1], surface, patch: None, max_deviation: 0.0, tol: None });
+    }
+    let mut mesh = Mesh::new(at).unwrap();
+    mesh.on_rel = alone.on_rel;
+    (mesh, painted)
+}
+
+/// A box and the plate beside it are checked each on its own, and what the checks did is kept of both or of neither:
+/// where the one is repaired by giving up a face (so says the judge) while the other stays no valid solid, the file is
+/// not valid, and the solid is the one first built, as it is of bodies built apart.
+#[test]
+fn a_repair_of_a_solid_or_of_the_sheet_beside_it_is_kept_of_both_or_of_neither() {
+    let (m, painted) = beside_plates(six_sides(), &[PLATE]);
+    let plain = unchecked(&m, &painted);
+    for repaired in ["the sheet", "the solid"] {
+        let judge = |b: &brep::Brep| {
+            let sheet = b.sheets() == b.bodies;
+            let face = if sheet { side(b, 0, 6.0) } else { side(b, 2, 4.0) };
+            let blames = match face {
+                Some(f) if sheet == (repaired == "the sheet") => vec![blamed("loop-open", vec![f], vec![])],
+                _ => Vec::new(),
+            };
+            brep::Judged { valid: sheet == (repaired == "the sheet") && blames.is_empty(), blames, line: "made".into() }
+        };
+        let (b, c) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 1.0, "8"), &Watch::none()).unwrap();
+        assert_eq!((c.given_up, c.ended, c.kept, b.demoted), (1, brep::Ended::NothingToGiveUp, false, 0), "{repaired}");
+        assert_eq!(step::write(&b, "a"), plain, "{repaired}");
+    }
+}
+
+/// Where nothing is kept, all that the checks gave up is told, of the part it did not mend as of the other: a side of a box,
+/// which makes it valid, and one plate of two, which makes the sheets no better.
+#[test]
+fn what_was_given_up_and_gone_back_on_is_told_of_both() {
+    let (m, painted) = beside_plates(six_sides(), &[PLATE, [[6.0, 0.0, 0.0], [6.0, 0.0, 4.0], [10.0, 0.0, 4.0], [10.0, 0.0, 0.0]]]);
+    let judge = |b: &brep::Brep| {
+        let sheet = b.sheets() == b.bodies;
+        let face = if sheet { side(b, 0, 6.0) } else { side(b, 2, 4.0) };
+        let blames: Vec<_> = face.map(|f| blamed("loop-open", vec![f], vec![])).into_iter().collect();
+        brep::Judged { valid: !sheet && blames.is_empty(), blames, line: "made".into() }
+    };
+    let (b, c) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 1.0, "8"), &Watch::none()).unwrap();
+    assert_eq!((c.given_up, c.area, c.kept, b.demoted), (2, 32.0, false, 0));
+    assert_eq!(step::write(&b, "a"), unchecked(&m, &painted));
+}
+
+/// The solid and the sheets beside it may each give up the share of their own facets' area, as bodies built apart may: a
+/// box's side, a sixth of its area, and one plate of two, half of theirs. Neither draws on what the other leaves.
+#[test]
+fn a_solid_and_its_sheets_each_have_the_budget_of_their_own_area() {
+    let (m, painted) = beside_plates(six_sides(), &[PLATE, [[6.0, 0.0, 0.0], [6.0, 0.0, 4.0], [10.0, 0.0, 4.0], [10.0, 0.0, 0.0]]]);
+    let blames = |b: &brep::Brep| {
+        let face = if b.sheets() == b.bodies { side(b, 0, 6.0) } else { side(b, 2, 4.0) };
+        face.map(|f| vec![blamed("loop-open", vec![f], vec![])]).unwrap_or_default()
+    };
+    for (budget, given_up, ended, kept) in
+        [(0.15, 0, brep::Ended::Budget, false), (0.49, 1, brep::Ended::Budget, false), (0.51, 2, brep::Ended::Clean, true)]
+    {
+        let (b, c) = checked_by(&m, &painted, budget, &blames);
+        assert_eq!((c.given_up, c.area, c.mesh_area), (given_up, 16.0 * given_up as f64, 128.0), "{budget}");
+        assert_eq!((c.ended, c.kept, b.demoted), (ended, kept, if kept { given_up } else { 0 }), "{budget}");
+    }
+}
+
+/// A finer tolerance a solid states is the whole file's, an open sheet beside it with it, where the sheet is valid by it
+/// too: a plate beside the box. Where the sheet is valid by its own alone (so says the judge) none is stated, and the
+/// solid is repaired as without it.
+#[test]
+fn a_finer_tolerance_is_the_sheets_too_or_is_not_stated() {
+    let (m, painted) = beside_plates(a_strip_on_the_top(1.5, 1e-3), &[PLATE]);
+    let plain = brep::build(&m, &painted).unwrap();
+    assert!(!judged(&plain).valid);
+    for held in [true, false] {
+        let judge = |b: &brep::Brep| {
+            let coarse = !held && b.sheets() == b.bodies && b.tolerance < plain.tolerance;
+            if coarse { brep::Judged { valid: false, blames: Vec::new(), line: "made".into() } } else { judged(b) }
+        };
+        let check = brep::Check::by(&judge, brep::CHECK_BUDGET, "8");
+        let (b, c) = brep::build_checked(&m, &painted, &check, &Watch::none()).unwrap();
+        assert_eq!((b.bodies, b.sheets(), c.given_up, c.ended, c.kept), (2, 1, usize::from(!held), brep::Ended::Clean, true), "{held}");
+        assert_eq!(b.tolerance < plain.tolerance, held, "{} of {}", b.tolerance, plain.tolerance);
+        let verdict = step::judge(&step::write(&b, "made"), &Default::default());
+        assert!(verdict.valid(), "{held}: {verdict:?}");
+    }
 }
 
 /// A solid whose file the checks refuse (a strip a little wider than the tolerance, on a plane of its own: its
@@ -4967,6 +5473,63 @@ fn the_first_valid_solid_is_kept_where_the_mesh_is_not_reached() {
     assert!(c.area > 0.0 && c.area < all.area);
     assert!(!b.off_mesh(&m, &none).unwrap().is_empty());
     assert_eq!(given.borrow().last(), Some(&b.demoted));
+}
+
+/// A solid found valid is kept beside an open sheet as it is alone, whatever its check ended at: still off its mesh, the next
+/// face past the budget after some given up (a loft), and the same of the two built apart; or none left to give up, and a finer
+/// tolerance stated (a box whose floor is painted on a plane under it, the judge finding no more valid once that is given up).
+#[test]
+fn a_valid_solid_off_its_mesh_is_kept_beside_a_sheet() {
+    let none = Watch::none();
+    let plate = |[x, y, z]: V3| [[x, y, z], [x, y + 1.0, z], [x, y + 1.0, z + 1.0], [x, y, z + 1.0]];
+    let loft = common::gridded::painted_loft(32, 10, 0.2, 1e-3);
+    let mut strip = a_strip_on_the_top(1.5, 1e-3);
+    strip.1.groups[4].surface = Some(Surface::Plane { origin: [0.0, 0.0, -20.0 * strip.0.exact()], normal: [0.0, 0.0, -1.0] });
+    // each plate in the solid's own bounds: one outside the loft's round, one in the box
+    for (name, (m, painted), plate, finer) in [("a loft", loft, plate([14.0, 13.0, 0.0]), false), ("a strip", strip, plate([2.0; 3]), true)] {
+        let plain = brep::build(&m, &painted).unwrap();
+        assert!(!plain.off_mesh(&m, &none).unwrap().is_empty(), "{name}");
+        let judge = |b: &brep::Brep| {
+            let solid = if finer { b.tolerance < plain.tolerance && b.demoted == plain.demoted } else { b.demoted > plain.demoted };
+            brep::Judged { valid: solid || b.sheets() == b.bodies, blames: Vec::new(), line: "made".into() }
+        };
+        let checked = |m: &Mesh, painted: &painting::Painted, budget: f64| {
+            brep::build_checked(m, painted, &brep::Check::by(&judge, budget, "8"), &none).unwrap()
+        };
+        let (budget, ended) =
+            if finer { (1.0, brep::Ended::NothingToGiveUp) } else { (0.99 * checked(&m, &painted, 1.0).1.share(), brep::Ended::Budget) };
+        let (alone, was) = checked(&m, &painted, budget);
+        assert_eq!((was.ended, was.valid, was.kept, was.given_up == 0), (ended, true, true, finer), "{name}: {was:?}");
+        assert_eq!((alone.tolerance < plain.tolerance, alone.demoted > plain.demoted), (finer, !finer), "{name}");
+
+        let groups = painted.groups.len();
+        let (both, painted) = beside_plates((m, painted), &[plate]);
+        let (b, c) = checked(&both, &painted, budget);
+        assert_eq!((c.rounds, c.given_up, c.area, c.ended), (was.rounds + 1, was.given_up, was.area, ended), "{name}");
+        assert_eq!((c.valid, c.kept, b.sheets(), b.tolerance, b.demoted), (true, true, 1, alone.tolerance, alone.demoted), "{name}");
+        assert_eq!((b.faces.len(), b.edges.len()), (alone.faces.len() + 1, alone.edges.len() + 4), "{name}");
+
+        // built apart none states a finer tolerance
+        if finer {
+            continue;
+        }
+        let facets: [Vec<usize>; 2] = [(0..both.count - 2).collect(), vec![both.count - 2, both.count - 1]];
+        let meshes = facets.each_ref().map(|facets| {
+            let mut part = Mesh::new(facets.iter().flat_map(|&t| [0, 1, 2].map(|k| both.corner(t, k))).flatten().collect()).unwrap();
+            part.on_rel = both.on_rel;
+            part
+        });
+        let apart = [
+            brep::Apart { mesh: &meshes[0], facets: &facets[0], sheet: None, groups: 0..groups },
+            brep::Apart { mesh: &meshes[1], facets: &facets[1], sheet: Some(&both), groups: groups..groups + 1 },
+        ];
+        let (b, c) = brep::build_apart_checked(&painted, &apart, &brep::Check::by(&judge, budget, "8"), &none).unwrap();
+        assert_eq!(
+            (c.given_up, c.ended, c.valid, c.kept, b.sheets(), b.demoted),
+            (was.given_up, ended, true, true, 1, alone.demoted),
+            "{name}, apart"
+        );
+    }
 }
 
 /// A solid valid only stating a finer tolerance, with edges off the mesh: the finer tolerance alone does not end the

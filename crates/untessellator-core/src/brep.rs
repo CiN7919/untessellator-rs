@@ -21,12 +21,15 @@ use std::borrow::Cow;
 mod faults;
 mod inside;
 mod merge;
+mod nearest;
 mod off_mesh;
 pub mod seams;
+mod sheet;
 mod split;
 mod twins;
 pub use faults::Fault;
 pub use off_mesh::{OffMesh, Stray};
+use sheet::Sheets;
 use twins::twins;
 
 /// The solid: its bodies' faces, their edges and those edges' end vertices, every curve and surface with its
@@ -34,8 +37,9 @@ use twins::twins;
 pub struct Brep {
     /// The distance within which its vertices, edges and faces meet.
     pub tolerance: f64,
+    /// Its bodies: the solids, and the open sheets beside them ([`Brep::sheets`]).
     pub bodies: usize,
-    /// The closed shells the faces make: each body's outer one, and its voids.
+    /// The shells the faces make: each solid's outer one, and its voids, closed; each sheet's own, open.
     pub shells: Vec<Shell>,
     pub vertices: Vec<V3>,
     pub edges: Vec<Edge>,
@@ -104,7 +108,8 @@ pub struct Judged {
     pub line: String,
 }
 
-/// The share of the mesh's area (each body's, built apart) a check may give up by default ([`Check::budget`]): the
+/// The share of the mesh's area (each body's, built apart; the closed bodies' and the open sheets' beside them, each of its
+/// own) a check may give up by default ([`Check::budget`]): the
 /// faces it gives up take at most this much of the area; the give-up that would pass it is not made, and the check
 /// goes back to the solid as first built.
 pub const CHECK_BUDGET: f64 = 0.15;
@@ -118,8 +123,8 @@ pub struct Check<'a> {
     step: &'a str,
     /// The rounds told so far (bodies built apart number theirs on).
     told: std::cell::Cell<usize>,
-    /// Bodies are being built apart: their solids are put together at the widest of their tolerances, so none of them
-    /// states a finer one ([`finer`]).
+    /// Bodies are being built apart, or open sheets beside a solid: they are put together at the widest of their
+    /// tolerances, so none of them states a finer one ([`finer`]).
     apart: std::cell::Cell<bool>,
 }
 
@@ -175,9 +180,11 @@ impl Ended {
 }
 
 /// What a check did ([`build_checked`]): the rounds it judged, the faces it gave up and their mesh area, the mesh's
-/// area, why it ended (over bodies built apart: the sums, and the last of the reasons in [`Ended`]'s order), and
-/// whether what it did is kept (the faces given up, or the finer tolerance stated, [`build_checked`]): only where it
-/// ended [`Ended::Clean`]; otherwise the solid is the one first built, and `given_up` and `area` say what the check gave up and went back on.
+/// area, and why it ended (over bodies built apart: the sums, and the last of the reasons in [`Ended`]'s order); whether
+/// the judge found the solid returned `valid` (false where none was asked); and whether what it did is `kept`: the faces
+/// given up, or the finer tolerance stated. That is where the solid it made is valid, be it still off its mesh
+/// (only [`Ended::Clean`] says it is not); otherwise the solid is the one first built, and `given_up` and `area` say what
+/// the check gave up and went back on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Checked {
     pub rounds: usize,
@@ -185,13 +192,14 @@ pub struct Checked {
     pub area: f64,
     pub mesh_area: f64,
     pub ended: Ended,
+    pub valid: bool,
     pub kept: bool,
 }
 
 impl Checked {
     /// None of it done, for a mesh of `mesh_area`.
     fn none(mesh_area: f64) -> Self {
-        Checked { rounds: 0, given_up: 0, area: 0.0, mesh_area, ended: Ended::NotChecked, kept: false }
+        Checked { rounds: 0, given_up: 0, area: 0.0, mesh_area, ended: Ended::NotChecked, valid: false, kept: false }
     }
 
     /// The share of the mesh's area given up (0 for a mesh of none).
@@ -199,15 +207,19 @@ impl Checked {
         if self.mesh_area > 0.0 { self.area / self.mesh_area } else { 0.0 }
     }
 
-    /// Two bodies' checks as one.
+    /// Two bodies' checks as one: valid where both are; `kept` where one of them kept what it did, and what was given up
+    /// then without what the other went back on.
     pub(super) fn and(self, o: Checked) -> Checked {
+        let kept = self.kept || o.kept;
+        let [(n, a), (m, b)] = [self, o].map(|c| if c.kept == kept { (c.given_up, c.area) } else { (0, 0.0) });
         Checked {
             rounds: self.rounds + o.rounds,
-            given_up: self.given_up + o.given_up,
-            area: self.area + o.area,
+            given_up: n + m,
+            area: a + b,
             mesh_area: self.mesh_area + o.mesh_area,
             ended: self.ended.max(o.ended),
-            kept: self.kept || o.kept,
+            valid: self.valid && o.valid,
+            kept,
         }
     }
 }
@@ -256,12 +268,45 @@ impl Face {
     }
 }
 
-/// A closed shell of faces: of which body, and whether it is a void (it bounds a cavity in the body, its faces
-/// facing into it) or the body's outer shell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A shell of faces: of which body, and whether it is a void (it bounds a cavity in the body, its faces facing into
+/// it) or the body's outer shell; or an open sheet, the one shell of a body that is no solid, whose border's edges
+/// bound one face each.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shell {
     pub body: usize,
     pub void: bool,
+    /// The open sheet it is, where it is one.
+    pub open: Option<Sheet>,
+}
+
+/// An open sheet as the mesh gives it: its facets and their area, and the facets' sides its border runs along and
+/// their length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sheet {
+    pub facets: usize,
+    pub area: f64,
+    pub sides: usize,
+    pub border: f64,
+}
+
+impl std::fmt::Display for Sheet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let many = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+        // a part of some hundredths of a mm (a file in metres) has its digits too
+        let size = |x: f64| if x < 1.0 { format!("{x:.3e}") } else { format!("{x:.3}") };
+        let (facets, sides) = (many(self.facets, "facet"), many(self.sides, "edge"));
+        write!(f, "{facets} of {} mm2, a border of {sides} {} mm long", size(self.area), size(self.border))
+    }
+}
+
+/// The open sheets each said on a line of its own ([`sheets_said`]).
+const SHEETS_SAID: usize = 8;
+
+/// `count` open sheets that come after `bodies` closed bodies, in words, a line each: the first few, then how many more.
+fn sheets_said(bodies: usize, count: usize, sheets: impl Iterator<Item = Sheet>) -> Vec<String> {
+    let said = |(k, sheet): (usize, Sheet)| format!("body {} is an open sheet, no solid: {sheet}", bodies + k + 1);
+    let more = (count > SHEETS_SAID).then(|| format!("and {} more open sheets", count - SHEETS_SAID));
+    sheets.take(SHEETS_SAID).enumerate().map(said).chain(more).collect()
 }
 
 /// A face's surface placed by its frame (axis: a plane's normal, a cylinder's, cone's or torus's axis).
@@ -325,6 +370,16 @@ impl Brep {
     pub fn facet_faces(&self) -> usize {
         self.faces.len() - self.surface_faces()
     }
+    /// How many of its bodies are open sheets, no solids.
+    pub fn sheets(&self) -> usize {
+        self.shells.iter().filter(|s| s.open.is_some()).count()
+    }
+    /// Its open sheets in words, a line each (the first few, then how many more), by their numbers among its bodies, of
+    /// which they are the last: none of them is a solid, which whoever takes the file for one is to be told.
+    pub fn sheets_said(&self) -> Vec<String> {
+        let count = self.sheets();
+        sheets_said(self.bodies.saturating_sub(count), count, self.shells.iter().filter_map(|s| s.open))
+    }
     /// Edges as lines, circles and B-splines.
     pub fn curve_counts(&self) -> [usize; 3] {
         let mut c = [0; 3];
@@ -349,6 +404,8 @@ pub enum On<'a> {
     Fitted(Surface),
     /// A patch, or a linear extrusion: one straight along a direction.
     Patch(&'a Nurbs),
+    /// None: what is past a sheet's border ([`sheet`]). Every point is on it, and it leaves every way free.
+    Nothing,
 }
 
 impl On<'_> {
@@ -357,6 +414,7 @@ impl On<'_> {
         match self {
             On::Fitted(s) => s.distance(x),
             On::Patch(n) => n.distance(x),
+            On::Nothing => 0.0,
         }
     }
 
@@ -365,6 +423,7 @@ impl On<'_> {
         match self {
             On::Fitted(s) => s.normal(x),
             On::Patch(n) => n.normal(x),
+            On::Nothing => [0.0; 3],
         }
     }
 
@@ -374,6 +433,7 @@ impl On<'_> {
         match self {
             On::Fitted(s) => (s.distance(x), s.normal(x)),
             On::Patch(n) => n.nearest(x, None).map_or((f64::NAN, [0.0, 0.0, 1.0]), |f| (f.distance, f.normal)),
+            On::Nothing => (0.0, [0.0; 3]),
         }
     }
 
@@ -381,7 +441,7 @@ impl On<'_> {
     fn kind(&self) -> Option<Kind> {
         match self {
             On::Fitted(s) => Some(s.kind()),
-            On::Patch(_) => None,
+            On::Patch(_) | On::Nothing => None,
         }
     }
 
@@ -389,7 +449,7 @@ impl On<'_> {
     fn fitted(&self) -> Option<Surface> {
         match self {
             On::Fitted(s) => Some(*s),
-            On::Patch(_) => None,
+            On::Patch(_) | On::Nothing => None,
         }
     }
 }
@@ -608,7 +668,7 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         watch.progress(Stage::Building, k, BUILDING_STEPS);
         Ok(())
     };
-    build_stepped(mesh, painted, None, watch, &step).map(|(b, _)| b)
+    build_stepped(mesh, Taken::Whole, painted, None, watch, &step).map(|(b, _)| b)
 }
 
 /// [`build_watched`], checked: once built, the solid is judged by `check`'s judge, and the faces on surfaces it
@@ -618,7 +678,8 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
 /// among those it lies at (doubtful first, then the least mesh area), else among those beside it, a face once a
 /// round; the faces' other rounds' work (the facets welded and merged, the vertices moved onto the surfaces that
 /// stay) is kept. All or nothing: unless the judge ends finding it valid, the solid is the one first built, none of
-/// the check's give-ups kept.
+/// the check's give-ups kept. The closed bodies and the open sheets beside them are checked each on their own, and kept as
+/// bodies built apart are ([`build_apart_checked`]).
 ///
 /// What is off the mesh ([`Brep::off_mesh`]) is blamed as well, whatever the judge says: a valid solid may not be the
 /// part. It is blamed first, and alone in its round, as faces carried off the mesh are what much else the judge finds
@@ -639,7 +700,7 @@ pub fn build_checked(mesh: &Mesh, painted: &Painted, check: &Check, watch: &Watc
         watch.progress(Stage::Building, k, BUILDING_STEPS);
         Ok(())
     };
-    build_stepped(mesh, painted, Some(check), watch, &step)
+    build_stepped(mesh, Taken::Whole, painted, Some(check), watch, &step)
 }
 
 /// The share of the least distance between an edge's two ends that [`finer`] states.
@@ -705,6 +766,9 @@ pub struct Apart<'a> {
     pub mesh: &'a Mesh,
     /// Those facets in the whole mesh, in the order the body's mesh has them.
     pub facets: &'a [usize],
+    /// It is an open sheet, no solid ([`Bodies::sheets`]): the whole mesh, in which it was told to be one. None: a
+    /// closed body.
+    pub sheet: Option<&'a Mesh>,
     /// Its groups in the whole mesh's painting (`Painted::groups`).
     pub groups: std::ops::Range<usize>,
 }
@@ -753,8 +817,38 @@ pub fn build_each_checked(painted: &Painted, bodies: &[Apart], check: &Check, wa
 /// [`build_apart`], each body checked by `check` where there is one.
 fn built_apart(painted: &Painted, bodies: &[Apart], check: Option<&Check>, watch: &Watch) -> Result<(Brep, Checked), Error> {
     let count = painted.owner.len();
-    let mut checked = Checked::none(0.0);
-    let mut all = Brep {
+    let (mut checked, mut tried): (Option<Checked>, (usize, f64)) = (None, (0, 0.0));
+    let mut all = none_yet(count);
+    let first = brep_bytes(&all);
+    each_apart(painted, bodies, check, first, watch, &mut |b, one, done| {
+        checked = Some(checked.map_or(done, |c| c.and(done)));
+        tried = (tried.0 + done.given_up, tried.1 + done.area);
+        put(&mut all, one, |t| b.facets.get(t).copied().unwrap_or(NONE), watch);
+        brep_bytes(&all)
+    })?;
+    all_or_nothing(all, checked.unwrap_or(Checked::none(0.0)), tried, &|| built_apart(painted, bodies, None, watch))
+}
+
+/// The solid `all` of parts checked each on its own, what the checks did together `checked`: where one part is repaired
+/// while another is not valid, the file is no valid solid either way, and the repair is not kept: it is built again by
+/// `unchecked`, and told is all the checks gave up, `tried`: the faces and their area. (A part may be valid and its check
+/// not have ended clean: the part is then as it is built alone.)
+fn all_or_nothing(
+    all: Brep,
+    checked: Checked,
+    (given_up, area): (usize, f64),
+    unchecked: &dyn Fn() -> Result<(Brep, Checked), Error>,
+) -> Result<(Brep, Checked), Error> {
+    if checked.kept && !checked.valid {
+        drop(all);
+        return unchecked().map(|(all, _)| (all, Checked { given_up, area, kept: false, ..checked }));
+    }
+    Ok((all, checked))
+}
+
+/// A solid of no body yet, of a mesh of `facets`.
+fn none_yet(facets: usize) -> Brep {
+    Brep {
         tolerance: 0.0,
         bodies: 0,
         shells: Vec::new(),
@@ -764,43 +858,35 @@ fn built_apart(painted: &Painted, bodies: &[Apart], check: Option<&Check>, watch
         demoted: 0,
         demotions: Vec::new(),
         mesh_volume: 0.0,
-        facet_face: vec![NONE; count],
-    };
-    let first = brep_bytes(&all);
-    each_apart(painted, bodies, check, first, watch, &mut |b, one, done| {
-        checked = checked.and(done);
-        // its vertices, edges, faces, shells and bodies after the ones before it
-        let (v0, e0, f0, s0, b0) = (all.vertices.len(), all.edges.len(), all.faces.len(), all.shells.len(), all.bodies);
-        all.tolerance = all.tolerance.max(one.tolerance);
-        all.bodies += one.bodies;
-        all.demoted += one.demoted;
-        all.mesh_volume += one.mesh_volume;
-        all.vertices.extend(one.vertices);
-        all.shells.extend(one.shells.into_iter().map(|s| Shell { body: b0 + s.body, void: s.void }));
-        for e in watch.watched(one.edges) {
-            all.edges.push(Edge { start: v0 + e.start, end: v0 + e.end, curve: e.curve });
-        }
-        for f in watch.watched(one.faces) {
-            let loops = f.loops.into_iter().map(|l| l.into_iter().map(|(e, forward)| (e0 + e, forward)).collect()).collect();
-            all.faces.push(Face { loops, body: b0 + f.body, shell: s0 + f.shell, ..f });
-        }
-        for d in watch.watched(one.demotions) {
-            all.demotions.push(Demotion { faces: d.faces.into_iter().map(|f| f0 + f).collect(), ..d });
-        }
-        for (&t, &f) in watch.watched(b.facets.iter().zip(&one.facet_face)) {
-            if let (Some(at), true) = (all.facet_face.get_mut(t), f != NONE) {
-                *at = f0 + f;
-            }
-        }
-        brep_bytes(&all)
-    })?;
-    // all or nothing: a body repaired while another is not, the bodies are built again unchecked
-    if checked.kept && checked.ended != Ended::Clean {
-        drop(all);
-        let (all, _) = built_apart(painted, bodies, None, watch)?;
-        return Ok((all, Checked { kept: false, ..checked }));
+        facet_face: vec![NONE; facets],
     }
-    Ok((all, checked))
+}
+
+/// `one`'s vertices, edges, faces, shells and bodies after those of `all`, at the wider of their tolerances; `facet`:
+/// each facet of the mesh `one` was built of in that of `all`.
+fn put(all: &mut Brep, one: Brep, facet: impl Fn(usize) -> usize, watch: &Watch) {
+    let (v0, e0, f0, s0, b0) = (all.vertices.len(), all.edges.len(), all.faces.len(), all.shells.len(), all.bodies);
+    all.tolerance = all.tolerance.max(one.tolerance);
+    all.bodies += one.bodies;
+    all.demoted += one.demoted;
+    all.mesh_volume += one.mesh_volume;
+    all.vertices.extend(one.vertices);
+    all.shells.extend(one.shells.into_iter().map(|s| Shell { body: b0 + s.body, ..s }));
+    for e in watch.watched(one.edges) {
+        all.edges.push(Edge { start: v0 + e.start, end: v0 + e.end, curve: e.curve });
+    }
+    for f in watch.watched(one.faces) {
+        let loops = f.loops.into_iter().map(|l| l.into_iter().map(|(e, forward)| (e0 + e, forward)).collect()).collect();
+        all.faces.push(Face { loops, body: b0 + f.body, shell: s0 + f.shell, ..f });
+    }
+    for d in watch.watched(one.demotions) {
+        all.demotions.push(Demotion { faces: d.faces.into_iter().map(|f| f0 + f).collect(), ..d });
+    }
+    for (t, &f) in watch.watched(one.facet_face.iter().enumerate()) {
+        if let (Some(at), true) = (all.facet_face.get_mut(facet(t)), f != NONE) {
+            *at = f0 + f;
+        }
+    }
 }
 
 /// Each body's solid, built on its own of its own mesh ([`build_apart`]) and checked by `check` where there is one,
@@ -857,7 +943,8 @@ fn each_apart(
             watch.progress(Stage::Building, k * BUILDING_STEPS + s, bodies.len() * BUILDING_STEPS);
             Ok(())
         };
-        kept = match build_stepped(b.mesh, &own, check, watch, &step) {
+        let taken = b.sheet.map_or(Taken::Solid, |whole| Taken::Sheet(weld_grid(whole)));
+        kept = match build_stepped(b.mesh, taken, &own, check, watch, &step) {
             Ok((one, done)) => take(b, one, done),
             Err(Error::Refused(why)) => return Err(Error::Refused(format!("body {}: {why}", k + 1))),
             Err(e) => return Err(e),
@@ -870,16 +957,19 @@ fn each_apart(
 /// [`build_watched`], each step done told to `step` (1: welded, 2: oriented, 3: laid out, 4: assembled).
 ///
 /// Facet vertices closer than the tolerance are merged as the faces are laid out ([`merge::merge_close`]); should
-/// the facets so merged give a solid build refuses, it is built from the facets as they were welded instead.
+/// the facets so merged give a solid build refuses, it is built from the facets as they were welded instead. Open
+/// sheets beside the closed bodies are laid out on their own, and come after them.
 fn build_stepped(
     mesh: &Mesh,
+    taken: Taken,
     painted: &Painted,
     check: Option<&Check>,
     watch: &Watch,
     step: &dyn Fn(usize) -> Result<(), Error>,
 ) -> Result<(Brep, Checked), Error> {
     // the welded facets (held by `_facets` while the solid is built), each in its body, outward
-    let Topology { verts, tv, src, body, twin, bodies, shell, shells, volume: mesh_volume, tol, held: _facets } = topology(mesh, watch, step)?;
+    let Topology { verts, tv, src, body, twin, bodies, shell, shells, volume: mesh_volume, tol, sheets, held: _facets } =
+        topology(mesh, taken, watch, step)?;
     // each step told once: built again from the facets as welded, the steps laid out and assembled are not told twice
     let told = std::cell::Cell::new(2);
     let once = |k: usize| -> Result<(), Error> {
@@ -891,30 +981,69 @@ fn build_stepped(
         }
     };
     let facets = merge::Facets { tv, src, body, shell, twin };
-    let mut original = None;
-    let whole = (bodies, shells.clone(), mesh_volume);
-    match faces_of(mesh, painted, &verts, facets, whole, tol, (Some(&mut original), check), watch, &once) {
-        Err(Error::Refused(_)) if original.is_some() => {
-            let Some(welded) = original else { return Err(Error::Cancelled) };
-            let mut held = watch.charge("the solid's facets as welded");
-            held.set(welded.bytes());
-            watch.check()?;
-            faces_of(mesh, painted, &verts, welded, (bodies, shells, mesh_volume), tol, (None, check), watch, &once)
+    let beside = sheets.is_some();
+    let solid = |facets: merge::Facets| {
+        let mut original = None;
+        let whole = (bodies, shells.clone(), mesh_volume, beside);
+        match faces_of(mesh, painted, &verts, facets, whole, tol, (Some(&mut original), check), watch, &once) {
+            Err(Error::Refused(_)) if original.is_some() => {
+                let Some(welded) = original else { return Err(Error::Cancelled) };
+                let mut held = watch.charge("the solid's facets as welded");
+                held.set(welded.bytes());
+                watch.check()?;
+                let whole = (bodies, shells.clone(), mesh_volume, beside);
+                faces_of(mesh, painted, &verts, welded, whole, tol, (None, check), watch, &once)
+            }
+            built => built,
         }
-        built => built,
+    };
+    let Some(sheets) = sheets else { return solid(facets) };
+    let built = if bodies > 0 { Some(solid(facets)?) } else { None };
+    let mut held = watch.charge("the solid's sheets");
+    let count = sheets.count;
+    let (facets, shells) = sheets.laid(&verts, watch);
+    held.set(facets.bytes() + built.as_ref().map_or(0, |b| brep_bytes(&b.0)));
+    watch.check()?;
+    // the sheets state no finer tolerance of their own
+    let apart = check.map(|c| c.apart.replace(true));
+    let open = faces_of(mesh, painted, &verts, facets, (count, shells, 0.0, beside), tol, (None, check), watch, &once);
+    if let (Some(c), Some(was)) = (check, apart) {
+        c.apart.set(was);
     }
+    let (mut open, done) = open?;
+    let Some((mut all, before)) = built else { return Ok((open, done)) };
+    // one file has one tolerance: a finer one the solid states is the sheets' too where they are valid by it, and where
+    // they are not (valid by their own alone) the solid is built again stating none
+    if let Some(check) = check
+        && all.tolerance < open.tolerance
+    {
+        open.tolerance = all.tolerance;
+        let valid = |within: &Watch| check.judge(&open, false, within).map(|judged| judged.valid);
+        if done.valid && watch.if_it_fits(valid)? != Some(true) {
+            drop((all, open));
+            let was = check.apart.replace(true);
+            let again = build_stepped(mesh, taken, painted, Some(check), watch, &|_| watch.check());
+            check.apart.set(was);
+            return again;
+        }
+    }
+    put(&mut all, open, |t| t, watch);
+    watch.check()?;
+    let tried = (before.given_up + done.given_up, before.area + done.area);
+    all_or_nothing(all, before.and(done), tried, &|| build_stepped(mesh, taken, painted, None, watch, &|_| watch.check()))
 }
 
 /// The solid of the welded facets `f`: the faces that keep their surfaces chosen, laid out and assembled. With
 /// `original` (Some), facet vertices closer than the tolerance are merged, and the first merge keeps the facets as
-/// they were in it. With `check` (Some), the solid is judged and built again round by round ([`build_checked`]).
+/// they were in it. With `check` (Some), the solid is judged and built again round by round ([`build_checked`]). `beside`:
+/// these are not all the mesh's facets, but its closed bodies' or its open sheets', which may lie on each other.
 #[allow(clippy::too_many_arguments)] // the mesh and its painting, the welded facets and the solid's whole, the watch
 fn faces_of(
     mesh: &Mesh,
     painted: &Painted,
     verts: &[V3],
     mut f: merge::Facets,
-    (bodies, shells, mesh_volume): (usize, Vec<Shell>, f64),
+    (bodies, shells, mesh_volume, beside): (usize, Vec<Shell>, f64, bool),
     tol: f64,
     (mut original, check): (Option<&mut Option<merge::Facets>>, Option<&Check>),
     watch: &Watch,
@@ -937,6 +1066,7 @@ fn faces_of(
 
     // the faces that may keep a surface: each group on one it holds, one per connected part; a facet two groups name
     // is the first's (a painting's groups share none)
+    // (beside open sheets connected by the solid's own twins)
     let mut cands = Vec::new();
     let mut taken = vec![false; mesh.count];
     held.set(vec_bytes(&at) + f.src.len() * size_of::<usize>() + vec_bytes(&taken));
@@ -960,7 +1090,8 @@ fn faces_of(
         if watch.watched(&g.tris).any(|&t| t >= mesh.count) {
             return Err(String::from("a group names a facet the mesh has not").into());
         }
-        for part in watch.watched(mesh.parts(&g.tris, watch)) {
+        let parts = if beside { vec![g.tris.clone()] } else { mesh.parts(&g.tris, watch) };
+        for part in watch.watched(parts) {
             let mine = |t: &&usize| !std::mem::replace(&mut taken[**t], true);
             let tris: Vec<usize> = watch.watched(part.iter()).filter(mine).flat_map(|&t| at[t].iter().copied()).collect();
             // a face is one shell's, so one body's: bodies touching face to face (a ring on a rod) have their faces
@@ -969,7 +1100,8 @@ fn faces_of(
             for &t in watch.watched(&tris) {
                 by_shell.entry(f.shell.get(t).copied().unwrap_or(NONE)).or_default().push(t);
             }
-            for tris in watch.watched(by_shell.into_values()) {
+            let faces = if beside { sheet::parts(&tris, &f, watch) } else { by_shell.into_values().collect() };
+            for tris in watch.watched(faces) {
                 // a cone turned to the nappe its facets lie on
                 let surface = match surface {
                     On::Fitted(s) => {
@@ -995,6 +1127,8 @@ fn faces_of(
     // they are made again)
     let mut fan = fans(&f.tv, &f.twin, watch);
     held_snapped.set(vec_bytes(&snapped) + vec_bytes(&fan));
+    // where the sheets' borders turn (none round a solid)
+    let bends = sheet::bends(verts, &f, &fan, tol, watch);
     let mut around = Around::of(&f.tv, verts.len(), watch);
     let rounds = |snapped: &Vec<Option<V3>>, fan: &Vec<usize>, around: &Around| {
         vec_bytes(snapped) + vec_bytes(fan) + vec_bytes(&around.start) + vec_bytes(&around.facets)
@@ -1003,8 +1137,9 @@ fn faces_of(
     // what the merges keep from round to round
     let mut merges = merge::Merges::default();
     let mut held_merges = watch.charge("the solid's merged vertices");
-    // the check's rounds: the mesh's area, and each candidate's (its facets' share of their mesh facets')
-    let mesh_area: f64 = watch.watched(&mesh.areas).sum();
+    // the check's rounds: the area of the mesh's facets these are, which the budget is a share of, and each candidate's
+    // (its facets' share of their mesh facets')
+    let mesh_area: f64 = watch.watched(mesh.areas.iter().zip(&at)).filter(|(_, at)| !at.is_empty()).map(|(a, _)| a).sum();
     let mut checked = Checked::none(mesh_area);
     let mut picked = vec![false; if check.is_some() { cands.len() } else { 0 }];
     let mut held_check = watch.charge("the solid's check");
@@ -1041,14 +1176,23 @@ fn faces_of(
                     surfaces.push(Some(cand.surface));
                     cand_of.push(c);
                 }
-                for face in watch.watched(tri_face.iter_mut()).filter(|face| **face == NONE) {
+                for (face, _) in watch.watched(tri_face.iter_mut().zip(&f.src)).filter(|(face, src)| **face == NONE && **src != NONE) {
                     *face = surfaces.len();
                     surfaces.push(None);
                     cand_of.push(NONE);
                 }
+                // the sheets' backs: no face, after all that are
+                let (backs, mut any) = (surfaces.len(), false);
+                for face in watch.watched(tri_face.iter_mut()).filter(|face| **face == NONE) {
+                    (*face, any) = (backs, true);
+                }
+                if any {
+                    surfaces.push(Some(On::Nothing));
+                    cand_of.push(NONE);
+                }
                 // stopped, the layout may fail for want of what it did not reach: the watch says why first
                 let on = |t: usize| tri_face.get(t).copied().filter(|&g| matches!(surfaces.get(g), Some(Some(_))));
-                let now = borders.get_or_insert_with(|| Borders::of(&f.tv, &f.twin, &fan, verts.len(), on, watch));
+                let now = borders.get_or_insert_with(|| Borders::of(&f.tv, &f.twin, &fan, &bends, verts.len(), on, watch));
                 held_borders.set(now.bytes());
                 watch.check()?;
                 let laid = lay_out(verts, (&f.tv, &f.twin, &fan, &around), tri_face, surfaces, now, tol, &mut snapped, watch);
@@ -1149,14 +1293,13 @@ fn faces_of(
                     if let Some(r) = round {
                         r.done(|| format!("refused ({why}); the valid solid before kept"));
                     }
-                    return Ok((b, Checked { given_up, area, ended: Ended::Refused, kept: true, ..checked }));
+                    return Ok((b, Checked { given_up, area, ended: Ended::Refused, valid: true, kept: true, ..checked }));
                 }
                 let Some(b) = first.take() else { return Err(Error::Refused(why)) };
                 if let Some(r) = round {
                     r.done(|| format!("refused ({why}); nothing kept"));
                 }
-                checked.ended = Ended::Refused;
-                return Ok((b, checked));
+                return Ok((b, Checked { ended: Ended::Refused, valid: first_sound, ..checked }));
             }
             Err(e) => return Err(e),
         };
@@ -1193,8 +1336,7 @@ fn faces_of(
                     Judged::default()
                 });
                 if again.valid && strays.is_empty() {
-                    checked.ended = Ended::Clean;
-                    checked.kept = true;
+                    (checked.ended, checked.valid, checked.kept) = (Ended::Clean, true, true);
                     round.done(|| {
                         format!(
                             "{}; {} with its tolerance {fine:.1e}, under the least distance between its vertices (it was {wide:.1e})",
@@ -1266,23 +1408,23 @@ fn faces_of(
             if ended != Ended::Clean && !first_sound {
                 if let Some((b, given_up, area)) = sound.take() {
                     round.done(|| format!("{}; {}; the valid solid before kept", judged.line, ended.says()));
-                    return Ok((b, Checked { given_up, area, kept: true, ..checked }));
+                    return Ok((b, Checked { given_up, area, valid: true, kept: true, ..checked }));
                 }
                 if valid {
-                    checked.kept = refined || checked.given_up > 0;
+                    (checked.valid, checked.kept) = (true, refined || checked.given_up > 0);
                     round.done(|| format!("{}; {}", judged.line, ended.says()));
                     return Ok((brep, checked));
                 }
             }
             // repaired, or nothing given up yet: the solid as this round built it
             let Some(first) = first.take().filter(|_| ended != Ended::Clean) else {
-                checked.kept = checked.given_up > 0;
+                (checked.valid, checked.kept) = (valid, checked.given_up > 0);
                 round.done(|| format!("{}; {}", judged.line, ended.says()));
                 return Ok((brep, checked));
             };
             // not repaired: the solid as first built, with none of the check's give-ups
             round.done(|| format!("{}; {}; nothing kept", judged.line, ended.says()));
-            return Ok((first, checked));
+            return Ok((first, Checked { valid: first_sound, ..checked }));
         }
         round.done(|| format!("{}; {} faces given up", judged.line, chosen.len()));
         for &(c, k) in watch.watched(&chosen) {
@@ -1722,18 +1864,20 @@ struct Borders {
     out: Vec<u32>,
     /// By fan (its first half-edge): the boundary half-edges leaving its vertex.
     leaving: Vec<u32>,
-    /// By fan: whether one of its facets is on no surface, a face of its own.
+    /// By fan: whether one of its facets is on no surface, a face of its own, or a sheet's border bends there.
     facet: Vec<bool>,
     /// By facet: of the face being given up (all false between).
     within: Vec<bool>,
 }
 
 impl Borders {
-    /// The borders of the faces `on` tells, by facet (None: a face of its own, on no surface). Stopped by `watch`,
-    /// they are partial.
-    fn of(tv: &[[u32; 3]], twin: &[usize], fan: &[usize], nv: usize, on: impl Fn(usize) -> Option<usize>, watch: &Watch) -> Borders {
+    /// The borders of the faces `on` tells, by facet (None: a face of its own, on no surface), `bends` the fans where
+    /// a sheet's border bends. Stopped by `watch`, they are partial.
+    fn of(tv: &[[u32; 3]], twin: &[usize], fan: &[usize], bends: &[bool], nv: usize, on: impl Fn(usize) -> Option<usize>, watch: &Watch) -> Borders {
         let nh = tv.len() * 3;
-        let mut b = Borders { out: vec![0; nv], leaving: vec![0; nh], facet: vec![false; nh], within: vec![false; tv.len()] };
+        let mut facet = bends.to_vec();
+        facet.resize(nh, false);
+        let mut b = Borders { out: vec![0; nv], leaving: vec![0; nh], facet, within: vec![false; tv.len()] };
         for h in watch.indices(nh) {
             let face = on(h / 3);
             let boundary = face.is_none() || twin.get(h).is_some_and(|&g| on(g / 3) != face);
@@ -1839,6 +1983,8 @@ fn assemble(
         // every face has a facet: each was made for some
         let Some(&t) = tris_of[f].first() else { return Err(String::from("a face with no facets").into()) };
         let (surface, same_sense) = match l.surfaces[f] {
+            // past the sheets' borders, the last: no face
+            Some(On::Nothing) => break,
             Some(On::Fitted(s)) => {
                 // a cone turned to the nappe the face lies on, its sense and its placement both on that one
                 let s = facing(s, watch.watched(&tris_of[f]).flat_map(|&t| corners(t)));
@@ -1883,6 +2029,17 @@ fn assemble(
     Ok(Brep { tolerance: tol, bodies, shells, vertices, edges, faces, demoted: demotions.len(), demotions, mesh_volume, facet_face: Vec::new() })
 }
 
+/// What a mesh is taken for ([`topology`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Taken {
+    /// Closed bodies, with open sheets beside them where it has any.
+    Whole,
+    /// Closed bodies only: one of a mesh's, on its own.
+    Solid,
+    /// One open sheet, told to be one in a mesh welded by cells of this size ([`Apart::sheet`]).
+    Sheet(f64),
+}
+
 /// The mesh as a solid's facets: welded, every edge paired, each facet in its body and every body turned outward.
 struct Topology<'w, 'a> {
     verts: Vec<V3>,
@@ -1901,22 +2058,26 @@ struct Topology<'w, 'a> {
     volume: f64,
     /// The distance within which facets lie on each other.
     tol: f64,
+    /// The open sheets beside the bodies, whose facets are none of those above.
+    sheets: Option<Sheets>,
     /// The arrays above, in the ledger while they live.
     held: Charge<'w, 'a>,
 }
 
-/// What [`check`] found: the mesh is closed and manifold, each body enclosing a volume.
+/// What [`check`] found: the mesh is closed and manifold, each body enclosing a volume, but for the open sheets
+/// beside them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Solidity {
     /// Its separate bodies (bodies touching along an edge or face to face count apart; a hollow body, its cavities'
-    /// shells inside it, is one).
+    /// shells inside it, is one). Open sheets are none ([`Bodies::sheets`] counts them).
     pub bodies: usize,
 }
 
 /// Whether `mesh` is a solid [`build`] can rebuild, whatever its painting: closed, every edge's facets pairing, each
-/// body enclosing a volume. It is build's own first steps, so it refuses exactly what build would, before any
-/// painting; the error names what is wrong and counts the defects behind it (open edges, edges of more than two
-/// facets, edges two facets run the same way, facets lying on another).
+/// body enclosing a volume. Facets that are no closed body's, beside or upon at least one that is closed, are left to
+/// the open sheets they make ([`Bodies::sheets`]). It is build's own first steps, so it refuses exactly what build
+/// would, before any painting; the error names what is wrong and counts the defects behind it (open edges, edges of
+/// more than two facets, edges two facets run the same way, facets lying on another).
 pub fn check(mesh: &Mesh) -> Result<Solidity, String> {
     check_watched(mesh, &Watch::none()).map_err(|e| e.to_string())
 }
@@ -1926,7 +2087,8 @@ pub fn check(mesh: &Mesh) -> Result<Solidity, String> {
 /// # Errors
 /// [`Error::Cancelled`] when the watch said to stop; [`Error::Refused`] for a mesh that is no solid.
 pub fn check_watched(mesh: &Mesh, watch: &Watch) -> Result<Solidity, Error> {
-    let topo = topology(mesh, watch, &|_| watch.check())?;
+    let topo = topology(mesh, Taken::Whole, watch, &|_| watch.check())?;
+    topo.told(watch);
     Ok(Solidity { bodies: topo.bodies })
 }
 
@@ -1936,8 +2098,10 @@ pub const NO_BODY: usize = usize::MAX;
 /// A mesh's separate bodies, and which each facet is of ([`bodies`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bodies {
-    /// How many there are.
+    /// How many there are, the open sheets among them.
     pub count: usize,
+    /// How many of them, the last, are open sheets beside the solid's bodies: surfaces that enclose nothing.
+    pub sheets: usize,
     /// Each mesh facet's body, numbered from 0; [`NO_BODY`] for a facet of no area none of whose corners is a
     /// corner of a facet with a body.
     pub of: Vec<usize>,
@@ -1946,13 +2110,18 @@ pub struct Bodies {
 }
 
 /// The mesh's bodies, each facet told its own, before any painting. For a solid ([`check`]) they are the bodies
-/// [`build`] makes of it, numbered as it numbers them: bodies touching along an edge or face to face come apart,
-/// and a cavity's facets are their body's. For a mesh that is no solid (open, or not manifold) they are its pieces:
-/// the facets joined, each to the next, across the mesh's own edges, numbered by their first facet; the refusal
-/// says why. A facet the solid has not (one of no area, or a sliver filling a T-junction) is of the body at its
-/// corners, the first of them that a facet with a body has; a facet of no area starts no piece.
+/// [`build`] makes of it, numbered as it numbers them: bodies touching along an edge or face to face come apart, and a
+/// cavity's facets are their body's; the open sheets beside them come last. For a mesh that is no solid (open, or not
+/// manifold) they are its pieces: the facets joined, each to the next, across the mesh's own edges, numbered by their
+/// first facet; the refusal says why. A facet the solid has not (one of no area, or a sliver filling a T-junction) is
+/// of the body at its corners, the first of them that a facet with a body has; a facet of no area starts no piece.
 pub fn bodies(mesh: &Mesh) -> Bodies {
-    bodies_watched(mesh, &Watch::none()).unwrap_or_else(|e| Bodies { count: 0, of: vec![NO_BODY; mesh.count], refused: Some(e.to_string()) })
+    bodies_watched(mesh, &Watch::none()).unwrap_or_else(|e| Bodies {
+        count: 0,
+        sheets: 0,
+        of: vec![NO_BODY; mesh.count],
+        refused: Some(e.to_string()),
+    })
 }
 
 /// [`bodies`], watched: it stops when `watch` says to.
@@ -1963,9 +2132,9 @@ pub fn bodies_watched(mesh: &Mesh, watch: &Watch) -> Result<Bodies, Error> {
     let mut held = watch.charge("the mesh's bodies");
     let mut of = vec![NO_BODY; mesh.count];
     if held.set(vec_bytes(&of)) {
-        return watch.check().map(|()| Bodies { count: 0, of: Vec::new(), refused: None });
+        return watch.check().map(|()| Bodies { count: 0, sheets: 0, of: Vec::new(), refused: None });
     }
-    let (count, refused) = match topology(mesh, watch, &|_| watch.check()) {
+    let (count, sheets, refused) = match topology(mesh, Taken::Whole, watch, &|_| watch.check()) {
         Ok(topo) => {
             // a mesh facet split at a T-junction has its halves in one shell, so in one body
             for (&t, &b) in watch.watched(topo.src.iter().zip(&topo.body)) {
@@ -1973,9 +2142,16 @@ pub fn bodies_watched(mesh: &Mesh, watch: &Watch) -> Result<Bodies, Error> {
                     *o = b;
                 }
             }
-            (topo.bodies, None)
+            topo.told(watch);
+            let sheets = topo.sheets.as_ref().map_or(0, |s| s.count);
+            for (&t, &k) in watch.watched(topo.sheets.iter().flat_map(|s| s.src.iter().zip(&s.of))) {
+                if let Some(o) = of.get_mut(t) {
+                    *o = topo.bodies + k;
+                }
+            }
+            (topo.bodies + sheets, sheets, None)
         }
-        Err(Error::Refused(why)) => (pieces(mesh, &mut of, watch), Some(why)),
+        Err(Error::Refused(why)) => (pieces(mesh, &mut of, watch), 0, Some(why)),
         Err(e) => return Err(e),
     };
     // the facets left, where there are any: each of the body at its first corner that has one, a corner's body
@@ -1992,7 +2168,7 @@ pub fn bodies_watched(mesh: &Mesh, watch: &Watch) -> Result<Bodies, Error> {
             }
         }
         if held.set(vec_bytes(&of) + map_bytes(&at)) {
-            return watch.check().map(|()| Bodies { count: 0, of: Vec::new(), refused: None });
+            return watch.check().map(|()| Bodies { count: 0, sheets: 0, of: Vec::new(), refused: None });
         }
         for t in watch.indices(mesh.count) {
             if of.get(t) == Some(&NO_BODY)
@@ -2003,7 +2179,7 @@ pub fn bodies_watched(mesh: &Mesh, watch: &Watch) -> Result<Bodies, Error> {
         }
     }
     watch.check()?;
-    Ok(Bodies { count, of, refused })
+    Ok(Bodies { count, sheets, of, refused })
 }
 
 /// The pieces of a mesh that is no solid, written to `of`: from each facet with area that has none yet, in order,
@@ -2042,9 +2218,14 @@ fn pieces(mesh: &Mesh, of: &mut [usize], watch: &Watch) -> usize {
 }
 
 /// Whether the mesh is in one piece: every facet with area reached from the first across the mesh's edges (a mesh
-/// of none is). One piece is one body; of several, [`bodies`] says which are bodies apart and which a body's
-/// cavities. It costs a walk over the facets, where bodies costs the solid's first steps. Stopped by `watch`, false.
+/// of none is), and no edge with more than two facets. One piece is one body. Of several, and where more meet at an edge
+/// (bodies that touch, a sheet that stands on one: how the mesh pairs its facets there does not tell whose each is),
+/// [`bodies`] says which are bodies apart, which a body's cavities and which open sheets. It costs a walk over the facets,
+/// where bodies costs the solid's first steps. Stopped by `watch`, false.
 pub fn in_one_piece(mesh: &Mesh, watch: &Watch) -> bool {
+    if mesh.crowded {
+        return false;
+    }
     let area = |t: usize| mesh.degenerate.get(t).is_some_and(|d| !d);
     let Some(seed) = watch.indices(mesh.count).find(|&t| area(t)) else { return !watch.stopped() };
     // each facet seen once and reached once at most
@@ -2080,38 +2261,102 @@ fn weld_key(p: V3, grid: f64) -> [i64; 3] {
     p.map(|c| (c / grid + 0.5).floor() as i64)
 }
 
-/// Build's first steps ([`check`]), each reported to `step` (1: welded, 2: oriented). A refusal names the defects
-/// of the mesh behind it ([`defects`]).
-fn topology<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>, step: &dyn Fn(usize) -> Result<(), Error>) -> Result<Topology<'w, 'a>, Error> {
-    let (verts, mut tv, src) = weld(mesh, watch);
+/// Build's first steps ([`check`]), each reported to `step` (1: welded, 2: oriented), for the mesh taken as `taken`. A
+/// refusal names the defects of the mesh behind it ([`defects`]).
+fn topology<'w, 'a>(mesh: &Mesh, taken: Taken, watch: &'w Watch<'a>, step: &dyn Fn(usize) -> Result<(), Error>) -> Result<Topology<'w, 'a>, Error> {
+    let (verts, given, src) = weld(mesh, watch);
     step(1)?;
-    if tv.is_empty() {
+    if given.is_empty() {
         return Err(String::from("the mesh has no facets with area").into());
     }
-    // the facets as given, before orient turns any: what is wrong with a mesh that is no solid is counted on them
-    let given = tv.clone();
-    let mut held = watch.charge("the solid's facets");
-    held.set(vec_bytes(&verts) + 2 * vec_bytes(&tv) + vec_bytes(&src));
-    let refused = |why: String| -> Error {
-        match defects(&given, watch) {
-            d if watch.stopped() || d.is_empty() => why.into(),
-            d => format!("{why}; in the mesh as given: {d}").into(),
-        }
-    };
     let tol = mesh.exact().max(1e-9 * mesh.diagonal);
+    let mut held = watch.charge("the solid's facets");
+    if let Taken::Sheet(grid) = taken {
+        let sheets = Sheets::of(given, src, watch);
+        held.set(vec_bytes(&verts) + sheets.bytes());
+        step(2)?;
+        if sheets.apart(&verts, grid, watch) {
+            watch.check()?;
+            return Err(String::from("the open sheet comes apart where its mesh is welded by its own size").into());
+        }
+        let none = Oriented { body: Vec::new(), twin: Vec::new(), bodies: 0, shell: Vec::new(), shells: Vec::new() };
+        return Ok(Topology::of(verts, Vec::new(), Vec::new(), (none, 0.0), tol, Some(sheets), held));
+    }
+    // the facets as given, before orient turns any: what is wrong with a mesh that is no solid is counted on them
+    let mut tv = given.clone();
+    held.set(vec_bytes(&verts) + 2 * vec_bytes(&tv) + vec_bytes(&src));
     // stopped, orient may fail for want of what it did not reach: the watch says why first
-    let oriented = orient(&verts, &mut tv, tol, watch);
+    let closed = orient(&verts, &mut tv, tol, watch).and_then(|o| enclosed(&verts, &tv, &o, watch).map(|v| (o, v)));
     step(2)?;
-    let Oriented { body, twin, bodies, shell, shells } = oriented.map_err(&refused)?;
-    let arrays = vec_bytes(&body) + vec_bytes(&twin) + vec_bytes(&shell) + vec_bytes(&shells);
-    held.set(vec_bytes(&verts) + 2 * vec_bytes(&tv) + vec_bytes(&src) + arrays);
+    let why = match closed {
+        Ok(solid) => {
+            drop(given);
+            held.set(vec_bytes(&verts) + vec_bytes(&tv) + vec_bytes(&src) + solid.0.bytes());
+            return Ok(Topology::of(verts, tv, src, solid, tol, None, held));
+        }
+        Err(why) => why,
+    };
+    // the closed bodies without the facets that are none of theirs
+    if taken == Taken::Whole
+        && let Some(open) = sheet::sheets(&verts, &given, watch)
+    {
+        let taken = |of: bool| -> (Vec<[u32; 3]>, Vec<usize>) {
+            watch.watched(given.iter().zip(&src).zip(&open)).filter(|(_, o)| **o == of).map(|((v, t), _)| (*v, *t)).unzip()
+        };
+        let (mut tv, from) = taken(false);
+        held.set(vec_bytes(&verts) + 3 * vec_bytes(&given) + 2 * vec_bytes(&src) + vec_bytes(&open));
+        let closed = orient(&verts, &mut tv, tol, watch).and_then(|o| enclosed(&verts, &tv, &o, watch).map(|v| (o, v)));
+        watch.check()?;
+        if let Ok(solid) = closed {
+            let (rest, of) = taken(true);
+            let sheets = Sheets::of(rest, of, watch);
+            let cracked = sheets.cracked(&verts, watch)? || sheets.torn(&given, &src, &mesh.twice, watch);
+            watch.check()?;
+            if !cracked {
+                drop((given, src));
+                held.set(vec_bytes(&verts) + vec_bytes(&tv) + vec_bytes(&from) + solid.0.bytes() + sheets.bytes());
+                return Ok(Topology::of(verts, tv, from, solid, tol, Some(sheets), held));
+            }
+        }
+    }
+    watch.check()?;
+    Err(match defects(&given, watch) {
+        d if watch.stopped() || d.is_empty() => why.into(),
+        d => format!("{why}; in the mesh as given: {d}").into(),
+    })
+}
+
+impl<'w, 'a> Topology<'w, 'a> {
+    fn of(
+        verts: Vec<V3>,
+        tv: Vec<[u32; 3]>,
+        src: Vec<usize>,
+        (Oriented { body, twin, bodies, shell, shells }, volume): (Oriented, f64),
+        tol: f64,
+        sheets: Option<Sheets>,
+        held: Charge<'w, 'a>,
+    ) -> Self {
+        Topology { verts, tv, src, body, twin, bodies, shell, shells, volume, tol, sheets, held }
+    }
+
+    /// The open sheets told to `watch`, a note a line ([`sheets_said`]).
+    fn told(&self, watch: &Watch) {
+        let Some(sheets) = &self.sheets else { return };
+        for said in sheets_said(self.bodies, sheets.count, sheets.measured(&self.verts, watch).into_iter()) {
+            watch.note(|| format!("warning: {said}"));
+        }
+    }
+}
+
+/// The volume the shells of the facets `tv` enclose in all, each found to enclose one.
+fn enclosed(verts: &[V3], tv: &[[u32; 3]], Oriented { shell, shells, .. }: &Oriented, watch: &Watch) -> Result<f64, String> {
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); shells.len()];
     for (t, &s) in watch.watched(shell.iter().enumerate()) {
         members[s].push(t);
     }
     // each shell encloses a volume: a body's outer one outward, a void inward (so a void's counts against the total)
     let mut total = 0.0;
-    for (m, sh) in watch.watched(members.iter().zip(&shells)) {
+    for (m, sh) in watch.watched(members.iter().zip(shells)) {
         let area: f64 = watch
             .watched(m)
             .map(|&t| {
@@ -2119,17 +2364,14 @@ fn topology<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>, step: &dyn Fn(usize) -> R
                 0.5 * norm(cross(sub(b, a), sub(c, a)))
             })
             .sum();
-        let signed = volume(&verts, &tv, m, watch) / 6.0;
+        let signed = volume(verts, tv, m, watch) / 6.0;
         let enclosed = signed * if sh.void { -1.0 } else { 1.0 };
         total += signed;
         if !(enclosed > 1e-9 * area.powf(1.5)) && !watch.stopped() {
-            return Err(refused(String::from("a body encloses no volume (its facets lie flat on each other)")));
+            return Err(String::from("a body encloses no volume (its facets lie flat on each other)"));
         }
     }
-    watch.check()?;
-    drop(given);
-    held.set(vec_bytes(&verts) + vec_bytes(&tv) + vec_bytes(&src) + arrays);
-    Ok(Topology { verts, tv, src, body, twin, bodies, shell, shells, volume: total, tol, held })
+    Ok(total)
 }
 
 /// What keeps a mesh from being a solid, counted over its welded facets as given (before any is turned):
@@ -2479,6 +2721,13 @@ struct Oriented {
     shells: Vec<Shell>,
 }
 
+impl Oriented {
+    /// The bytes its arrays take.
+    fn bytes(&self) -> usize {
+        vec_bytes(&self.body) + vec_bytes(&self.twin) + vec_bytes(&self.shell) + vec_bytes(&self.shells)
+    }
+}
+
 /// Each facet's shell and body and each half-edge's twin, every body's outer shell turned outward (positive volume)
 /// and every void inward. Which facets pair round an edge that shells share is told by where their material is, so the
 /// facets are paired as the mesh gives them, and only the closed shells this makes are turned outward, each
@@ -2539,7 +2788,7 @@ fn orient(verts: &[V3], tv: &mut [[u32; 3]], tol: f64, watch: &Watch) -> Result<
 /// of the shell just outside it (`outside`: for a void's facets, a facet of that shell; empty when there is none).
 fn bodies_of(shell: Vec<usize>, twin: Vec<usize>, outside: &[usize], watch: &Watch) -> Oriented {
     let n = watch.watched(&shell).max().map_or(0, |s| s + 1);
-    let mut shells = vec![Shell { body: NONE, void: true }; n];
+    let mut shells = vec![Shell { body: NONE, void: true, open: None }; n];
     for (t, &s) in watch.watched(shell.iter().enumerate()) {
         if outside.get(t).is_none_or(|&o| o == NONE) {
             shells[s].void = false;
@@ -2829,12 +3078,13 @@ fn snap(x0: V3, on: &[On], tol: f64, reach: f64) -> Option<V3> {
         // from a plane): their meeting is ill-conditioned, the least-norm step slides along them by the residual
         // over the sine of their angle, and the patch's own distances are resolved only so far. A step ten times
         // longer than the point is off is not taken: on both within the tolerance, the point stays; else it
-        // moves by the mean of each surface's own step to it, onto both within how far they lie apart there
-        if norm(dx) > 10.0 * now && on.iter().any(|f| matches!(f, On::Patch(_))) {
+        // moves by the mean of each surface's own step to it, onto both within how far they lie apart there. So does
+        // a corner on a sheet's border, where no third face holds it from sliding
+        if norm(dx) > 10.0 * now && on.iter().any(|f| matches!(f, On::Patch(_) | On::Nothing)) {
             if now <= tol {
                 break;
             }
-            let k = n.len() as f64;
+            let k = on.iter().filter(|f| !matches!(f, On::Nothing)).count().max(1) as f64;
             dx = (0..n.len()).fold([0.0; 3], |d, i| sub(d, scale(n[i], s[i] / k)));
         }
         let step = nearer(dx);
@@ -3090,38 +3340,45 @@ fn known_curve(k: &Curve, p: &[V3], watch: &Watch) -> Option<EdgeCurve> {
 /// [`nearness`]) and the circle keeps to both surfaces between its points too, else a cubic B-spline through them. None
 /// for fewer than two points.
 fn curve_through(p: &[V3], on: Option<&[On; 2]>, tol: f64, watch: &Watch) -> Option<EdgeCurve> {
-    let (&a, &z) = (p.first()?, p.last()?);
     let tol = on.map_or(tol, |on| nearness(p, on, tol, watch));
+    straight(p, tol, watch).or_else(|| round(p, on, tol, watch)).or_else(|| bspline(p, on, tol, watch))
+}
+
+/// The line through `p` where every point is within `tol` of it.
+fn straight(p: &[V3], tol: f64, watch: &Watch) -> Option<EdgeCurve> {
+    let (&a, &z) = (p.first()?, p.last()?);
     let d = sub(z, a);
     let len = norm(d);
-    if len > tol && watch.watched(p).all(|&q| norm(cross(sub(q, a), d)) / len <= tol) {
-        return Some(EdgeCurve::Line { origin: a, dir: scale(d, 1.0 / len), length: len });
+    (len > tol && watch.watched(p).all(|&q| norm(cross(sub(q, a), d)) / len <= tol)).then(|| EdgeCurve::Line {
+        origin: a,
+        dir: scale(d, 1.0 / len),
+        length: len,
+    })
+}
+
+/// The circle through `p`, or the arc of one, where every point is within `tol` of it and they go round it one way, and
+/// it stays on the surfaces `on`, where there are any, from each to the next.
+fn round(p: &[V3], on: Option<&[On; 2]>, tol: f64, watch: &Watch) -> Option<EdgeCurve> {
+    let (&a, &z) = (p.first()?, p.last()?);
+    if p.len() < 3 {
+        return None;
     }
-    if p.len() >= 3 {
-        let n = p.len() - 1;
-        let closed = len <= tol;
-        let (i, j) = if closed { (n / 3, 2 * n / 3) } else { (n / 2, n) };
-        if let (Some(&pi), Some(&pj)) = (p.get(i), p.get(j))
-            && let Some((c, ax, rad)) = circle(a, pi, pj)
-        {
-            let fits = watch.watched(p).all(|&q| dot(sub(q, c), ax).abs() <= tol && (norm(sub(q, c)) - rad).abs() <= tol);
-            // and turns one way: every step goes round the axis the same way
-            let one_way = watch.watched(p.windows(2)).all(|w| dot(cross(sub(w[0], c), sub(w[1], c)), ax) > 0.0);
-            // and lies on both surfaces between its points: some circle runs through any three, and on a long step, or along a
-            // curve that is nearly a circle, it may leave them on its way to the next
-            let k = Curve::Circle { centre: c, axis: ax, radius: rad };
-            let between = on.is_none_or(|on| {
-                watch.watched(p.windows(2)).all(|w| {
-                    let q = k.project(scale(add(w[0], w[1]), 0.5));
-                    on.iter().all(|f| f.distance(q).abs() <= tol)
-                })
-            });
-            if fits && one_way && between && i > 0 && j > i {
-                return Some(EdgeCurve::Circle { frame: Frame::new(c, ax, sub(a, c)), radius: rad });
-            }
-        }
-    }
-    bspline(p, on, tol, watch)
+    let n = p.len() - 1;
+    let (i, j) = if norm(sub(z, a)) <= tol { (n / 3, 2 * n / 3) } else { (n / 2, n) };
+    let (c, ax, rad) = circle(a, *p.get(i)?, *p.get(j)?)?;
+    let fits = watch.watched(p).all(|&q| dot(sub(q, c), ax).abs() <= tol && (norm(sub(q, c)) - rad).abs() <= tol);
+    // and turns one way: every step goes round the axis the same way
+    let one_way = watch.watched(p.windows(2)).all(|w| dot(cross(sub(w[0], c), sub(w[1], c)), ax) > 0.0);
+    // and lies on both surfaces between its points: some circle runs through any three, and on a long step, or along a
+    // curve that is nearly a circle, it may leave them on its way to the next
+    let k = Curve::Circle { centre: c, axis: ax, radius: rad };
+    let between = on.is_none_or(|on| {
+        watch.watched(p.windows(2)).all(|w| {
+            let q = k.project(scale(add(w[0], w[1]), 0.5));
+            on.iter().all(|f| f.distance(q).abs() <= tol)
+        })
+    });
+    (fits && one_way && between && i > 0 && j > i).then(|| EdgeCurve::Circle { frame: Frame::new(c, ax, sub(a, c)), radius: rad })
 }
 
 /// The polyline through `p`: a line between two points apart, else a B-spline of degree 1 at chord-length
@@ -4045,7 +4302,7 @@ mod tests {
                 }
             })
             .collect();
-        let anew = |face: &[Option<usize>]| Borders::of(&tv, &twin, &fan, n * m, |t| face[t], &watch);
+        let anew = |face: &[Option<usize>]| Borders::of(&tv, &twin, &fan, &[], n * m, |t| face[t], &watch);
         let mut kept = anew(&face);
         for g in (0..faces).map(|k| k * 7 % faces) {
             let tris: Vec<usize> = (0..tv.len()).filter(|&t| face[t] == Some(g)).collect();

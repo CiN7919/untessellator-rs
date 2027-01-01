@@ -4,7 +4,7 @@
 //! loop), and each such file reads back as the same solid, its volume and area those of the shape.
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
-use untessellator_core::brep::{Brep, Edge, EdgeCurve, Face, FaceSurface, Frame, Shell};
+use untessellator_core::brep::{Brep, Edge, EdgeCurve, Face, FaceSurface, Frame, Sheet, Shell};
 use untessellator_core::geom::V3;
 use untessellator_export::step::{self, Seams};
 
@@ -22,7 +22,7 @@ fn whole(surface: FaceSurface) -> Brep {
     Brep {
         tolerance: 1e-5,
         bodies: 1,
-        shells: vec![Shell { body: 0, void: false }],
+        shells: vec![Shell { body: 0, void: false, open: None }],
         vertices: vec![],
         edges: vec![],
         faces: vec![Face { surface, same_sense: true, loops: vec![], body: 0, shell: 0, fit: None }],
@@ -89,7 +89,7 @@ fn a_body_with_a_void_is_a_brep_with_voids() {
     let b = Brep {
         tolerance: 1e-5,
         bodies: 1,
-        shells: vec![Shell { body: 0, void: false }, Shell { body: 0, void: true }],
+        shells: vec![Shell { body: 0, void: false, open: None }, Shell { body: 0, void: true, open: None }],
         vertices: vec![],
         edges: vec![],
         faces: vec![face(2.0, 0), face(1.0, 1)],
@@ -107,6 +107,51 @@ fn a_body_with_a_void_is_a_brep_with_voids() {
     assert!(voids[0].ends_with(",.F."), "turned round: {}", voids[0]);
     let faces = entities(&text, "ADVANCED_FACE");
     assert_eq!((faces[0].ends_with(",.T."), faces[1].ends_with(",.F.")), (true, true), "the void's face reversed: {faces:?}");
+}
+
+/// The plate of 2 x 3 below, as its mesh would give it.
+const PLATE: Sheet = Sheet { facets: 2, area: 6.0, sides: 4, border: 10.0 };
+
+/// An open sheet is the surface model of an open shell, never a solid: beside a solid in a representation of its own,
+/// an advanced B-rep one holding solids alone, the two related; alone the product's own. A solid alone names none of it.
+#[test]
+fn an_open_sheet_is_a_surface_model_beside_the_solids() {
+    let sheet = || {
+        let mut h = Hand::default();
+        let c = [[0.0, 0.0, 9.0], [2.0, 0.0, 9.0], [2.0, 3.0, 9.0], [0.0, 3.0, 9.0]].map(|p| h.vertex(p));
+        let along = [(X, 2.0), ([0.0, 1.0, 0.0], 3.0), ([-1.0, 0.0, 0.0], 2.0), ([0.0, -1.0, 0.0], 3.0)];
+        let edges = [0, 1, 2, 3].map(|k| {
+            let line = EdgeCurve::Line { origin: h.vertices[c[k]], dir: along[k].0, length: along[k].1 };
+            (h.edge(c[k], c[(k + 1) % 4], line), true)
+        });
+        let surface = FaceSurface::Plane { frame: Frame { origin: [0.0, 0.0, 9.0], axis: Z, ref_dir: X } };
+        h.faces.push(Face { surface, same_sense: true, loops: vec![edges.to_vec()], body: 0, shell: 0, fit: None });
+        let mut b = h.brep();
+        b.shells = vec![Shell { body: 0, void: false, open: Some(PLATE) }];
+        b
+    };
+    let ball = || whole(FaceSurface::Sphere { frame: frame(), radius: 1.0 });
+    let mut both = ball();
+    let plate = sheet();
+    (both.vertices, both.edges, both.bodies) = (plate.vertices, plate.edges, 2);
+    both.shells.push(Shell { body: 1, void: false, open: Some(PLATE) });
+    both.faces.extend(plate.faces.into_iter().map(|f| Face { body: 1, shell: 1, ..f }));
+    for (name, b, solids, sheets) in [("solid", ball(), 1, 0), ("sheet", sheet(), 0, 1), ("both", both, 1, 1)] {
+        let text = written(&b, name);
+        let count = |kind: &str| entities(&text, kind).len();
+        assert_eq!((count("MANIFOLD_SOLID_BREP"), count("CLOSED_SHELL")), (solids, solids), "{name}");
+        assert_eq!((count("SHELL_BASED_SURFACE_MODEL"), count("OPEN_SHELL")), (sheets, sheets), "{name}");
+        assert_eq!(count("ADVANCED_BREP_SHAPE_REPRESENTATION"), solids, "{name}");
+        assert_eq!(count("MANIFOLD_SURFACE_SHAPE_REPRESENTATION"), sheets, "{name}");
+        assert_eq!(count("SHAPE_REPRESENTATION_RELATIONSHIP"), solids * sheets, "{name}");
+        assert_eq!(count("SHAPE_DEFINITION_REPRESENTATION"), 1, "{name}");
+        let m = step::measure(&step::read(&text).unwrap());
+        let of = |sheet: bool| m.bodies.iter().filter(|b| b.sheet == sheet).collect::<Vec<_>>();
+        assert!(of(false).len() == solids && of(false).iter().all(|b| b.closed), "{name}: {}", m.summary());
+        assert!(of(true).len() == sheets && of(true).iter().all(|b| !b.closed), "{name}: {}", m.summary());
+        assert!(of(true).iter().all(|b| (b.area.as_ref().unwrap() - 6.0).abs() < 1e-9), "{name}: {}", m.summary());
+        assert_eq!(m.summary().contains("NOT closed"), solids == 0, "{name}: {}", m.summary());
+    }
 }
 
 // --- seams ---
@@ -152,7 +197,7 @@ impl Hand {
         Brep {
             tolerance: 1e-5,
             bodies: 1,
-            shells: vec![Shell { body: 0, void: false }],
+            shells: vec![Shell { body: 0, void: false, open: None }],
             vertices: self.vertices,
             edges: self.edges,
             faces: self.faces,
@@ -741,7 +786,7 @@ fn a_voids_band_gets_its_seam_and_stays_reversed() {
         fit: None,
     });
     let mut b = h.brep();
-    b.shells = vec![Shell { body: 0, void: false }, Shell { body: 0, void: true }];
+    b.shells = vec![Shell { body: 0, void: false, open: None }, Shell { body: 0, void: true, open: None }];
     let (text, seams, volume, area) = read_back(&b, "hollow-ball");
     assert_eq!(seams, Seams { added: 1, left: 0 });
     let face = text.lines().find(|l| l.contains("=ADVANCED_FACE(") && l.ends_with(".T.);")).unwrap();

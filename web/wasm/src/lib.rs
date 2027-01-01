@@ -1438,7 +1438,8 @@ pub(crate) fn painting_output(
 /// makes the file no valid solid (a line each, as the command line refuses it: the page asks before downloading such
 /// a file; the text is given all the same), `checks` the checks' summary (null where not read back), `found` and
 /// `foundFaces` what they found, located ([`found_json`]), `closed`:
-/// read back as bodies all closed, `apart`: each body built on its own, of bodies painted apart (pipeline::solid),
+/// read back as bodies all closed, open sheets beside them aside, `sheets`: a line for each of those (the page warns of
+/// them), `apart`: each body built on its own, of bodies painted apart (pipeline::solid),
 /// `whole`: why the mesh was built whole instead, where a body alone was refused (else null), `meshVolume` the volume the mesh encloses as the builder closed it (the bodies' less
 /// their voids') and `volume` the solid's, read back from its faces (null where it could not be measured), both in the
 /// mesh's units cubed), `check` what the B-rep check did (`rounds`, `givenUp` the faces it gave up, `area` their share
@@ -1489,7 +1490,7 @@ pub fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> 
     let curves = b.curve_counts();
     let line = format!(
         "{}, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines)",
-        if b.bodies == 1 { "1 body".to_string() } else { format!("{} bodies", b.bodies) },
+        step::bodies_said(&b),
         b.surface_faces(),
         b.facet_faces(),
         step::as_facets(&b.demotions, Some(c)),
@@ -1513,7 +1514,7 @@ pub fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> 
         .measure
         .as_ref()
         .filter(|m| !m.bodies.is_empty())
-        .and_then(|m| m.bodies.iter().map(|v| v.volume.as_ref().ok().copied()).sum::<Option<f64>>());
+        .and_then(|m| m.bodies.iter().filter(|v| !v.sheet).map(|v| v.volume.as_ref().ok().copied()).sum::<Option<f64>>());
     let patch_faces = b.faces.iter().filter(|f| matches!(f.surface, brep::FaceSurface::BSpline { .. })).count();
     // the kinds of defects the faces the check gave up (and kept) were blamed for, each once, in the order found
     let mut kinds: Vec<&str> = Vec::new();
@@ -1526,13 +1527,14 @@ pub fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> 
     }
     let kinds = kinds.iter().map(|k| format!("\"{}\"", esc(k))).collect::<Vec<_>>().join(",");
     let info = format!(
-        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"patchFaces\":{patch_faces},\"demoted\":{},\"demotedFacets\":{},\"demotions\":[{}],\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},{found},\"closed\":{closed},\"apart\":{apart},\"whole\":{whole},\"meshVolume\":{},\"volume\":{},\"check\":{{\"rounds\":{},\"givenUp\":{},\"area\":{},\"ended\":\"{}\",\"kept\":{},\"kinds\":[{}]}},\"budget\":{},\"budgetDefault\":{}}}",
+        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"patchFaces\":{patch_faces},\"demoted\":{},\"demotedFacets\":{},\"demotions\":[{}],\"sheets\":[{}],\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},{found},\"closed\":{closed},\"apart\":{apart},\"whole\":{whole},\"meshVolume\":{},\"volume\":{},\"check\":{{\"rounds\":{},\"givenUp\":{},\"area\":{},\"ended\":\"{}\",\"kept\":{},\"kinds\":[{}]}},\"budget\":{},\"budgetDefault\":{}}}",
         b.bodies,
         b.surface_faces(),
         b.facet_faces(),
         b.demoted,
         b.demotions.iter().map(|d| d.faces.len()).sum::<usize>(),
         demotions_json(&b, painted),
+        b.sheets_said().iter().map(|s| format!("\"{}\"", esc(s))).collect::<Vec<_>>().join(","),
         b.vertices.len(),
         b.edges.len(),
         curves[0],
@@ -1559,7 +1561,8 @@ pub fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> 
     Ok(Built { text, info, solid })
 }
 
-/// The verdict on a STEP file as the info says it: whether it read back as bodies all closed, and its fields:
+/// The verdict on a STEP file as the info says it: whether it read back as bodies all closed (an open
+/// sheet beside them is none), and its fields:
 /// `readBack` the read-back summary or `readBackError` why it could not be read (the other null), `blockers` what
 /// makes it no valid solid, a line each (none: a file to download), and `checks` the checks' summary (null where it
 /// was not read back).
@@ -1567,7 +1570,8 @@ fn verdict_json(v: &step::Verdict) -> (bool, String) {
     let quoted = |s: &str| format!("\"{}\"", esc(s));
     let (closed, read_back) = match (&v.model, &v.measure) {
         (Ok(_), Some(m)) => {
-            (!m.bodies.is_empty() && m.bodies.iter().all(|b| b.closed), format!("\"readBack\":{},\"readBackError\":null", quoted(&m.summary())))
+            let closed = m.bodies.iter().any(|b| !b.sheet) && m.bodies.iter().all(|b| b.closed || b.sheet);
+            (closed, format!("\"readBack\":{},\"readBackError\":null", quoted(&m.summary())))
         }
         (Err(e), _) => (false, format!("\"readBack\":null,\"readBackError\":{}", quoted(e))),
         (Ok(_), None) => (false, "\"readBack\":null,\"readBackError\":\"not measured\"".to_string()),
@@ -2060,6 +2064,34 @@ mod tests {
             assert!(failed == 1 && file.is_empty() && info.contains("\"error\""), "{}: {info}", s.id);
         }
         assert_eq!(ask(catalogue::SHAPES.len(), &[]).0, 1);
+    }
+
+    /// A cube and a plate on its top, reaching past it, turned over: two bodies painted apart, by each flow, the plate an
+    /// open sheet in the solid, its line and its file; the solid's volume the cube's, and it is closed.
+    #[test]
+    fn an_open_sheet_on_a_body_is_told_and_not_counted_closed() {
+        let mut data = super::cubes_stl(&[([0.0; 3], 10.0)]);
+        data[80] += 2;
+        for t in [[[0.0, 0.0, 10.0], [0.0, 10.0, 10.0], [30.0, 10.0, 10.0]], [[0.0, 0.0, 10.0], [30.0, 10.0, 10.0], [30.0, 0.0, 10.0]]] {
+            data.extend([0u8; 12]);
+            data.extend(t.into_iter().flatten().flat_map(f32::to_le_bytes));
+            data.extend([0u8; 2]);
+        }
+        for flow in [0, 1] {
+            let out = super::run(&data, &super::asked(None, None, flow), None, &|_: &str| {}).expect("painted");
+            assert!(out.info.contains("\"triangles\":14,\"bodies\":2,"), "{}", out.info);
+            let of: Vec<u32> = out.bodies.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c)).collect();
+            assert_eq!(of, (0..14).map(|t| t / 12).collect::<Vec<u32>>());
+            let built = super::solid_of(Some(&out.kept), b"plate", None).expect("a solid");
+            let sheet = "body 2 is an open sheet, no solid: 2 facets of 300.000 mm2, a border of 4 edges 80.000 mm long";
+            assert!(built.info.contains("\"bodies\":2,\"surfaceFaces\":7,\"facetFaces\":0,"), "{}", built.info);
+            assert!(built.info.contains(&format!("\"sheets\":[\"{sheet}\"],")), "{}", built.info);
+            assert!(built.info.contains("\"solid\":\"2 bodies, 1 of them an open sheet, 7 faces"), "{}", built.info);
+            // (the volume told, the sheet having none)
+            assert!(built.info.contains("\"closed\":true,\"apart\":true,\"whole\":null,\"meshVolume\":1e3,\"volume\":1"), "{}", built.info);
+            let read = super::step::measure(&super::step::read(&built.text).expect("read back"));
+            assert_eq!(read.bodies.iter().map(|b| (b.sheet, b.closed)).collect::<Vec<_>>(), [(false, true), (true, false)]);
+        }
     }
 
     /// Three cubes in one file, of sides 100, 1 and 10, are painted body by body, by each flow: the info counts the
@@ -2585,6 +2617,7 @@ mod check_tests {
         let body = pipeline::BodyPainted {
             mesh: Mesh::new(positions).unwrap(),
             facets: (0..whole.count).collect(),
+            sheet: false,
             diagonal: whole.diagonal,
             tol: whole.on_rel * whole.diagonal,
             on_rel: whole.on_rel,

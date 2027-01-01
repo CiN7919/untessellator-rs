@@ -1,6 +1,16 @@
-//! The faces a solid leaves as facets, in words.
+//! The solid's bodies and the faces it leaves as facets, in words.
 
-use untessellator_core::brep::{Checked, Demotion, Reason};
+use untessellator_core::brep::{Brep, Checked, Demotion, Reason};
+
+/// The solid's bodies for its line: "3 bodies, 1 of them an open sheet". The command line's and the web page's words.
+pub fn bodies_said(b: &Brep) -> String {
+    match (b.bodies, b.sheets()) {
+        (1, 0) => "1 body".to_string(),
+        (n, 0) => format!("{n} bodies"),
+        (n, 1) => format!("{n} bodies, 1 of them an open sheet"),
+        (n, sheets) => format!("{n} bodies, {sheets} of them open sheets"),
+    }
+}
 
 /// The faces left as facets, by why (`brep::Reason`), for the solid's line: " (3 faces as facets: their neighbours'
 /// surfaces miss their corners or edges; 1 faces as facets: the checks find faces-cross at them; 0.12% of the area

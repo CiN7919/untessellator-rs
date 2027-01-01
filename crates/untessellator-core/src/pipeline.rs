@@ -97,6 +97,8 @@ pub struct BodyPainted {
     pub mesh: Mesh,
     /// Its facets in the mesh, ascending.
     pub facets: Vec<usize>,
+    /// It is an open sheet, no solid.
+    pub sheet: bool,
     /// Its own box's diagonal, which its tolerance is a fraction of.
     pub diagonal: f64,
     /// The point tolerance it was painted at (model units), and that x its diagonal.
@@ -415,6 +417,7 @@ fn apart(mesh: Mesh, told: &super::brep::Bodies, options: &Options, watch: &Watc
         watch.check()?;
         let body = BodyPainted {
             facets,
+            sheet: k + told.sheets >= told.count,
             diagonal: done.mesh.diagonal,
             tol: done.mesh.exact(),
             on_rel: done.mesh.on_rel,
@@ -573,7 +576,9 @@ pub fn unpainted(mesh: Mesh, settings: Settings, bodies: Vec<Told>, watch: &Watc
         bodies: Vec::with_capacity(bodies.len()),
         mesh,
     };
-    for Told { facets, on_rel, settings } in watch.watched(bodies) {
+    // the open sheets are the last of the mesh's bodies, as the telling has them
+    let solids = bodies.len().saturating_sub(super::brep::bodies_watched(&u.mesh, watch)?.sheets);
+    for (k, Told { facets, on_rel, settings }) in watch.watched(bodies.into_iter().enumerate()) {
         let mut positions: Vec<f64> = Vec::with_capacity(facets.len().min(u.mesh.count) * 9);
         let mut last = None;
         for &t in watch.watched(&facets) {
@@ -596,6 +601,7 @@ pub fn unpainted(mesh: Mesh, settings: Settings, bodies: Vec<Told>, watch: &Watc
         let area = watch.watched(&own.areas).sum();
         u.bodies.push(BodyPainted {
             facets,
+            sheet: k >= solids,
             diagonal: own.diagonal,
             tol: own.exact(),
             on_rel,
@@ -664,16 +670,16 @@ pub fn solid(mesh: &Mesh, painted: &Painted, bodies: &[BodyPainted], watch: &Wat
     if bodies.is_empty() {
         return super::brep::build_watched(mesh, painted, watch).map(|b| (b, None));
     }
-    match super::brep::build_apart(painted, &to_build(bodies), watch) {
+    match super::brep::build_apart(painted, &to_build(mesh, bodies), watch) {
         Ok(b) => Ok((b, None)),
         Err(Error::Refused(why)) => super::brep::build_watched(mesh, painted, watch).map(|b| (b, Some(why))),
         Err(e) => Err(e),
     }
 }
 
-/// The bodies painted apart, each to be built on its own.
-fn to_build(bodies: &[BodyPainted]) -> Vec<Apart<'_>> {
-    bodies.iter().map(|b| Apart { mesh: &b.mesh, facets: &b.facets, groups: b.groups.clone() }).collect()
+/// The bodies painted apart, each to be built on its own: those of `mesh`.
+fn to_build<'a>(mesh: &'a Mesh, bodies: &'a [BodyPainted]) -> Vec<Apart<'a>> {
+    bodies.iter().map(|b| Apart { mesh: &b.mesh, facets: &b.facets, sheet: b.sheet.then_some(mesh), groups: b.groups.clone() }).collect()
 }
 
 /// [`solid`], checked, as step 8 of the flow, "B-rep check": the solid built and judged in memory round by round,
@@ -696,7 +702,7 @@ pub fn solid_checked(
     let built = if bodies.is_empty() {
         super::brep::build_checked(mesh, painted, &check, watch).map(|(b, c)| (b, None, c))
     } else {
-        match super::brep::build_apart_checked(painted, &to_build(bodies), &check, watch) {
+        match super::brep::build_apart_checked(painted, &to_build(mesh, bodies), &check, watch) {
             Ok((b, c)) => Ok((b, None, c)),
             Err(Error::Refused(why)) => super::brep::build_checked(mesh, painted, &check, watch).map(|(b, c)| (b, Some(why), c)),
             Err(e) => Err(e),
@@ -732,7 +738,7 @@ pub fn solids_checked(u: &Untessellated, budget: f64, watch: &Watch) -> Result<V
     let step = watch.begin("8", "B-rep check");
     let check = Check::new(budget, "8");
     let mut apart: &[BodyPainted] = &u.bodies;
-    let mut built = match super::brep::build_each_checked(&u.painted, &to_build(apart), &check, watch) {
+    let mut built = match super::brep::build_each_checked(&u.painted, &to_build(&u.mesh, apart), &check, watch) {
         Err(Error::Refused(_)) => Vec::new(),
         built => built?,
     };
@@ -1254,15 +1260,13 @@ mod tests {
     }
 
     /// What is not a solid of several bodies is painted whole, asked or not: a cube, a cube with a cavity (two
-    /// pieces, one body), and two cubes one of which has a facet missing (no solid).
+    /// pieces, one body), and two cubes each with a facet missing (no solid).
     #[test]
     fn one_body_or_no_solid_is_painted_whole_whatever_is_asked() {
         let mut hollow = cube_at([0.0; 3], 3.0, false);
         hollow.extend(cube_at([1.0; 3], 1.0, true));
-        let mut open = cube_at([0.0; 3], 1.0, false);
-        open.truncate(9 * 11);
-        open.extend(cube_at([5.0, 0.0, 0.0], 1.0, false));
-        for (name, p) in [("a cube", cube_at([0.0; 3], 1.0, false)), ("a cavity", hollow), ("an open cube and a whole one", open)] {
+        let open = || [cube_at([0.0; 3], 1.0, false)[9..].to_vec(), cube_at([5.0, 0.0, 0.0], 1.0, false)[9..].to_vec()].concat();
+        for (name, p) in [("a cube", cube_at([0.0; 3], 1.0, false)), ("a cavity", hollow), ("two open cubes", open())] {
             let paint = |bodies: bool| {
                 untessellate(Mesh::new(p.clone()).unwrap(), &Options { bodies, flow: FLOWS[0], ..Options::default() }, &Watch::none()).unwrap()
             };
@@ -1273,16 +1277,25 @@ mod tests {
             let tris = |u: &Untessellated| u.painted.groups.iter().map(|g| g.tris.clone()).collect::<Vec<_>>();
             assert_eq!(tris(&asked), tris(&plain), "{name}");
         }
-        // a solid asked for too: the cavity's mesh is one (told with its bodies, not checked again), the open one none
+        // a solid asked for too: the cavity's mesh is one (told with its bodies, not checked again), the open ones none
         let solid = Options { bodies: true, solid: true, flow: FLOWS[0], ..Options::default() };
         let mut hollow = cube_at([0.0; 3], 3.0, false);
         hollow.extend(cube_at([1.0; 3], 1.0, true));
         assert!(untessellate(Mesh::new(hollow).unwrap(), &solid, &Watch::none()).is_ok());
-        let mut open = cube_at([0.0; 3], 1.0, false);
-        open.truncate(9 * 11);
-        open.extend(cube_at([5.0, 0.0, 0.0], 1.0, false));
-        let refused = untessellate(Mesh::new(open).unwrap(), &solid, &Watch::none()).err();
+        let refused = untessellate(Mesh::new(open()).unwrap(), &solid, &Watch::none()).err();
         assert!(matches!(&refused, Some(Error::Refused(why)) if why.starts_with("no solid: ")), "{refused:?}");
+    }
+
+    /// A long plate on an edge of a small cube wound inside out: the mesh pairs the plate's facets with the cube's there, and
+    /// each is painted as the part it is all the same, the cube by its own size and not the plate's.
+    #[test]
+    fn a_sheet_on_an_edge_of_a_body_is_painted_apart_from_it() {
+        let mut p = cube_at([0.0; 3], 1.0, true);
+        let [a, b, c, d] = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 0.0, 101.0], [0.0, 0.0, 101.0]];
+        p.extend([a, b, c, a, c, d].concat());
+        let done = untessellate(Mesh::new(p).unwrap(), &Options { bodies: true, flow: FLOWS[0], ..Options::default() }, &Watch::none()).unwrap();
+        assert_eq!(done.bodies.len(), 2);
+        assert!(done.bodies[0].mesh.exact() < 0.1 * done.mesh.exact());
     }
 
     /// A small body whose facets alone are no solid by its own size's measure (a corner of one facet off the others'

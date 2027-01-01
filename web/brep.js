@@ -50,6 +50,10 @@ export function foundSaid(i, noted = false) {
   return of.map((c) => (noted ? c.says : `${c.says}: ${c.all > 1 ? 'the largest ' : ''}${c.at[0]?.text ?? ''}`));
 }
 
+// the open sheets beside the solid's bodies, which are no solids (the info's `sheets`, a line each), at the end of a line
+// that tells of the solid: '' of none
+export const sheetsSaid = (i) => (i?.sheets ?? []).map((t) => `; ${t}`).join('');
+
 export function brepState(d) {
   const { $, S, scene, camera, controls, wideSegments, cloudPoints, DISC, groupOf, borderOf, keptRun, solidBuild, status, escHtml, fmt, showSurfaces, fixInEdit, lab, partSize, wideLines } = d;
   const colour = (c) => new THREE.Color(c);
@@ -496,8 +500,9 @@ export function brepState(d) {
     const box = (level, sign, title, text) => `<div class="brep-verdict ${level}"><b>${sign} ${title}</b>${text ? `<div>${escHtml(text)}</div>` : ''}</div>`;
     if (Z.error) return box('error', '✕', 'No solid', Z.error);
     const i = Z.info, back = (i.readBack ?? `not read back (${i.readBackError})`).replace(/\s*\n\s*/g, '; ');
-    if (i.blockers?.length) return box('error', '✕', 'Not a valid solid', `${i.blockers.join('; ')}. Read back: ${back}`);
-    if (i.readBack == null || !i.closed) return box('warn', '⚠', 'Not confirmed as a valid solid', back);
+    if (i.blockers?.length) return box('error', '✕', 'Not a valid solid', `${i.blockers.join('; ')}. Read back: ${back}${sheetsSaid(i)}`);
+    if (i.readBack == null || !i.closed) return box('warn', '⚠', 'Not confirmed as a valid solid', `${back}${sheetsSaid(i)}`);
+    if (i.sheets?.length) return box('warn', '⚠', 'Valid solid, with open sheets beside it', `${i.sheets.map(capital).join('; ')}. Read back: ${back}`);
     return box('ok', '✓', 'Valid solid', back);
   }
   // what the marker framed or clicked is, under its row

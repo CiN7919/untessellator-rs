@@ -2,9 +2,9 @@
 //! of that makes it no valid solid, each a reason in a line. The command line and the page both take it, so that
 //! they cannot disagree on a file.
 //!
-//! A file is refused when it does not read back as a solid (no body, a body not closed), when its vertices or edges
-//! lie off their curves or faces by more than the file's own tolerance, when the writer had to leave part of the
-//! solid out, or when its checks find a defect that fails a solid. What is only noted is not held against it: faces
+//! A file is refused when it does not read back as a solid (no body, a body not closed that is no open sheet), when its
+//! vertices or edges lie off their curves or faces by more than the file's own tolerance, when the writer had to leave
+//! part of the solid out, or when its checks find a defect that fails a solid. What is only noted is not held against it: faces
 //! demoted to facets, the kinds of defect the checks note, a volume not measured, edges not measured against their
 //! faces, loops not judged.
 

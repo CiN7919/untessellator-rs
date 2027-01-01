@@ -16,7 +16,7 @@ mod judge;
 mod measure;
 mod read;
 
-pub use blame::as_facets;
+pub use blame::{as_facets, bodies_said};
 pub use checks::{Checks, Defect, DefectKind, check, check_at, mesh_crosses};
 pub use judge::{Verdict, judge};
 pub use measure::{BodyMeasure, Measure, edge_points, measure};
@@ -195,9 +195,15 @@ fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams, Omitted, Re
             sh.push(af);
         }
     }
-    // each body: its outer shell, its voids, and the solid
-    let mut solids = Vec::with_capacity(laid.solids.len());
+    // each body: its outer shell, its voids, and the solid; or the surface an open sheet is
+    let (mut solids, mut sheets) = (Vec::with_capacity(laid.solids.len()), Vec::new());
     for (outer, voids) in &laid.solids {
+        if brep.shells.get(*outer).is_some_and(|sh| sh.open.is_some()) {
+            let faces = shells.get(*outer).map_or(&[][..], Vec::as_slice);
+            let shell = w.add(format_args!("OPEN_SHELL('',({}))", joined(faces.iter().map(|&f| Ref(f)), ",")));
+            sheets.push(Ref(w.add(format_args!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"))));
+            continue;
+        }
         let closed = |w: &mut Step, s: usize| {
             let faces = shells.get(s).map_or(&[][..], Vec::as_slice);
             w.add(format_args!("CLOSED_SHELL('',({}))", joined(faces.iter().map(|&f| Ref(f)), ",")))
@@ -216,7 +222,7 @@ fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams, Omitted, Re
             w.add(format_args!("BREP_WITH_VOIDS('',#{outer},({}))", joined(&voids, ",")))
         }));
     }
-    w.footer(ctx, &solids);
+    w.footer(ctx, &solids, &sheets);
     (w.text, laid.seams(), laid.omitted, records)
 }
 
@@ -298,13 +304,22 @@ impl Step {
         ctx
     }
 
-    fn footer(&mut self, ctx: usize, solids: &[Ref]) {
+    /// The product's shape: the solids in a representation of their own, the open sheets in another (an advanced B-rep
+    /// one holds solids alone), the two related. Without sheets, or of sheets alone, the one is the product's.
+    fn footer(&mut self, ctx: usize, solids: &[Ref], sheets: &[Ref]) {
         let origin = self.placement(&Frame::new([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
-        // the solids and the placement; with no solid, the placement alone
-        let items = joined(solids.iter().map(|s| s.to_string()).chain(std::iter::once(format!("#{origin}"))), ",");
-        let rep = self.add(format_args!("ADVANCED_BREP_SHAPE_REPRESENTATION('',({items}),#{ctx})"));
+        // the bodies and the placement; with no body, the placement alone
+        let items = |of: &[Ref]| joined(of.iter().map(|s| s.to_string()).chain(std::iter::once(format!("#{origin}"))), ",");
         let pds = self.pds;
-        self.add(format_args!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
+        let brep = (!solids.is_empty() || sheets.is_empty())
+            .then(|| self.add(format_args!("ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#{ctx})", items(solids))));
+        let surfaces = (!sheets.is_empty()).then(|| self.add(format_args!("MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',({}),#{ctx})", items(sheets))));
+        if let Some(rep) = brep.or(surfaces) {
+            self.add(format_args!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
+        }
+        if let (Some(rep), Some(surfaces)) = (brep, surfaces) {
+            self.add(format_args!("SHAPE_REPRESENTATION_RELATIONSHIP('','',#{rep},#{surfaces})"));
+        }
         self.text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
     }
 

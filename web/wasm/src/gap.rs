@@ -5,7 +5,8 @@
 //!
 //! For the numbers, each facet's gap is measured along the facet's own normal (the height of the surface over the
 //! facet), integrated over the facet: summed over a face's facets, the volume between them and the surface. What the
-//! faces' borders add or take where two surfaces meet off the mesh's edge is not in it. For the drawing, each facet
+//! faces' borders add or take where two surfaces meet off the mesh's edge is not in it. An open sheet beside the bodies
+//! encloses nothing, so its facets have no gap either. For the drawing, each facet
 //! gives the vector from points of it to the nearest of the surface (the same from both the facets sharing an edge).
 
 use super::manual::num;
@@ -76,7 +77,7 @@ impl Basis {
     }
 }
 
-/// The basis of the solid `b`, built from `painted`.
+/// The basis of the solid `b`, built from `painted`: of its bodies, the open sheets beside them having no volume.
 pub fn basis(b: &Brep, painted: &Painted) -> Basis {
     let mut entry = vec![u32::MAX; b.faces.len()];
     let mut faces = Vec::new();
@@ -84,7 +85,7 @@ pub fn basis(b: &Brep, painted: &Painted) -> Basis {
     // each patch face's surface, made once from the face's numbers
     let mut made: Vec<Option<Arc<Nurbs>>> = vec![None; b.faces.len()];
     let shape = |f: usize, made: &mut Vec<Option<Arc<Nurbs>>>| -> Option<Shape> {
-        let face = b.faces.get(f)?;
+        let face = b.faces.get(f).filter(|face| b.shells.get(face.shell).is_none_or(|s| s.open.is_none()))?;
         if let Some(s) = face.fit {
             return Some(Shape::Fitted(s));
         }
@@ -95,7 +96,7 @@ pub fn basis(b: &Brep, painted: &Painted) -> Basis {
         made[f].clone().map(Shape::Patch)
     };
     for (t, &f) in b.facet_face.iter().enumerate() {
-        // a face on a fitted surface or a patch; a facet face has no gap
+        // a body's face on a fitted surface or a patch; a facet face has no gap
         let Some((face, surface)) = shape(f, &mut made).and_then(|s| b.faces.get(f).map(|face| (face, s))) else {
             of.push(u32::MAX);
             continue;
@@ -396,6 +397,42 @@ mod tests {
         let mid = first + 16 * 2;
         assert!((f(mid + 12) - sag(outer)).abs() <= 1e-6, "{}", f(mid + 12));
         assert!(((f(mid).powi(2) + f(mid + 4).powi(2) + f(mid + 8).powi(2)).sqrt() - sag(outer)).abs() <= 1e-6);
+    }
+
+    /// A half pipe beside a ring is an open sheet and encloses nothing: none of its facets has a gap, and the gaps told are
+    /// the ring's alone, face for face and in all.
+    #[test]
+    fn an_open_sheet_beside_a_body_has_no_gaps() {
+        let (outer, inner, h, n) = (10.0, 4.0, 3.0, 24);
+        let (mut p, mut labels) = ring(outer, inner, h, n);
+        let alone = Mesh::new(p.clone()).unwrap();
+        let (z, far) = ([0.0, 0.0, 1.0], [30.0, 0.0, 0.0]);
+        let mut surfaces = vec![
+            Some(Surface::Plane { origin: [0.0, 0.0, h], normal: z }),
+            Some(Surface::Plane { origin: [0.0; 3], normal: z }),
+            Some(Surface::Cylinder { axis: z, point: [0.0; 3], radius: outer }),
+            Some(Surface::Cylinder { axis: z, point: [0.0; 3], radius: inner }),
+        ];
+        let told = |mesh: &Mesh, painted: &Painted| {
+            let b = brep::build(mesh, painted).unwrap();
+            let (facets, _, info) = gaps_of(mesh, &basis(&b, painted)).unwrap();
+            (b.sheets(), facets, info)
+        };
+        let (_, facets, info) = told(&alone, &hand(&labels, &surfaces));
+        let at = |i: usize, z: f64| {
+            let a = PI * i as f64 / 12.0;
+            [far[0] + 5.0 * a.cos(), 5.0 * a.sin(), z]
+        };
+        for i in 0..12 {
+            let q = [at(i, 0.0), at(i + 1, 0.0), at(i + 1, h), at(i, h)];
+            p.extend([q[0], q[1], q[2], q[0], q[2], q[3]].concat());
+            labels.extend([4, 4]);
+        }
+        surfaces.push(Some(Surface::Cylinder { axis: z, point: far, radius: 5.0 }));
+        let (sheets, beside, both) = told(&Mesh::new(p).unwrap(), &hand(&labels, &surfaces));
+        assert_eq!(sheets, 1);
+        assert_eq!(beside, [facets, [0xff; 4].repeat(24)].concat());
+        assert_eq!(both, info);
     }
 
     /// The points drawn before facet `t`'s: three a plane's facet (groups 0 and 1), fifteen a wall's.

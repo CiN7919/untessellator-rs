@@ -30,8 +30,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   from it as the command line's `--solid` builds it, the B-rep check giving up at most `percent` of the mesh's area (0
   to 100, as `--brep-check-budget`; another value, not a finite number in that range, is refused with an error, not
   clamped; `check_budget()` gives the default, `brep::CHECK_BUDGET` in percent, which the worker passes where the page
-  sets none), its STEP text in `step_*` and the info (the solid's counts, the read-back
-  summary, `blockers`: what makes the file no valid solid by the command line's verdict, `step::judge`, a line each,
+  sets none), its STEP text in `step_*` and the info (the solid's counts, `sheets`: the open sheets beside its
+  bodies, a line each, which the page shows as a warning, the read-back summary,
+  `blockers`: what makes the file no valid solid by the command line's verdict, `step::judge`, a line each,
   empty for a file to download, and `checks`: the checks' summary, null where not read back; the text is there with
   blockers too), and `found`: what the checks found, located (a kind each: `name`, `fails`, `warns`, `all` its count, `says`, and
   `at`, the largest 200, each with its `text`, point `p` and the solid's `faces` there; tangent edges and faces with no
@@ -63,7 +64,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     volumes to compare: `meshVolume` (the mesh's, as the builder closed it) and `volume` (the solid's, read back; null
     where not measured), and `check`, what the B-rep check did (the solid is built as `--solid` builds it, checked:
     `pipeline::solid_checked`): `rounds`, `givenUp` the faces it gave up, `area` their share of the mesh's area,
-    `ended` ("clean": the solid valid; "budget": the next face would pass the share it may give up; "nothing": no face
+    `ended` ("clean": the solid valid, and on its mesh; "budget": the next face would pass the share it may give up; "nothing": no face
     blamed left to give up; "refused": a round refused), `kept` (what it did is in the solid: the faces given up, or the finer tolerance it states; false, the solid
     is the one first built, as unchecked) and `kinds` (the kinds of defects the faces kept given up were blamed for);
     `budget`, the share of the area it could give up, and `budgetDefault` (`brep::CHECK_BUDGET`), both in percent. The rounds are

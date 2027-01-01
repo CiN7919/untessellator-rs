@@ -5,7 +5,8 @@
 //! `ci/status.sh --update` rewrites them.
 //!
 //! The columns:
-//! - `step`: `clean` (written, nothing to warn of), `warning` (written; a modeller may refuse a face, or the solid leaves the mesh), `invalid` (no
+//! - `step`: `clean` (written, nothing to warn of), `warning` (written; a modeller may refuse a face, the solid leaves the mesh, or the file has an
+//!   open sheet beside its solids), `invalid` (no
 //!   valid solid: the command line does not write it), `error` (no solid was built), `skipped` (ci/hints.tsv).
 //! - `faces`: the original STEP's faces found whole in the solid, of all it has (as main.rs labels them: `faces`):
 //!   one face of the painting holds 90% of its area, counting only the facets the solid has on a surface. A solid of
@@ -15,7 +16,7 @@
 //!     and their share of the mesh's area. Not told where giving some up did not repair the file (they are put back
 //!     then), nor are the faces the builder leaves as facets by itself.
 //!   - the kinds of defect that fail the solid or warn of it, by the checks' names, and the reasons that are no check's
-//!     (`others`, and `corner-off-mesh`, `edge-off-mesh`: Brep::off_mesh); for an error, its kind. What the checks only
+//!     (`others`, `open-sheet`, and `corner-off-mesh`, `edge-off-mesh`: Brep::off_mesh); for an error, its kind. What the checks only
 //!     note is left out.
 
 use super::*;
@@ -73,7 +74,7 @@ fn others(v: &Verdict, omitted: &Omitted) -> BTreeSet<String> {
     if let Some(m) = &v.measure {
         if m.bodies.is_empty() {
             add("no-body");
-        } else if m.bodies.iter().any(|b| !b.closed) {
+        } else if m.bodies.iter().any(|b| !b.closed && !b.sheet) || m.bodies.iter().all(|b| b.sheet) {
             add("open-body");
         }
     }
@@ -134,6 +135,10 @@ fn status_of(dir: &Path, tol: Option<f64>) -> Result<Status, String> {
     let mut diag = others(&verdict, &omitted);
     let kinds = verdict.checks.as_ref().map(|c| c.counts()).unwrap_or_default();
     diag.extend(kinds.keys().filter(|k| k.fails() || k.warns()).map(|k| k.name().to_string()));
+    // an open sheet beside the solids: a warning, as the command line tells it, and the file is valid with it
+    if verdict.measure.iter().flat_map(|m| &m.bodies).any(|b| b.sheet) {
+        diag.insert("open-sheet".to_string());
+    }
     // the solid's corners and edges off the mesh: a warning, as the file is valid with them
     match b.off_mesh(&done.mesh, &watch) {
         Ok(off) => diag.extend(off.iter().map(|o| o.what.name().to_string())),

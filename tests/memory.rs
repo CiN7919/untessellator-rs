@@ -408,6 +408,21 @@ fn a_solid_merging_its_facet_vertices_is_counted() {
     }
 }
 
+/// Open sheets beside a box and on it (brep::bodies_watched, brep::build_watched), and a mesh whose search for them goes on
+/// to its limit: the ledger follows the heap, and below its peak they stop over the quota.
+#[test]
+fn a_solid_with_open_sheets_is_counted() {
+    let _alone = alone();
+    for (name, m) in common::gridded::sheets_beside() {
+        solid_is_counted(&format!("{name} told"), &|w| brep::bodies_watched(&m, w).map(|b| format!("{:?}", b.of)));
+    }
+    let [(name, m), _] = common::gridded::sheets_beside();
+    let painted = common::gridded::unpainted(&m);
+    solid_is_counted(name, &|w| brep::build_watched(&m, &painted, w).map(|b| format!("{} {}", b.sheets(), b.faces.len())));
+    let m = common::gridded::every_triangle(40);
+    solid_is_counted("every triangle of 40 points", &|w| brep::bodies_watched(&m, w).map(|b| format!("{:?}", b.refused)));
+}
+
 /// A solid checked as it is built (brep::build_checked, a judge blaming one face on a surface each round), the
 /// solid of a round kept beside the next: its ledger follows the heap, at its peak it gives what it gives with no
 /// quota, and below it it stops over the quota.

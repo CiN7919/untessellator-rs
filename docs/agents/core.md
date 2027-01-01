@@ -53,7 +53,7 @@ A workspace (see README, Crates); keep each to its part:
   With `pipeline::Options::extrusions` (off by default) the faces that are linear extrusions are read before it
   (`painting::extrusions`, `painting/extruded_ng.rs`, step `4.0`; RFC 0007, section 8) and their facets held.
 - `pipeline::Options::bodies` (off by default; the CLI's `--bodies`): a solid of several bodies (`brep::bodies`,
-  asked only of a mesh not in one piece, `brep::in_one_piece`) is painted body by body, each body's facets a mesh of
+  asked only of a mesh not in one piece, `brep::in_one_piece`: a walk over its facets, and no edge of more than two) is painted body by body, each body's facets a mesh of
   their own through steps 1 to 6 (step 0 and its `0.1`.. round them), then the paintings joined into one of the
   whole mesh (step 7): its tolerance the widest of the bodies', its `Deviation` the bodies' own put together (× each
   body's own diagonal), not measured again. `Untessellated::bodies` says where each body lies in it and what it was
@@ -68,6 +68,20 @@ A workspace (see README, Crates); keep each to its part:
   takes one body at a time `pipeline::solids_checked` leaves them apart (`brep::build_each_checked`): each checked and
   repaired whatever comes of the others, at its own tolerance; a body refused alone, the whole's solid is taken apart
   (`Brep::into_bodies`, `brep/split.rs`).
+- Open sheets (`brep/sheet.rs`): where the whole mesh is no solid, `topology` asks `sheet::sheets` which facets to leave
+  out so that every edge of the rest is closed (the least area; patches joined across the edges of two facets, each
+  independent group of uneven edges searched on its own, `PARTING_LOOKS` the most it looks at, past which the mesh is
+  refused), then lays out the bodies and the sheets apart and puts them together, the sheets last (`Shell::open`,
+  `Brep::sheets`, `Bodies::sheets`, `Solidity::bodies` without them). A sheet is laid out as a closed shell is, its back
+  sewn on along the border: the back's facets make no face (`On::Nothing`). Its border's corners are where its points
+  turn or go from one line or arc to another (`sheet::bends`). Nothing closed, an edge that just two facets meet at and
+  run the same way, or a sheet that is a cracked body (`Sheets::cracked`: the two ways its border runs lie beside each
+  other, told by the area it runs round, and where that is none by how far each side is from the nearest that runs the
+  other way, `between`, as a slit sleeve's ends run round nothing too) or has its border where a facet left out as a
+  repeat leaves it (`Sheets::torn`): refused as before. Built apart, a sheet whose own, finer weld does not join it as
+  the whole mesh's did (`Sheets::apart`) is refused, so the mesh is built whole, as with a body that comes open so. The
+  checks ask of a sheet what they ask of a body but for being closed; the bodies and the sheets each have the budget of
+  their own facets' area, and what was given up is kept of both, where both are valid, or of neither (`all_or_nothing`).
 - The B-rep check, step 8 (`pipeline::solid_checked`, the CLI's default with `--solid` and the web page's solid;
   `--no-brep-check` calls `pipeline::solid`): the builder (`brep::build_checked`, `build_apart_checked`) judges each round's solid
   in memory by `brep::Check::new` (`solid::judge`, `&Brep` to `brep::Judged`: blames of tiers of face indices, kind,
@@ -77,14 +91,16 @@ A workspace (see README, Crates); keep each to its part:
   `8.1`.. are its rounds. Before any give-up, a refused solid with edges shorter than its tolerance is judged again
   stating a finer one, under the shortest (`finer`, which asks the vertices of each of a face's loops against those of its
   others too; its edges are followed at many more points, so only where the quota leaves the memory, `Watch::if_it_fits`), and kept if valid (`Checked::kept`, nothing given up); not of
-  bodies built apart, put together at the widest of theirs. What is off the mesh (`brep/off_mesh.rs`) is blamed by the
+  bodies built apart, put together at the widest of theirs. What is off the mesh (`brep/off_mesh.rs`, by a tree of its
+  facets' boxes, `brep/nearest.rs`) is blamed by the
   builder itself, whatever the judge says: first and alone in its round; a solid the judge finds valid that cannot be
   brought onto the mesh is kept (the first such). The caller writes the finished solid's file, reads it back
   and checks it once (`step::judge`), whatever the rounds found. It ends clean, with nothing to give up, refused, stopped, or at the budget
   (`CHECK_BUDGET`, the given-up mesh area over the mesh's, per body built apart; the give-up that would pass it not
-  made). All or nothing: unless clean, the solid returned is the first round's (`Checked::kept` false), byte for
-  byte the unchecked build's; bodies built apart are built again unchecked unless all are clean. `brep::Checked`
-  says rounds, faces given up, area share, why it ended (`Ended`) and whether they are kept. Its arrays are counted
+  made). All or nothing: unless valid, the solid returned is the first round's (`Checked::kept` false), byte for
+  byte the unchecked build's; bodies built apart are built again unchecked where one is repaired and another not valid.
+  `brep::Checked` says rounds, faces given up, area share, why it ended (`Ended`), whether the solid is valid (it may be and
+  not end clean: still off its mesh) and whether what was done is kept. Its arrays are counted
   as "the solid's check" (the first round's solid kept beside the rounds after).
 - The solid's builder (`brep.rs`, `build_stepped`) reshapes only its own welded copy of the facets (`tv`, with `src`
   back to the mesh's facets): slivers split (`split_slivers`), and, round by round with the layout, vertices of facet

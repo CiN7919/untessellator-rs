@@ -128,8 +128,15 @@ fn a_gap_alone_blames_the_face_it_is_at() {
     let (top, on) = faces(&b);
     let at = |face: usize, gap: f64| {
         let Part::Face(f) = face_part(&w, face) else { panic!("a face") };
-        let body =
-            BodyGaps { closed: true, open_edges: 0, vertex_gap: 0.0, edge_gap: gap, edge_gap_at: Some((Some(0), f, [1.0, 2.0, 3.0])), unmeasured: 0 };
+        let body = BodyGaps {
+            closed: true,
+            whole: true,
+            open_edges: 0,
+            vertex_gap: 0.0,
+            edge_gap: gap,
+            edge_gap_at: Some((Some(0), f, [1.0, 2.0, 3.0])),
+            unmeasured: 0,
+        };
         blame_gaps(&Gaps { tolerance: 1e-6, bodies: vec![body] }, &w, &b, &Watch::none())
     };
     let own = at(on[0], 2e-6);

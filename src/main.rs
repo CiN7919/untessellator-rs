@@ -47,8 +47,9 @@ Options:
                     past the file's tolerance, and what its checks find. A file that is no valid solid (not read
                     back, a body not closed, a gap past its tolerance, part of the solid left out, a defect its
                     checks fail) is not written: the rest is, the reasons are said, and the exit code is 4. A mesh
-                    that is no solid (open, not manifold, a body enclosing no volume) is refused first, before
-                    painting, its defects counted, and nothing is written. The solid is checked as it is built
+                    that is no solid (nothing closed in it, not manifold, a body enclosing no volume) is refused
+                    first, before painting, its defects counted, and nothing is written. Open sheets beside its
+                    bodies are open shells of their own, told in a warning. The solid is checked as it is built
                     (the B-rep check), as its file would read back. Refused with edges shorter than its
                     tolerance, it states a finer one where that makes it valid. Otherwise the faces on surfaces at
                     its defects are given up (left as facets) and it is built again, round by round, while the
@@ -564,7 +565,7 @@ fn run(
             let curves = b.curve_counts();
             eprintln!(
                 "solid: {}, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines){}",
-                if b.bodies == 1 { "1 body".to_string() } else { format!("{} bodies", b.bodies) },
+                untessellator::step::bodies_said(&b),
                 b.surface_faces(),
                 b.facet_faces(),
                 untessellator::step::as_facets(&b.demotions, check),
