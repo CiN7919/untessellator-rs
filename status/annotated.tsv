@@ -1,6 +1,6 @@
 # What `untessellator --solid` makes of the annotated set's parts (those whose original faces are all analytic).
 # Written by ci/status.sh --update; the columns are explained in tests/gallery/status.rs.
-# 630 parts: 531 clean, 54 warning, 20 invalid, 23 error, 2 skipped; 66486 of 70532 original faces whole; 1315 given up, in 60 parts
+# 630 parts: 531 clean, 55 warning, 19 invalid, 23 error, 2 skipped; 66486 of 70532 original faces whole; 1315 given up, in 60 parts
 part	step	faces	comment
 00000002_001	clean	37/44	2 given up (8.91%)
 00000005_000	clean	60/60	-
@@ -368,7 +368,7 @@ part	step	faces	comment
 00000701_000	warning	43/53	6 given up (0.54%), edges-overlap, loop-thin
 00000704_000	clean	18/18	-
 00000705_001	clean	28/28	-
-00000706_002	invalid	63/66	edges-overlap, off-tolerance
+00000706_002	warning	63/66	edges-overlap
 00000707_003	clean	16/16	-
 00000709_005	clean	4/4	-
 00000710_006	clean	9/13	-
