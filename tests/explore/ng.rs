@@ -521,3 +521,21 @@ fn ng_reads_a_round_between_two_flats_whole_wherever_the_walks_begin() {
         assert_eq!(got, want, "wall {wall}");
     }
 }
+
+/// A round wall of a quarter turn that runs on into a flat one. All the corners lie on a torus whose tube is wider than the
+/// circle it is carried round, too, and the flat wall's facets run right over the point it comes to on its axis: no face is
+/// smooth there, so the loop walks those facets again, and finds the cylinder and the plane.
+#[test]
+fn the_loop_leaves_no_torus_with_a_point_among_its_facets() {
+    use untessellator::painting::surfaces_ng;
+    for long in [0.6, 0.7, 0.8] {
+        let [a, b, c, d] = [[0.0, 1.0, 0.0], [-long, 1.0, 0.0], [-long, 1.0, 0.3], [0.0, 1.0, 0.3]];
+        let flat = shapes::Soup([a, b, c, a, c, d].as_flattened().to_vec());
+        let soup = shapes::cylinder(1.0, 0.3, 1, 0.0, 90.0, 8).and(&flat);
+        for (placed, soup) in [("as made", soup.clone()), ("turned", soup.turned(33.0).moved([3.0, -2.0, 5.0]))] {
+            let regions = surfaces_ng(&soup.mesh(), FaceTol::Chord, ExplorerNg::default(), &Watch::none()).unwrap();
+            let found: Vec<_> = regions.iter().map(|v| (v.surface.kind(), v.support.len())).collect();
+            assert_eq!(found, [(Kind::Cylinder, 16), (Kind::Plane, 2)], "{long} long, {placed}");
+        }
+    }
+}

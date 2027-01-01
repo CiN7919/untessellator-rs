@@ -541,6 +541,7 @@ export async function start(ctx) {
       case 11: return yes
         ? `${name(e.a)} competes not: an edge midpoint of a facet of it lies ${x(p)} off it past the sag its chord has on it, more than the face tolerance read from the bends, ${x(q)}.`
         : `${name(e.a)} competes not: a facet of it lies ${x(p)} off it at its farthest point (a corner or an edge midpoint), past the face tolerance ${x(q)}.`;
+      case 12: return `${name(e.a)} competes not: its tube is wider than the circle it is carried round, so it comes to a point on its axis, and the axis runs through one of its facets.`;
       default: return `step ${e.sub}`;
     }
   }

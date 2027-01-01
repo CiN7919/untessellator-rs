@@ -11,7 +11,8 @@
 //! alone above all, fits them perfectly whatever they are of: any region that tells its own may claim them, a plane too,
 //! where they bend from it as its surface does (told). They go in connected parts, each only where the two regions'
 //! outlines are together no rougher for it and the region it leaves stays in as many pieces. A facet only
-//! ever goes to a surface that curves more, so the claims end.
+//! ever goes to a surface that curves more, so the claims end. None goes to a torus that would come to a point on it
+//! (pointed_ng.rs).
 
 use super::super::geom::{norm, sub};
 use super::super::hashing::HashSet;
@@ -23,6 +24,7 @@ use super::super::watch::{Error, Watch};
 use super::bend_ng::{bend, side, turned_by_rounding};
 use super::loop_ng::region_tol;
 use super::outline_ng::roughness;
+use super::pointed_ng::pointed_on;
 use super::spread_ng::free_parameters;
 use super::{BEND_MAX, Barriers, Region};
 
@@ -71,19 +73,22 @@ enum Asks {
     Held,
 }
 
-/// Whether region `claimer` may hold facet `t` beside its facet `from`: on its surface to its tolerance, and on the side
-/// `from` lies on.
+/// Whether region `claimer` may hold facet `t` beside its facet `from`: on its surface to its tolerance, on the side
+/// `from` lies on, and the surface smooth there (pointed_on).
 fn may_hold(t: usize, from: usize, claimer: &Region, mesh: &Mesh) -> bool {
-    corner_dist(t, mesh, &claimer.surface) <= claimer.tol && side(t, mesh, &claimer.surface) * side(from, mesh, &claimer.surface) >= 0
+    corner_dist(t, mesh, &claimer.surface) <= claimer.tol
+        && side(t, mesh, &claimer.surface) * side(from, mesh, &claimer.surface) >= 0
+        && !pointed_on(&claimer.surface, t, mesh)
 }
 
 /// Whether facet `t`, of a region that does not tell its surface (told), is of `claimer`'s: on it to the mesh's own
 /// tolerance, on the side the claimer's facet `from` lies on, and bent from that as it is, or, `sides` of its own two or
 /// more on the claimer's facets, a notch in it, bent smoothly. A needle's facing says nothing (needle): it may stand up on
-/// the surface or lie folded over.
+/// the surface or lie folded over. The surface is smooth there, too (pointed_on).
 fn of_surface(t: usize, from: usize, sides: usize, claimer: &Region, mesh: &Mesh) -> bool {
     let smooth = || mesh.adjacency[t].iter().any(|e| e.neighbor == from && e.angle <= BEND_MAX);
     corner_dist(t, mesh, &claimer.surface) <= mesh.exact()
+        && !pointed_on(&claimer.surface, t, mesh)
         && (needle(t, mesh) || (smooth() && may_hold(t, from, claimer, mesh) && (sides >= 2 || bend(from, t, mesh, &claimer.surface).as_surface())))
 }
 

@@ -441,6 +441,7 @@ fn deciding(step: &Deciding, lists: &mut Vec<u32>) -> Rec {
         Deciding::NoWinner { facets } => (10, NONE, 0, n32(facets), [0.0; 6]),
         // b: past its chord's own sag; how far it strays, the face tolerance
         Deciding::FaceOff { id, most, limit, past_sag } => (11, n32(id), flag(past_sag), 0, [most, limit, 0.0, 0.0, 0.0, 0.0]),
+        Deciding::Pointed { id } => (12, n32(id), 0, 0, [0.0; 6]),
     };
     let d = n32(lists.len());
     for x in numbers {

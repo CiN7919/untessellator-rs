@@ -11,6 +11,7 @@ use super::super::measurements::{CHORD_LEAN_SLACK, CHORD_SAG_MARGIN, chord_sag, 
 use super::super::steps::{Among, By, Change, ClearTest, Deciding, Held, Missed, Scouted, Sought};
 use super::bend_ng::{Autonoise, Bend, Lean, faces_along, faces_off, side, turned_by_rounding};
 use super::outline_ng::{Roughness, roughness};
+use super::pointed_ng::pointed;
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
 use super::spread_ng::{Spread, free_parameters};
 use super::*;
@@ -233,6 +234,30 @@ impl Explorer for ExplorerNg<'_> {
     }
 }
 
+impl ExplorerNg<'_> {
+    /// [`Explorer::explore`], where no torus that comes to a point on its own facets ([`pointed`]) competes.
+    pub(super) fn explore_smooth(&self, seed: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watch: &Watch) -> Explored {
+        if seed >= mesh.count {
+            return Explored::none();
+        }
+        let mut walk = Walk::new(seed, mesh, (!self.overlap).then_some(owner), self.barriers, face_tol, mesh.exact(), watch);
+        walk.smooth = true;
+        let (surface, facets) = walk.run();
+        Explored { surface, facets, cloud: Cloud::default() }
+    }
+
+    /// The cylinder or sphere that holds every one of `tris`, as closely as a walk asks it of the facets a surface begins
+    /// on, and as it asks it of the surfaces it compares (Walk::face_off): the one that lies nearer to them, the cylinder
+    /// where both lie as near. None: neither does.
+    pub(super) fn smooth_over(&self, tris: &[usize], mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watch: &Watch) -> Option<Surface> {
+        let walk = Walk::new(*tris.first()?, mesh, Some(owner), self.barriers, face_tol, mesh.exact(), watch);
+        let strays = |f: &Fitted| walk.face_off(&walk.lie_on(Lies::default(), &f.surface, tris)).is_some_and(|(most, limit, _)| most > limit);
+        let fits = [Kind::Cylinder, Kind::Sphere].into_iter().filter_map(|kind| walk.try_fit(kind, tris, None)).filter(|f| !strays(f));
+        // nearer than the mesh's rounding nothing is known
+        fits.min_by(|a, b| a.dev.max(mesh.rounding).total_cmp(&b.dev.max(mesh.rounding))).map(|f| f.surface)
+    }
+}
+
 /// A candidate of following: an open neighbour of a bin its surface holds.
 #[derive(Clone, Copy, Debug)]
 struct Near {
@@ -299,6 +324,8 @@ struct Walk<'a, 'w, 'b> {
     hyps: Vec<Hypothesis>,
     /// The widest any hold limit may be in this round, x the kind's tolerance (ROUND_WIDER).
     round_cap: f64,
+    /// Whether a torus that comes to a point on its own facets ([`pointed`]) competes not.
+    smooth: bool,
 }
 
 impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
@@ -312,7 +339,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         watch: &'w Watch<'b>,
     ) -> Self {
         let (scout, trials, births, hyps) = (Scout::default(), Default::default(), Default::default(), Vec::new());
-        Walk { seed, mesh, owner, barriers, face_tol, plane_tol, watch, scout, trials, births, hyps, round_cap: ROUND_WIDER }
+        Walk { seed, mesh, owner, barriers, face_tol, plane_tol, watch, scout, trials, births, hyps, round_cap: ROUND_WIDER, smooth: false }
     }
 
     fn tol(&self, kind: Kind) -> f64 {
@@ -1091,9 +1118,18 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// How hypothesis `h`'s bin lies off its surface, the facets that joined since it was last asked read now.
     fn lies(&self, h: &Hypothesis) -> Lies {
-        let mut l = h.lies.get();
-        for &u in self.watch.watched(h.bin.get(l.facets..).unwrap_or(&[])) {
-            let d = face_distances(u, self.mesh, &h.surface);
+        let l = self.lie_on(h.lies.get(), &h.surface, &h.bin);
+        // stopped: read in part, and the walk's result is none
+        if !self.watch.stopped() {
+            h.lies.set(l);
+        }
+        l
+    }
+
+    /// How the facets `tris` lie off `s`, read on from `l`, those of them read before.
+    fn lie_on(&self, mut l: Lies, s: &Surface, tris: &[usize]) -> Lies {
+        for &u in self.watch.watched(tris.get(l.facets..).unwrap_or(&[])) {
+            let d = face_distances(u, self.mesh, s);
             let corner = d[0].max(d[2]).max(d[4]);
             let face = d.into_iter().fold(0.0, f64::max);
             (l.corner, l.face, l.faces) = (l.corner.max(corner), l.face.max(face), l.faces + face);
@@ -1103,15 +1139,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                     let mid = d[2 * k + 1];
                     if mid > l.past_sag.max(f) {
                         let (a, b) = (self.mesh.corner(u, k), self.mesh.corner(u, (k + 1) % 3));
-                        l.past_sag = l.past_sag.max(mid - chord_sag(&h.surface, a, b, self.mesh.rounding));
+                        l.past_sag = l.past_sag.max(mid - chord_sag(s, a, b, self.mesh.rounding));
                     }
                 }
             }
             l.facets += 1;
-        }
-        // stopped: read in part, and the walk's result is none
-        if !self.watch.stopped() {
-            h.lies.set(l);
         }
         l
     }
@@ -1139,16 +1171,15 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         (l.faces / h.bin.len().max(1) as f64, l.face)
     }
 
-    /// How far hypothesis `i`'s facets stray from it past what the face tolerance lets a chord sag, and that tolerance
-    /// (painting::Settings::face_tol): with one given, a facet's farthest point (measurements::face_distance) against
-    /// it, at least the point tolerance; with the least read from the bends, an edge's midpoint past its chord's own sag
-    /// on the surface (measurements::chord_sag: a curve cut coarsely sags far, as it should) against that least (`true`:
-    /// so). None where each chord is held to its own sag alone.
-    fn face_off(&self, i: usize) -> Option<(f64, f64, bool)> {
-        let h = self.hyps.get(i)?;
+    /// How far facets that lie off a surface as `l` says stray from it past what the face tolerance lets a chord sag, and
+    /// that tolerance (painting::Settings::face_tol): with one given, a facet's farthest point
+    /// (measurements::face_distance) against it, at least the point tolerance; with the least read from the bends, an
+    /// edge's midpoint past its chord's own sag on the surface (measurements::chord_sag: a curve cut coarsely sags far,
+    /// as it should) against that least (`true`: so). None where each chord is held to its own sag alone.
+    fn face_off(&self, l: &Lies) -> Option<(f64, f64, bool)> {
         match self.face_tol {
-            FaceTol::Within(f) => Some((self.faces_of(i).1, f.max(self.mesh.exact()), false)),
-            FaceTol::ChordAtLeast(f) => Some((self.lies(h).past_sag, f, true)),
+            FaceTol::Within(f) => Some((l.face, f.max(self.mesh.exact()), false)),
+            FaceTol::ChordAtLeast(f) => Some((l.past_sag, f, true)),
             FaceTol::Chord => None,
         }
     }
@@ -1459,8 +1490,13 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 let Candidate { id, kind, proven, certainty, deviation, spread, face, facets, .. } = c;
                 self.deciding(|| Deciding::Weighed { id, kind, certainty, proven, deviation, spread, face, least, facets, score, base });
                 // a facet straying farther off it than the face tolerance lets it anywhere: no competitor
-                if let Some((most, limit, past_sag)) = self.face_off(i).filter(|&(most, limit, _)| most > limit) {
+                if let Some((most, limit, past_sag)) = self.face_off(&self.lies(&self.hyps[i])).filter(|&(most, limit, _)| most > limit) {
                     self.deciding(|| Deciding::FaceOff { id, most, limit, past_sag });
+                    continue;
+                }
+                // nor, where asked for, one that comes to a point among them
+                if self.smooth && pointed(&self.hyps[i].surface, &self.hyps[i].bin, self.mesh, self.watch) {
+                    self.deciding(|| Deciding::Pointed { id });
                     continue;
                 }
                 cands.push(c);
@@ -1578,6 +1614,13 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         Surface::Plane { origin: self.mesh.centroids[t], normal: self.mesh.normals[t] }
     }
 
+    /// Hypothesis `i` fitted once more on its bin, as it won. Its starts are searched for anew, so its surface may come to
+    /// a point among the facets where the hypothesis's own does not: None then too, where none such may win.
+    fn last_fit(&self, i: usize) -> Option<Fitted> {
+        let h = self.hyps.get(i)?;
+        self.try_fit(h.kind(), &h.bin, None).filter(|f| !self.smooth || !pointed(&f.surface, &h.bin, self.mesh, self.watch))
+    }
+
     /// The winner (see [`ExplorerNg`]): its surface, fitted once more on its bin, and its bin, sorted. None
     /// won: a plane on the first facets scouted.
     fn winner(&mut self) -> (Surface, Vec<usize>) {
@@ -1586,8 +1629,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let best = best_candidate(&cands, self.watch).and_then(|k| cands.get(k));
         self.watch.worked("the hypotheses open at the end compared", cands.len(), t0);
         if let Some(&Candidate { id: i, .. }) = best {
+            let fitted = self.last_fit(i);
             let mut facets = self.hyps[i].bin.clone();
-            let fitted = self.try_fit(self.hyps[i].kind(), &facets, None);
             self.deciding(|| Deciding::LastFit { id: i, taken: fitted.is_some() });
             let surface = fitted.map_or(self.hyps[i].surface, |f| f.surface);
             self.record(i, Change::Won, None);
@@ -1745,7 +1788,8 @@ fn best_candidate(cands: &[Candidate], watch: &Watch) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Candidate, Certainty, Certainty::*, Kind, Watch};
+    use super::super::pointed_ng::{pointed, tests::end_over_the_point};
+    use super::{Autonoise, Candidate, Certainty, Certainty::*, Evidence, FaceTol, Fitted, Kind, Walk, Watch, seen_in};
 
     fn best_candidate(cands: &[Candidate]) -> Option<usize> {
         super::best_candidate(cands, &Watch::none())
@@ -1773,6 +1817,22 @@ mod tests {
         assert_eq!(best_candidate(&[c(Kind::Plane, Likely, 1.0, 5), c(Kind::Cone, Likely, 1.0, 48)]), Some(1));
         // both on the same facets, as even: the simpler
         assert_eq!(best_candidate(&[c(Kind::Torus, Likely, 1.0, 48), c(Kind::Sphere, Likely, 1.0, 48)]), Some(1));
+    }
+
+    /// The last fit of a walk's winner comes to a point among the facets where their corners lie on such a torus; where none
+    /// such may win it is not taken, and the winner keeps its own surface.
+    #[test]
+    fn the_last_fit_comes_to_no_point_where_none_such_may_win() {
+        let (surface, mesh, _) = end_over_the_point();
+        let (all, none, limit) = ((0..mesh.count).collect::<Vec<_>>(), Watch::none(), mesh.exact());
+        for smooth in [false, true] {
+            let mut walk = Walk::new(0, &mesh, None, None, FaceTol::Within(0.1), limit, &none);
+            walk.smooth = smooth;
+            let evidence = Evidence { seen: seen_in(&surface, &all, &mesh, limit, &none), proven: true };
+            walk.born(Fitted { surface, evidence, dev: 0.0 }, all.clone(), Autonoise::new());
+            let comes = walk.last_fit(0).map(|f| pointed(&f.surface, &all, &mesh, &none));
+            assert_eq!(comes, (!smooth).then_some(true), "none such may win: {smooth}");
+        }
     }
 
     /// However likely each is, the score alone decides; alone, one very unlikely wins.

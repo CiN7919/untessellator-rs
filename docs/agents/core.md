@@ -46,7 +46,9 @@ A workspace (see README, Crates); keep each to its part:
   (experimental; the CLI's and the web page's default):
   `painting::surfaces_ng` (`painting/loop_ng.rs`), the facets grouped by likeness (`painting/likeness_ng.rs`), then one NG walk from each facet no
   region has, the best group's first, each region taking back facets of its own from a looser one (`painting/retake_ng.rs`)
-  and claiming some on its border (`painting/claim_ng.rs`); no game, planes or passes. Its walks step across no edge the caller shut
+  and claiming some on its border (`painting/claim_ng.rs`), and at the end no torus left that comes to a point among its own facets
+  (`painting/pointed_ng.rs`: `pointed_on`, asked in the retaking, the claims and the last walks too; not where the facets run out from a
+  real point); no game, planes or passes. Its walks step across no edge the caller shut
   (`painting::Barriers`, `painting/barrier_ng.rs`, given by `pipeline::Options::barriers`; the classic flow reads none).
   With `pipeline::Options::patches` (off by default) the freeform faces are read before it (`painting::patches`,
   `painting/patches_ng.rs`, step `4.0`) and their facets held; the module's header has its steps.

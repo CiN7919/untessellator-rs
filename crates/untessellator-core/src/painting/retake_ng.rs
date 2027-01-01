@@ -10,6 +10,7 @@
 //!
 //! No plane takes from a plane: one that holds the facets of both within its tolerance is one flat face, and its steps,
 //! lower than that, are no reason for a longer outline. A loose surface across two faces bends from one to the other.
+//! And no torus takes a facet on which it comes to a point (pointed_ng.rs).
 //!
 //! What a region that loses half its facets or more (LOST) has left was read together with facets of another surface, so its own says nothing of them either:
 //! they are open again, for the walks still to come. A facet is opened again once at most, so the loop ends.
@@ -23,6 +24,7 @@ use super::super::watch::{Error, Watch};
 use super::bend_ng::side;
 use super::claim_ng::told;
 use super::loop_ng::region_tol;
+use super::pointed_ng::pointed_on;
 use super::proof_ng::along_miss;
 use super::{BEND_MAX, Barriers, FaceTol, Region};
 
@@ -34,7 +36,7 @@ const TIGHTER: f64 = 10.0;
 const LOST: f64 = 0.5;
 
 /// How far off the new region a facet it takes may lie, x its own farthest corner.
-const AS_CLOSE: f64 = 2.0;
+pub(super) const AS_CLOSE: f64 = 2.0;
 
 /// What `retake` changed: how many facets went to a region that fits closer, and how many are open again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -124,7 +126,7 @@ fn taken_by(
                 continue;
             }
             let on = corner_dist(t, mesh, &s) <= AS_CLOSE * fit && side(t, mesh, &s) * side(f, mesh, &s) >= 0;
-            if !on || along_miss(t, mesh, &s, mesh.exact(), face_tol).is_some() {
+            if !on || pointed_on(&s, t, mesh) || along_miss(t, mesh, &s, mesh.exact(), face_tol).is_some() {
                 continue;
             }
             owner[t] = new;

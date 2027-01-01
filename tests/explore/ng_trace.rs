@@ -1035,6 +1035,11 @@ fn the_choice_of_the_winner_is_told_step_by_step_and_its_steps_make_it() {
                         assert!(most > limit && weighed.remove(&id).is_some(), "{name}, from {seed}: {step:?}");
                         order.retain(|&k| k != id);
                     }
+                    // weighed, then left out: it comes to a point among its facets
+                    Deciding::Pointed { id } => {
+                        assert!(weighed.remove(&id).is_some(), "{name}, from {seed}: {step:?}");
+                        order.retain(|&k| k != id);
+                    }
                     Deciding::First { id } => {
                         let g = usize::from(weighed[&id].curved);
                         assert!(leads[g].is_none(), "{name}, from {seed}: {step:?}");

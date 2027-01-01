@@ -171,7 +171,11 @@ numbered as the CLI's log numbers them:
    that fits its surface many times closer than one beside it takes back the facets of its own that one has, and what
    is left of a region that lost half its facets or more is walked again (`painting/retake_ng.rs`). Then facets on
    its border go to the region beside them whose surface curves more, where they are clearly that one's
-   (`painting/claim_ng.rs`). Neither with `--overlap`.
+   (`painting/claim_ng.rs`). Once every facet has a region, a torus whose tube is wider than its circle and that comes to
+   a point among its own facets is read as the cylinder or the sphere that holds them all, or they are walked again
+   without such a torus (`painting/pointed_ng.rs`). No torus ever takes a facet it comes to a point on from another
+   region. A face that does come to a point, its facets running out from there as steeply as the torus does, keeps its torus.
+   None of these with `--overlap`.
 4. **The cleanup** (4.4; `painting/cover_ng.rs`): a region whose every facet another holds is dropped.
 
 There is no plane detection and there are no passes: no regions are merged, and none is fitted again after its walk. The

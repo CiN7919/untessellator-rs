@@ -450,6 +450,17 @@ explore(seed):
   554 to 251, instructions +0.5%. Tried: overlap in its place (more faces whole, but many parts lose some); what is left never opened
   (small faces lost with it); opened for a tenth lost (two more faces whole, instructions past +2% on some sets); a plane
   taking from a plane too (a nearly flat face fell into its steps, all lower than the tolerance).
+- **Tori with a point** (2027-01-01, `painting/pointed_ng.rs`, always on but with overlap). A torus whose tube is wider than
+  the circle it is carried round comes to a point on its axis. A round wall that runs on into a flat one may lie on such a
+  torus with every corner, the axis right through the flat wall's facets, and no face is smooth there. Once every facet has
+  a region, one that still holds facets round its point is read as the cylinder or the sphere that holds all of them, where
+  one does; else they are opened, and walked again with no such torus competing, nor winning by its last fit, whose starts
+  are searched for anew. The retaking and the claims give no torus a facet it comes to a point on, whenever they run. A
+  face that does come to a point (a nose turned from an arc, a dimple) keeps its torus: its facets have a corner at the point
+  and run out from it about as steeply as the torus does, while the flat end or the sphere's pole a torus lies near is all
+  but level there. Tried: refused in every walk from the
+  start (it often holds a round face's facets for another region to take later: two parts worse); always walked again (the
+  new walks took facets of the right regions beside: three faces fewer whole on two parts).
 - **The flow** (2026-12-16): `painting::surfaces_ng`, the NG pipeline's loop, walks from each facet no region has, the most
   curved first; what wins is a region as it stands. A region's tolerance is capped at `SHORT_REACH` × the mesh's, as the
   classic flow's, so facets a walk held by a wider limit count as off their surface.

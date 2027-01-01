@@ -15,6 +15,7 @@
 use super::claim_ng::claims;
 use super::cover_ng::uncovered;
 use super::likeness_ng::best_first;
+use super::pointed_ng::{Smoothed, smoothed};
 use super::retake_ng::retake;
 use super::*;
 
@@ -111,6 +112,9 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
     let mut opened = vec![false; if explorer.overlap { 0 } else { mesh.count }];
     let mut again = true;
     let mut shown = 0;
+    // whether a torus that comes to a point on its own facets may win a walk: it may hold them for another region to take
+    // later, and only those left at the end are read as another surface, or walked again without (pointed_ng)
+    let (mut points, mut tori) = (true, Smoothed::default());
     watch.record_coarse(|| Event::FillBegun);
     // over the seeds again while a walk opened any again
     while std::mem::take(&mut again) {
@@ -121,7 +125,11 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
             // facets opened again are told as painted: it only goes forward
             shown = shown.max(done);
             watch.progress(Stage::Painting, shown, seeds);
-            let Explored { surface, facets, .. } = explorer.explore(seed, mesh, &owner, face_tol, mesh.exact(), watch);
+            let Explored { surface, facets, .. } = if points {
+                explorer.explore(seed, mesh, &owner, face_tol, mesh.exact(), watch)
+            } else {
+                explorer.explore_smooth(seed, mesh, &owner, face_tol, watch)
+            };
             // a walk stopped: its result is none
             watch.check()?;
             let region = regions.len();
@@ -166,13 +174,25 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
             );
             watch.check()?;
         }
+        // where the walks overlap, a facet another region holds as well would stay that one's
+        if !again && !explorer.overlap && std::mem::take(&mut points) {
+            tori = smoothed(&mut regions, &mut fits, &mut owner, &mut opened, &explorer, mesh, face_tol, watch)?;
+            retaken += tori.went;
+            done -= tori.opened;
+            again = tori.opened > 0;
+        }
     }
     watch.check()?;
     watch.progress(Stage::Painting, seeds, seeds);
     let held_before = before.map_or(String::new(), |_| format!(" over the {seeds} facets not painted before"));
     // those the claims left nothing of
     regions.retain(|v| !v.support.is_empty());
-    let held_before = format!("{held_before}, {retaken} facets retaken by a region that fits closer, {claimed} claimed by one beside theirs");
+    let mut held_before = format!("{held_before}, {retaken} facets retaken by a region that fits closer, {claimed} claimed by one beside theirs");
+    if tori.found > 0 {
+        let us = if tori.found == 1 { "us" } else { "i" };
+        held_before +=
+            &format!(", {} tor{us} that came to a point: {} read as a cylinder or a sphere, the others walked again", tori.found, tori.read);
+    }
     step.done(|| match explorer.barriers {
         Some(b) => {
             format!("{} regions{held_before}; {} barrier edge{} shut to the walks", regions.len(), b.edges(), if b.edges() == 1 { "" } else { "s" })
