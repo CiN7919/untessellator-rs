@@ -163,7 +163,7 @@ none), the NG pipeline reads such faces before it paints anything (step `4.0`), 
   one way; the wall's profile as a chain of points; the stretches of it on no line and no arc, parted at corners; a stretch
   that is one column of a face bent both ways left out (its ends go on smoothly into one other wall, or on nearly all of
   both sides into facets about as high as its own); the facets round holes; the surface (section 4's fit).
-- **Arcs and lines stay the painter's.** A stretch is an arc where its points are on one circle to the file's precision and
+- **Arcs and lines stay the painter's** (but for section 9's). A stretch is an arc where its points are on one circle to the file's precision and
   the profile leaves it at once: any finely parted curve has three or more points in a row on a circle, but leaves it slowly.
   Where a finely parted curve bends neither way, many of its chords are one plane to the file's precision: it is no line where
   the curvature beside it falls evenly towards it, and by so much that the profile turns less within it than the file can tell.
@@ -175,3 +175,31 @@ none), the NG pipeline reads such faces before it paints anything (step `4.0`), 
   strips stay as they were.
 - **Checked** on the 1050 parts of the gallery and the annotated set, against their STEP files: see `tests/extrusions.rs` for
   the cases made here, and the pull request for the numbers.
+
+## 9. The planes and cylinders of the same walls (`painting::standing`)
+
+Engraved letters, small pockets and ribs have walls one facet high. Within the tolerance such a wall is held by many a cone,
+sphere or torus, over several of its faces, and of two arcs going on into each other either may hold chords of the other: no walk
+can tell which is right. The file can: its vertices lie on the face but for a rounding. So the NG pipeline reads the walls as
+section 8 does, always (step `4.0`), holds the facets of the faces the profile tells, and paints the others.
+
+- **An arc is its equal chords.** A mesher parts an arc into chords as long as each other. A stretch of three or more equal
+  segments on one circle is one cylinder, and where the length of the next one or the turn into it changes, the arc ends.
+  Two such stretches on one circle are one. Two segments may as well be two planes of one size: they are an arc where they turn no more than
+  the file's longer arcs do and the profile goes on otherwise on both sides. Equal chords that turn over three times as far as a
+  smaller arc's of the file are a polygon's sides and no arc: a mesher cuts the larger circle as finely as the smaller, or finer.
+- **Flats cut into a round** have their corners on its circle: one reaching over three times as far round as the arc's own chords is a
+  plane. An arc that goes on beside its wall, where a mesher's odd facet ends the profile, is read where it then ends at
+  edges or flats all round.
+- **A plane is a segment alone** whose two ends are ends of a face: the profile's own, one at an arc, or a bend wider than the file's
+  arcs turn from one chord to the next where their chords are as long. Short chords turn by more: a mesher cuts none shorter than
+  its least length, so the smallest arcs are the coarsest.
+- **Its corners are on it** to a few times the file's rounding: narrow strips are joined into one panel as far as each one's
+  direction is known, and a wall a little bowed is such a panel too, and no plane.
+- **A chord of a curve is no plane:** the profile turns the same way at both its ends, by less than ten degrees, and neither side is an arc (the
+  flank of a gear, in a few chords unlike each other).
+- **Two arcs bending against each other** may meet within one segment, the last chord of the one and the first of the other in one
+  line: it is as long as the two, and the vertices between them lie on both circles.
+- **An open profile ends:** what its other end is says nothing of the faces at this one.
+- **Only whole faces:** the mesh bends by more than `BEND_MAX` all along the rims, or goes on in the same wall. What is left is
+  painted as before: an arc in chords of every length, a curve that is no arc, a wall with a fillet along it.

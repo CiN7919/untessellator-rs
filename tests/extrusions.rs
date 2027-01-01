@@ -1,13 +1,15 @@
 //! Linear extrusions read from the facets (painting::extrusions, rfc/0007-linear-extrusions.md, 8), on parts made here,
 //! where it is known of each facet which face it is on: prisms on outlines of splines, spirals, ellipses, arcs and lines,
 //! straight and askew, their ends slanted, their facets even and uneven, in a file's own precision. Every such face is
-//! found, whole and in one piece, and nothing else is: no arc, no line, no face that only looks like one.
+//! found, whole and in one piece, and nothing else is: no arc, no line, no face that only looks like one. And the planes and
+//! cylinders read from the same walls (painting::standing; 9 there), each a whole face.
 
 use std::collections::BTreeSet;
 use std::f64::consts::{PI, TAU};
 use untessellator::geom::{V3, cross, dot, norm, normalize, sub};
 use untessellator::mesh::Mesh;
 use untessellator::painting::{self, Patched};
+use untessellator::surface::Surface;
 use untessellator::watch::Watch;
 use untessellator::{pipeline, pipeline::Options, step};
 use untessellator_shapes::catalogue::{CHANGES, SHAPES, made};
@@ -589,4 +591,348 @@ fn the_painting_and_the_solid_have_the_faces() {
     let own = *body.volume.as_ref().unwrap();
     // (the curves bulge past their chords, by less than a thousandth of the whole)
     assert!((own - volume).abs() < 2e-3 * volume, "{own} mm3, the mesh {volume}");
+}
+
+/// The arc from where `from` leaves off, going on in its direction: of radius `r` about a point on its left, by `turn`
+/// (radians; to the right where negative), in `n` chords.
+fn on(at: P2, heading: f64, r: f64, turn: f64, n: usize) -> (Piece, P2, f64) {
+    let way = turn.signum();
+    let c = [at[0] - way * r * heading.sin(), at[1] + way * r * heading.cos()];
+    let a = heading - way * 0.5 * PI;
+    let piece = arc(c, r, a, a + turn, n);
+    let to = (piece.at)(1.0);
+    (piece, to, heading + turn)
+}
+
+/// A plate 60 by 40 and `high` thick whose upper edge is cut like a row of engraved letters: short arcs going on into each
+/// other and into short lines, each in chords of its own length.
+fn lettered(letters: usize, high: f64) -> Part {
+    let mut outline = vec![line([0.0, 0.0], [60.0, 0.0]), line([60.0, 0.0], [60.0, 40.0])];
+    let mut at = [60.0, 40.0];
+    for _ in 0..letters {
+        let to = [at[0] - 1.0, at[1]];
+        outline.push(line(at, to));
+        // down a stem, round its foot, narrower, and back the other way (its first chord in one line with the last before it)
+        let down = [to[0], to[1] - 1.5];
+        outline.push(line(to, down));
+        let mut heading = -0.5 * PI;
+        at = down;
+        for (r, turn, n) in [(0.9, -0.5 * PI, 9), (0.35, -0.3 * PI, 6), (0.8, 0.3 * PI, 6), (0.5, -0.5 * PI, 8)] {
+            let (piece, to, next) = on(at, heading, r, turn, n);
+            outline.push(piece);
+            (at, heading) = (to, next);
+        }
+        let up = [at[0], 40.0];
+        outline.push(line(at, up));
+        at = up;
+    }
+    outline.push(line(at, [0.0, 40.0]));
+    outline.push(line([0.0, 40.0], [0.0, 0.0]));
+    upright(&outline, high, 1)
+}
+
+/// The faces read from the walls of a part as its file holds it: each on one of its faces, all of it, and of its kind. How many.
+fn stands(name: &str, part: &Part) -> usize {
+    let mesh = filed(&part.soup);
+    let all = painting::standing(&mesh, None, &Watch::none()).unwrap();
+    for r in &all {
+        let face = part.of[r.support[0]];
+        assert!(r.support.iter().all(|&t| part.of[t] == face), "{name}: one face read of facets of several");
+        let kind = match r.surface {
+            Surface::Cylinder { .. } => On::Arc,
+            _ => On::Line,
+        };
+        assert_eq!(kind, part.faces[face], "{name}: {} facets of face {face}", r.support.len());
+        assert_eq!(r.support.len(), part.of.iter().filter(|&&f| f == face).count(), "{name}: face {face} in part");
+        for &t in &r.support {
+            for c in 0..3 {
+                let off = r.surface.distance(mesh.corner(t, c));
+                assert!(off <= 8.0 * mesh.rounding, "{name}: facet {t} is {off:.1e} off its face, the file's rounding {:.1e}", mesh.rounding);
+            }
+        }
+    }
+    all.len()
+}
+
+/// Every arc and every short wall of a row of letters is a face of its own, read from the walls and so painted: within the
+/// tolerance alone a cone or a torus holds several of them, a facet high as they are.
+#[test]
+fn engraved_letters_are_their_arcs_and_lines() {
+    let part = lettered(12, 0.3);
+    let walls = part.faces.iter().filter(|&&f| f != On::Cap).count();
+    for seed in 0..3 {
+        // (the outline's four sides meet at corners no wall goes round)
+        let (soup, of) = shuffled(&part, seed);
+        let part = Part { soup, of, faces: part.faces.clone(), along: part.along };
+        let read = stands("letters", &part);
+        assert!(read >= walls - 4 - 2 * 12, "{read} of {walls} walls read");
+        let mesh = filed(&part.soup);
+        let options = Options { flow: pipeline::Flow::Ng, ..Options::default() };
+        let u = pipeline::untessellate(mesh, &options, &Watch::none()).unwrap();
+        for (f, &kind) in part.faces.iter().enumerate().filter(|&(_, &f)| f != On::Cap) {
+            let own: Vec<usize> = (0..part.of.len()).filter(|&t| part.of[t] == f).collect();
+            let g = u.painted.owner[own[0]];
+            assert!(own.iter().all(|&t| u.painted.owner[t] == g), "face {f}, {kind:?} of {} facets, is in several groups", own.len());
+            let surface = &u.painted.groups[usize::try_from(g).expect("painted")].surface;
+            let cylinder = matches!(surface, Some(Surface::Cylinder { .. }));
+            assert_eq!(cylinder, kind == On::Arc, "face {f}, {kind:?} of {} facets: {surface:?}", own.len());
+        }
+    }
+}
+
+/// The part's facets in another order, and the face of each.
+fn shuffled(part: &Part, seed: u64) -> (Soup, Vec<usize>) {
+    let mut order: Vec<usize> = (0..part.of.len()).collect();
+    let mut r = Rng::new(seed);
+    for i in (1..order.len()).rev() {
+        order.swap(i, (r.draw() % (i as u64 + 1)) as usize);
+    }
+    (Soup(order.iter().flat_map(|&t| part.soup.0[9 * t..9 * t + 9].to_vec()).collect()), order.iter().map(|&t| part.of[t]).collect())
+}
+
+/// A bore one of whose corners the mesher set a little off its place along the circle is one cylinder, and no plane is read of
+/// the chord that is longer for it. Nor is one of an arc in chords of every length, which says nothing of its ends.
+#[test]
+fn a_chord_longer_than_the_others_is_no_plane() {
+    for at in [0, 1, 20, 62] {
+        let mut ts = even(63);
+        ts[at + usize::from(at == 0)] += 0.004;
+        let round = Piece { ts, ..arc([0.0, 0.0], 8.0, 0.0, TAU, 1) };
+        let part = upright(&[round], 5.0, 1);
+        assert_eq!(stands("a corner off its place", &part), 1, "the corner {at}");
+    }
+    let bow = Piece { ts: uneven(24, 3), ..arc([0.0, 0.0], 8.0, 0.0, PI, 1) };
+    let part = upright(&[bow, line([-8.0, 0.0], [8.0, 0.0])], 5.0, 1);
+    assert_eq!(stands("chords of every length", &part), 0);
+}
+
+/// The outline seen from its other side: a profile of it runs the other way round.
+fn mirrored(outline: Vec<Piece>) -> Vec<Piece> {
+    let one = |Piece { on, at, ts }: Piece| {
+        let back = move |t: f64| {
+            let p = at(1.0 - t);
+            [-p[0], p[1]]
+        };
+        Piece { on, at: Box::new(back), ts: ts.iter().rev().map(|t| 1.0 - t).collect() }
+    };
+    outline.into_iter().rev().map(one).collect()
+}
+
+/// An arc may be in chords of two lengths, as a mesher cuts its two halves, and the last of them in one line with the first of an
+/// arc bending the other way: that line is parted by the chord beside it, not by the arc's first, and no plane is read of it.
+#[test]
+fn an_arc_in_two_chord_lengths_goes_on_into_another() {
+    for (first, second, other_way) in [(3, 9, false), (3, 9, true), (8, 9, false), (8, 9, true)] {
+        // (both arcs turn as far at their chords beside the line, so that those two are in it)
+        let (one, to, heading) = on([0.0, 0.0], 0.5 * PI, 6.0, 0.25 * PI, first);
+        let (two, to, heading) = on(to, heading, 6.0, 0.5 * PI, second);
+        let (back, to, _) = on(to, heading, 4.0, -6.0 * 0.5 * PI / second as f64, 6);
+        let far = [to[0], -30.0];
+        let outline = vec![one, two, back, line(to, far), line(far, [0.0, -30.0]), line([0.0, -30.0], [0.0, 0.0])];
+        let mut part = upright(&if other_way { mirrored(outline) } else { outline }, 2.0, 1);
+        // the arc's two halves are one face
+        let half = if other_way { 5 } else { 1 };
+        part.of.iter_mut().for_each(|f| *f -= usize::from(*f >= half));
+        part.faces.remove(half);
+        // (read are the two arcs and the wall the first begins at)
+        assert_eq!(stands("an arc in two chord lengths", &part), 3, "{first} and {second} chords, the other way {other_way}");
+    }
+}
+
+/// Nothing goes on past the end of an open profile: an arc at its one end is no neighbour of the curve at the other, whose end chord
+/// is no plane.
+#[test]
+fn an_open_profiles_ends_are_no_neighbours() {
+    for other_way in [false, true] {
+        // four chords of a curve that is no arc (its last ends at an edge as a plane does), a wall, and an arc of finer chords
+        let (mut at, mut heading) = ([0.0, 0.0], 0.25 * PI);
+        let mut outline = Vec::new();
+        for (long, turn) in [(1.3, 3.1), (1.2, 3.1), (1.0, 2.4), (0.6, 20.0), (5.0, 0.0)] {
+            let to = [at[0] + long * f64::cos(heading), at[1] + long * f64::sin(heading)];
+            outline.push(line(at, to));
+            (at, heading) = (to, heading + f64::to_radians(turn));
+        }
+        let (round, to, _) = on(at, heading, 30.0, PI / 3.0, 28);
+        outline.extend([round, line(to, [-40.0, to[1]]), line([-40.0, to[1]], [-40.0, 0.0]), line([-40.0, 0.0], [0.0, 0.0])]);
+        let pieces = outline.len();
+        let part = upright(&if other_way { mirrored(outline) } else { outline }, 3.0, 1);
+        // (stands() takes a plane on one chord for right, as the chord is a line of the outline)
+        let read = painting::standing(&filed(&part.soup), None, &Watch::none()).unwrap();
+        assert!(read.iter().any(|r| matches!(r.surface, Surface::Cylinder { .. })), "the arc is read");
+        for r in &read {
+            let face = part.of[r.support[0]];
+            let along = if other_way { pieces - 1 - face } else { face };
+            assert!(along >= 3, "the other way {other_way}: chord {along} of the curve is read as {:?}", r.surface);
+        }
+    }
+}
+
+/// A wall bowed by less than its narrow strips' own directions are known to is joined into one panel, and no plane is read of it: its
+/// middle is far off one for the file's rounding.
+#[test]
+fn a_wall_bowed_a_little_is_no_plane() {
+    for bow in [0.0, 30.0, 50.0] {
+        let (long, r) = (50.0, 10.0);
+        // (a slot, one of its sides `bow` times the rounding out in its middle)
+        let slot = |bow: f64| {
+            let bent = move |t: f64| [long * t, -4.0 * bow * t * (1.0 - t)];
+            let side = Piece { ts: even(100), at: Box::new(bent), on: On::Line };
+            let ends = [(long, -0.5 * PI), (0.0, 0.5 * PI)].map(|(x, from)| arc([x, r], r, from, from + PI, 24));
+            let [right, left] = ends;
+            upright(&[side, right, line([long, 2.0 * r], [0.0, 2.0 * r]), left], 2.0, 1)
+        };
+        let rounding = filed(&slot(0.0).soup).rounding;
+        assert_eq!(stands("a slot", &slot(bow * rounding)), if bow > 0.0 { 3 } else { 4 }, "{bow} roundings out");
+    }
+}
+
+/// Two planes of one width meeting at a bend wider than the file's arcs turn are two planes, and no cylinder; and a curve that is no
+/// arc has no face read of it, in a file with arcs and in one without.
+#[test]
+fn planes_and_curves_are_no_arcs() {
+    let bent = |turn: f64| {
+        let (round, to, heading) = on([0.0, 0.0], 0.5 * PI, 6.0, 0.25 * PI, 20);
+        let step = |p: P2, a: f64| [p[0] + 2.0 * a.cos(), p[1] + 2.0 * a.sin()];
+        let (a, b) = (step(to, heading + turn), step(step(to, heading + turn), heading + 2.0 * turn));
+        let far = [-40.0, 10.0];
+        upright(&[round, line(to, a), line(a, b), line(b, far), line(far, [-40.0, 0.0]), line([-40.0, 0.0], [0.0, 0.0])], 3.0, 1)
+    };
+    let part = bent(0.2);
+    assert_eq!(stands("a bevel in two", &part), 4);
+    for n in [20, 41, 80] {
+        assert_eq!(stands("an ogee", &upright(&ogee(even(n)), 5.0, 1)), 0, "{n} chords");
+    }
+    assert_eq!(stands("an ellipse", &upright(&[ellipse([0.0, 0.0], [20.0, 12.0], 0.0, TAU, even(90))], 5.0, 1)), 0);
+}
+
+/// A wide arc in two chords is a cylinder standing with its wall. All its corners are on one lying along the wall too, half
+/// as thick as the plate, out of which the wall bulges not at all.
+#[test]
+fn a_wide_arc_of_two_chords_stands() {
+    let (round, to, heading) = on([0.0, 0.0], 0.5 * PI, 20.0, 0.25 * PI, 5);
+    let (wide, end, _) = on(to, heading + 0.3, 200.0, 0.03, 2);
+    let far = [-40.0, 30.0];
+    let part = upright(&[round, wide, line(end, far), line(far, [-40.0, 0.0]), line([-40.0, 0.0], [0.0, 0.0])], 2.5, 1);
+    stands("a wide arc", &part);
+    let mesh = filed(&part.soup);
+    let read = painting::standing(&mesh, None, &Watch::none()).unwrap();
+    let it = read.iter().find(|r| part.of[r.support[0]] == 1).expect("the wide arc is read");
+    let Surface::Cylinder { axis, radius, .. } = it.surface else { panic!("{:?}", it.surface) };
+    let along: f64 = axis.iter().zip(part.along).map(|(a, b)| a * b).sum();
+    assert!(along.abs() > 1.0 - 1e-9 && (radius - 200.0).abs() < 0.1, "{:?}", it.surface);
+}
+
+/// A round face is one where its chords change along it, also where rounding tells the circle of one half less well at the other's end.
+#[test]
+fn a_round_face_cut_in_chords_of_two_lengths_is_one() {
+    for (r, a, n, m) in [(4.0, 0.5, 8, 13), (4.0, 0.5, 24, 22), (4.0, 0.52, 24, 19), (4.0, 0.45, 24, 27)] {
+        let (from, turn) = (-0.5 * PI, PI);
+        let outline = [
+            line([90.0, 50.0], [100.0, 50.0]),
+            arc([100.0, 50.0 + r], r, from, from + a * turn, n),
+            arc([100.0, 50.0 + r], r, from + a * turn, from + turn, m),
+            line([100.0, 50.0 + 2.0 * r], [90.0, 50.0 + 2.0 * r]),
+            line([90.0, 50.0 + 2.0 * r], [90.0, 50.0]),
+        ];
+        let mut part = upright(&outline, 6.0, 1);
+        // the two arcs are one face
+        part.of.iter_mut().for_each(|f| *f -= usize::from(*f >= 2));
+        part.faces.remove(2);
+        assert_eq!(stands("a round end", &part), 3, "radius {r}, {n} and {m} chords");
+    }
+}
+
+/// A mesher ends a fillet in a needle of the wall it touches: the needle's corners are on the fillet's cylinder to the file's
+/// rounding too, and it is the wall's, as the plane it lies in goes on off the cylinder. (Read are the fillet and two walls.)
+#[test]
+fn a_needle_of_the_wall_a_fillet_touches_is_the_walls() {
+    for wide in [0.004, 0.008, 0.012] {
+        let r = 4.0;
+        let outline = [
+            line([60.0, 50.0], [100.0, 50.0]),
+            arc([100.0, 50.0 + r], r, -0.5 * PI, 0.0, 12),
+            line([100.0 + r, 50.0 + r], [100.0 + r, 50.0 + r + wide]),
+            line([100.0 + r, 50.0 + r + wide], [100.0 + r, 90.0]),
+            line([100.0 + r, 90.0], [60.0, 90.0]),
+            line([60.0, 90.0], [60.0, 50.0]),
+        ];
+        let mut part = upright(&outline, 6.0, 1);
+        // the needle and the rest of its wall are one face
+        part.of.iter_mut().for_each(|f| *f -= usize::from(*f >= 3));
+        part.faces.remove(3);
+        assert_eq!(stands("a fillet and its walls", &part), 3, "a needle {wide} wide");
+    }
+}
+
+/// The ring of `sides` chords of a circle of radius `r` about `c`, each a face of its own.
+fn polygon(c: P2, r: f64, sides: usize) -> Vec<Piece> {
+    let at = |k: usize| {
+        let a = TAU * (k % sides) as f64 / sides as f64;
+        [c[0] + r * a.cos(), c[1] + r * a.sin()]
+    };
+    (0..sides).map(|k| line(at(k), at(k + 1))).collect()
+}
+
+/// The sides of a prism lie on a circle as chords do. Beside a smaller arc cut finely they are none of an arc, which would be cut
+/// as finely: no cylinder is read of them, and they are left to the walks. (Read are the two pins.)
+#[test]
+fn a_polygon_beside_finer_arcs_is_no_cylinder() {
+    for sides in [13, 14, 15] {
+        let round = [0.0, 1.0].map(|k| arc([-40.0 + 80.0 * k, 0.0], 4.0, 0.0, TAU, 48));
+        let mut part = upright(&round[..1], 5.0, 1);
+        for more in [upright(&round[1..], 5.0, 1), upright(&polygon([0.0, 0.0], 12.0, sides), 5.0, 1)] {
+            let faces = part.faces.len();
+            part.soup.0.extend(&more.soup.0);
+            part.of.extend(more.of.iter().map(|f| f + faces));
+            part.faces.extend(more.faces);
+        }
+        assert_eq!(stands("a prism beside two pins", &part), 2, "{sides} sides");
+    }
+}
+
+/// Flats cut into a round leave its arcs on one circle, and the flats' corners are on it too: each flat is a plane, each arc
+/// between two a cylinder.
+#[test]
+fn flats_cut_into_a_round_are_planes() {
+    for (flats, n) in [(4, 12), (6, 4), (5, 9)] {
+        let step = TAU / flats as f64;
+        let wide = 0.5 * step;
+        let at = |a: f64| [8.0 * a.cos(), 8.0 * a.sin()];
+        let outline: Vec<Piece> = (0..flats)
+            .flat_map(|k| {
+                let a = k as f64 * step;
+                [arc([0.0, 0.0], 8.0, a, a + step - wide, n), line(at(a + step - wide), at(a + step))]
+            })
+            .collect();
+        assert_eq!(stands("a round with flats", &upright(&outline, 6.0, 1)), 2 * flats, "{flats} flats, arcs of {n} chords");
+    }
+}
+
+/// The few chords of a gear's flank, unlike each other and turning the same way by a few degrees, are of one curve and no planes,
+/// in a file whose arcs turn less from chord to chord.
+#[test]
+fn the_chords_of_a_flank_are_no_planes() {
+    let (mut at, mut heading) = ([0.0, 0.0], 0.25 * PI);
+    let mut outline = Vec::new();
+    for (long, turn) in [(1.3, 3.1), (1.2, 3.1), (1.0, 2.4), (0.6, 0.0)] {
+        let to = [at[0] + long * f64::cos(heading), at[1] + long * f64::sin(heading)];
+        outline.push(line(at, to));
+        (at, heading) = (to, heading + f64::to_radians(turn));
+    }
+    let chords = outline.len();
+    let far = [at[0] - 30.0, at[1]];
+    outline.extend([line(at, far), line(far, [far[0], 0.0]), line([far[0], 0.0], [0.0, 0.0])]);
+    let mut part = upright(&outline, 3.0, 1);
+    let faces = part.faces.len();
+    let pin = upright(&[arc([40.0, 0.0], 30.0, 0.0, TAU, 167)], 3.0, 1);
+    part.soup.0.extend(&pin.soup.0);
+    part.of.extend(pin.of.iter().map(|f| f + faces));
+    part.faces.extend(pin.faces);
+    // (stands() takes a plane on one chord for right, as the chord is a line of the outline)
+    let mesh = filed(&part.soup);
+    let read = painting::standing(&mesh, None, &Watch::none()).unwrap();
+    assert!(read.iter().any(|r| matches!(r.surface, Surface::Cylinder { .. })), "the pin is read");
+    for r in &read {
+        assert!(part.of[r.support[0]] >= chords, "a chord of the flank is read as {:?}", r.surface);
+    }
 }

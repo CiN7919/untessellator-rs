@@ -133,10 +133,10 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     again, one left with none gone; a face whose facets left the region that held them on opening, or whose region's
     surface changed since, is left and counted; refused with no solid built of that painting, or opened from the input;
     `solid()` keeps each demoted face's mesh facets from `Brep::facet_face`, until the next painting kept),
-    `edit_paint_rest()` (the facets no region holds painted as a whole painting paints them, by the NG loop whatever the
-    Pipeline select says, `painting::surfaces_ng_over`: its walks the bucket's, stopped at the seams drawn, and no
-    region there refitted or a facet of it taken; each region the loop makes a new one at the loop's own tolerance for
-    it; nothing unpainted: said, nothing changed; run to its end with no progress told and no cancel),
+    `edit_paint_rest()` (the facets no region holds painted as a whole painting paints them, by the NG flow whatever the
+    Pipeline select says, `painting::regions_over`: the faces standing in walls, then the loop, its walks the bucket's, both
+    stopped at the seams drawn, and no region there refitted or a facet of it taken; each region found a new one at its own
+    tolerance; nothing unpainted: said, nothing changed; run to its end with no progress told and no cancel),
     `edit_paint_extrusions()` and `edit_paint_patches()` (of those facets only the linear extrusions, `painting::extrusions`,
     or the freeform faces, `painting::patches`, the seams and the painted regions' borders shut to them). Each answers
     the facets it changed (`edit_ptr`/`edit_len`: two u32 a facet, its number and its region now) and the info (the

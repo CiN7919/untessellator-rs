@@ -829,8 +829,37 @@ fn extrusions_read_are_counted() {
         }
     }
     let m = Mesh::new(flat).unwrap();
-    let run =
-        |w: &Watch| painting::extrusions(&m, None, w).map(|e| e.iter().map(|p| (p.facets.len(), p.surface.control().len())).collect::<Vec<_>>());
+    read_is_counted("extrusions read", &m, &|w| {
+        painting::extrusions(&m, None, w).map(|e| e.iter().map(|p| (p.facets.len(), p.surface.control().len())).collect::<Vec<_>>())
+    });
+}
+
+/// The faces standing in the walls (painting::standing) of a scalloped one, 150 arcs of 8 chords each in two rows: counted as the
+/// extrusions are.
+#[test]
+fn standing_faces_read_are_counted() {
+    let _alone = alone();
+    let at = |i: usize, z: f64| {
+        let (k, a) = ((i / 8) as f64, std::f64::consts::PI * (1.0 - (i % 8) as f64 / 8.0));
+        [k + 0.5 + 0.5 * a.cos(), 0.5 * a.sin(), z].map(|x| f64::from(x as f32))
+    };
+    let mut flat = Vec::new();
+    for i in 0..1200 {
+        for z in [0.0, 1.0] {
+            for tri in [[at(i, z), at(i + 1, z), at(i + 1, z + 1.0)], [at(i, z), at(i + 1, z + 1.0), at(i, z + 1.0)]] {
+                flat.extend(tri.iter().flatten());
+            }
+        }
+    }
+    let m = Mesh::new(flat).unwrap();
+    read_is_counted("standing faces read", &m, &|w| {
+        painting::standing(&m, None, w).map(|e| e.iter().map(|r| (r.support.len(), r.surface.kind() as usize)).collect::<Vec<_>>())
+    });
+}
+
+/// A reading of faces that hold all of `m` between them (`run`: each one's facets, and something of its surface): the ledger follows
+/// the heap, at its peak it gives what it gives with no quota, and below it it stops over the quota.
+fn read_is_counted(name: &str, m: &Mesh, run: &dyn Fn(&Watch) -> Result<Vec<(usize, usize)>, Error>) {
     let start = NOW.load(Relaxed);
     PEAK.store(start, Relaxed);
     let watch = Watch::none();
@@ -839,7 +868,7 @@ fn extrusions_read_are_counted() {
     let ledger = watch.peak();
     assert_eq!(plain.iter().map(|p| p.0).sum::<usize>(), m.count);
     let ratio = real as f64 / ledger as f64;
-    println!("extrusions read: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+    println!("{name}: heap {real} bytes, ledger {ledger}: {ratio:.2}");
     assert!((0.5..=2.0).contains(&ratio), "the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
     assert_eq!(run(&Watch::none().with_quota(ledger)).unwrap(), plain);
     for share in [0.0, 0.1, 0.5, 0.9, 0.999] {

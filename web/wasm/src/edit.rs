@@ -9,9 +9,9 @@
 //!   barriers it steps across nowhere (painting::Barriers); then it and the regions beside it claim facets of one
 //!   another as in a painting (painting::claims), a patch's excepted;
 //! - `edit_paint_rest()`: the unpainted facets painted as a whole painting paints them, the regions there left as they
-//!   are (none fitted again, no facet of theirs taken): the NG loop over the facets no region holds
-//!   (painting::surfaces_ng_over, its walks the bucket's, stopped at the seams drawn; the NG loop whatever flow the page
-//!   asks for, as the classic flow's game and passes would change the regions there), each region it makes a new one;
+//!   are (none fitted again, no facet of theirs taken): the faces standing in walls and the NG loop over the facets no
+//!   region holds (painting::regions_over, its walks the bucket's, stopped at the seams drawn; the NG flow whatever the page
+//!   asks for, as the classic flow's game and passes would change the regions there), each region found a new one;
 //! - `edit_paint_extrusions()` and `edit_paint_patches()`: of the unpainted facets, only the linear extrusions
 //!   (painting::extrusions) or the freeform faces (painting::patches) read among them, each a new region on its own
 //!   surface; the other facets left unpainted, the regions there as they are, the seams drawn and the painted regions'
@@ -1305,10 +1305,10 @@ fn bucket_claims(mesh: &Mesh, ed: &mut Editor, new: usize, barriers: Option<&pai
     said
 }
 
-/// The facets no region holds painted as a whole painting paints them (painting::surfaces_ng_over: the NG loop, its
-/// walks the bucket's, whatever flow the page asks for), the regions there are kept as they are: none fitted again, no
-/// facet of theirs taken. Each region the loop makes a new one on its surface, at the loop's own tolerance for it; all
-/// one step to undo. Nothing unpainted: said, nothing changed.
+/// The facets no region holds painted as a whole painting paints them (painting::regions_over: the faces standing in walls,
+/// then the NG loop, its walks the bucket's, whatever flow the page asks for), the regions there are kept as they are: none
+/// fitted again, no facet of theirs taken. Each region found a new one on its surface, at its own tolerance; all one step to
+/// undo. Nothing unpainted: said, nothing changed.
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
 pub extern "C" fn edit_paint_rest() -> u32 {
@@ -1326,7 +1326,7 @@ fn paint_rest(mesh: &Mesh, ed: &mut Editor, seams: &[(usize, usize)]) -> Result<
     let watch = Watch::none();
     let barriers = super::barriers_of(mesh, seams, &watch)?;
     let explorer = ExplorerNg { overlap: false, barriers: barriers.as_ref() };
-    let found = painting::surfaces_ng_over(mesh, ed.face, explorer, &ed.owner, &watch).map_err(|e| e.to_string())?;
+    let found = painting::regions_over(mesh, ed.face, explorer, ed.owner.clone(), &watch).map_err(|e| e.to_string())?;
     let mut step = Step::default();
     let mut made = 0;
     for v in found {
@@ -3030,6 +3030,49 @@ mod tests {
         let out = applied(mesh, &ed, Basis::default()).expect("applied");
         let solid = super::super::solid_of(Some(&out.kept), b"rest", None);
         assert!(solid.is_ok(), "{:?}", solid.err());
+    }
+
+    /// A gear, whose flanks' arcs are faces standing in its walls: painted from nothing, the same facets are together as in the
+    /// whole painting; and those cleared of it and painted again are as they were.
+    #[test]
+    fn the_rest_painted_has_the_faces_standing_in_walls() {
+        use untessellator_shapes::catalogue::{CHANGES, SHAPES, made};
+        let i = SHAPES.iter().position(|s| s.id == "gear").expect("a shape");
+        let values: Vec<f64> = SHAPES[i].params.iter().chain(CHANGES).map(|p| p.default).collect();
+        let data = made(i, &values).expect("made").stl();
+        let out = super::super::run(&data, &super::super::asked(None, None, 1), None, &|_: &str| {}).expect("painted");
+        let mesh = &out.kept.mesh;
+        let standing = painting::standing(mesh, None, &Watch::none()).expect("read");
+        assert!(standing.len() > 10, "{}", standing.len());
+        // each facet by the first one of its region
+        let together = |ed: &Editor| {
+            let mut first = vec![NONE; ed.regions.len()];
+            (0..mesh.count)
+                .map(|t| {
+                    first.get_mut(ed.owner[t]).map_or(NONE, |f| {
+                        if *f == NONE {
+                            *f = t;
+                            t
+                        } else {
+                            *f
+                        }
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let whole = opened_on(&out.kept);
+        let mut ed = Editor::new(None, mesh.count, out.kept.face_tol, Basis::default());
+        ed.seal();
+        paint_rest(mesh, &mut ed, &[]).expect("painted");
+        assert!(together(&ed) == together(&whole), "{} regions from nothing, {} in the whole painting", ed.alive(), whole.alive());
+        let mut ed = opened_on(&out.kept);
+        for r in &standing {
+            let of = ed.owner[r.support[0]];
+            remove(mesh, &mut ed, of as f64).expect("removed");
+        }
+        assert!(ed.unpainted > 0);
+        paint_rest(mesh, &mut ed, &[]).expect("painted");
+        assert!(together(&ed) == together(&whole), "{} regions painted again, {} before", ed.alive(), whole.alive());
     }
 
     /// The extrusions, or the patches, read among the unpainted facets alone: the regions there kept, the rest left

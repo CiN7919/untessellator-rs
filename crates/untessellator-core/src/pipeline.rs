@@ -20,7 +20,9 @@
 //! The NG flow ([`Flow::Ng`]) keeps the steps and their numbers but plays no tolerance game (2) and reads its regions (4)
 //! by the NG loop alone (painting::surfaces_ng), seeded from the facets grouped by likeness: no planes found first, no passes.
 //! Asked for ([`Options::extrusions`]), it first reads the faces that are linear extrusions (`4.0`, painting::extrusions): their
-//! facets are held, the loop reads the others' regions, and the painting (5) takes both.
+//! facets are held, the loop reads the others' regions, and the painting (5) takes both. So are, always, the planes and
+//! cylinders that the walls' profiles tell to the file's rounding (`4.0`, painting::standing; painting::regions_over reads
+//! them and then the loop's).
 //!
 //! [`Progress::Step`]: super::watch::Progress::Step
 
@@ -901,11 +903,7 @@ fn whole(mut mesh: Mesh, options: &Options, solid: bool, watch: &Watch) -> Resul
                 watch.check()?;
                 step.done(|| format!("{n} patches of {facets} facets"));
             }
-            if read.is_empty() {
-                painting::surfaces_ng(&mesh, settings.face_tol(), explorer, watch)?
-            } else {
-                painting::surfaces_ng_over(&mesh, settings.face_tol(), explorer, &held(&mesh, &read, watch)?, watch)?
-            }
+            painting::regions_over(&mesh, settings.face_tol(), explorer, held(&mesh, &read, watch)?, watch)?
         }
     };
     step.done(|| format!("{} regions", regions.len()));
@@ -1392,7 +1390,7 @@ mod tests {
         assert_eq!(done.painted.unpainted, 0);
         let said = said.into_inner().unwrap();
         let top: Vec<&str> = said.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(top, ["1", "2", "3", "4.1", "4.2", "4.3", "4.4", "4", "5", "6"]);
+        assert_eq!(top, ["1", "2", "3", "4.0", "4.1", "4.2", "4.3", "4.4", "4", "5", "6"]);
         assert!(said[1].1.starts_with("not played (the NG flow)"), "{}", said[1].1);
     }
 

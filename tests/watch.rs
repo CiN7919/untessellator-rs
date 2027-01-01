@@ -803,6 +803,34 @@ fn extrusions_read_stop_when_told() {
     }
 }
 
+/// The faces standing in the walls (painting::standing: the same, and the stretches of the profiles) of a scalloped one, 60 arcs of
+/// 8 chords, and of a bore in one arc of 1500 chords, read round and round: stopped at any ask it is cancelled, soon.
+#[test]
+fn standing_faces_read_stop_when_told() {
+    let read = |m: &Mesh, w: &Watch| {
+        painting::standing(m, None, w).map(|e| {
+            assert_eq!(e.iter().map(|r| r.support.len()).sum::<usize>(), m.count);
+            e.len()
+        })
+    };
+    let scallops = |i: usize| {
+        let (k, a) = ((i / 8) as f64, std::f64::consts::PI * (1.0 - (i % 8) as f64 / 8.0));
+        [k + 0.5 + 0.5 * a.cos(), 0.5 * a.sin()]
+    };
+    let bore = |i: usize| {
+        let a = std::f64::consts::TAU * (i % 1500) as f64 / 1500.0;
+        [20.0 * a.cos(), 20.0 * a.sin()]
+    };
+    let wall = |n: usize, p: &dyn Fn(usize) -> [f64; 2]| {
+        let at = |i: usize, z: f64| [p(i)[0], p(i)[1], z].map(|x| f64::from(x as f32));
+        let quad = |i: usize| [at(i, 0.0), at(i + 1, 0.0), at(i + 1, 3.0), at(i, 0.0), at(i + 1, 3.0), at(i, 3.0)];
+        Mesh::new((0..n).flat_map(quad).flatten().collect()).unwrap()
+    };
+    let (open, closed) = (wall(480, &scallops), wall(1500, &bore));
+    stops_at_any_ask("standing faces read", 10, &|w| read(&open, w));
+    stops_at_any_ask("standing faces read all round", 10, &|w| read(&closed, w));
+}
+
 /// A linear extrusion's fit (patch::fit_extruded: the region, the walk along its profile, the solves, the feet) on a
 /// wave of 7200 facets skew to its grid: stopped at any ask it is cancelled, soon.
 #[test]

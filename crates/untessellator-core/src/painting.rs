@@ -42,9 +42,9 @@ pub use barrier_ng::Barriers;
 pub use claim_ng::{Claim, claims, told};
 pub(crate) use explore_ng::HOLD_TIMES;
 pub use explore_ng::{ExplorerNg, PHASES as EXPLORER_NG_PHASES};
-pub use extruded_ng::extrusions;
+pub use extruded_ng::{extrusions, standing};
 pub use likeness_ng::{Across, LIKE_LEAST, LikeGroup, Likeness, Perimeter, ROUGH_LEAST, across, likeness};
-pub use loop_ng::{region_tol, surfaces_ng, surfaces_ng_over};
+pub use loop_ng::{region_tol, regions_over, surfaces_ng, surfaces_ng_over};
 pub use patches_ng::patches;
 
 /// A painted region: its surface, the facets it holds (sorted), the tolerance (model units) it holds them within, and
@@ -181,7 +181,7 @@ fn seeds_curved_first(mesh: &Mesh, watch: &Watch) -> Result<Vec<usize>, Error> {
 }
 
 /// The most facets first; ties by the first facet.
-fn by_size(a: &Region, b: &Region) -> std::cmp::Ordering {
+pub(super) fn by_size(a: &Region, b: &Region) -> std::cmp::Ordering {
     b.support.len().cmp(&a.support.len()).then(a.support.first().cmp(&b.support.first()))
 }
 

@@ -58,6 +58,34 @@ pub fn surfaces_ng_over(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, he
     regions_ng(mesh, face_tol, explorer, Some(held), watch)
 }
 
+/// The facets `held` leaves (as [`surfaces_ng_over`] takes them) painted as a painting paints them: first the planes and
+/// cylinders the walls' profiles tell ([`standing`]), those with no facet held, then the loop's regions of the rest. The
+/// largest first.
+///
+/// # Errors
+/// As [`surfaces_ng_over`].
+pub fn regions_over(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, mut held: Vec<usize>, watch: &Watch) -> Result<Vec<Region>, Error> {
+    if held.len() != mesh.count {
+        return Err(Error::Refused(format!("{} facets held of a mesh of {}: one a facet is needed", held.len(), mesh.count)));
+    }
+    let mut kept = watch.charge("the faces standing in walls");
+    let step = watch.begin("4.0", "faces standing in walls");
+    let mut faces = standing(mesh, explorer.barriers, watch)?;
+    faces.retain(|r| watch.watched(&r.support).all(|&t| held[t] == usize::MAX));
+    let facets = watch.watched(&faces).map(|r| r.support.len()).sum::<usize>();
+    kept.set((mesh.count + facets) * size_of::<usize>() + faces.len() * size_of::<Region>());
+    watch.check()?;
+    watch.watched(&faces).flat_map(|r| &r.support).for_each(|&t| held[t] = HELD);
+    watch.check()?;
+    step.done(|| format!("{} planes and cylinders of {facets} facets", faces.len()));
+    let mut regions = surfaces_ng_over(mesh, face_tol, explorer, &held, watch)?;
+    if !faces.is_empty() {
+        regions.extend(faces);
+        regions.sort_by(by_size);
+    }
+    Ok(regions)
+}
+
 /// The loop of [`surfaces_ng`], from the facets painted `before` it (surfaces_ng_over's `held`; none: nothing painted).
 fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Option<&[usize]>, watch: &Watch) -> Result<Vec<Region>, Error> {
     // the barriers the walks are given are counted with the mesh they are of

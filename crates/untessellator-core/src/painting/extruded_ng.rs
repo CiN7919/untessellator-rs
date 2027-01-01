@@ -15,9 +15,14 @@
 //!    (patch::fit_extruded).
 //!
 //! Where the vertices are not on the face (a scan, a mesh repaired or simplified), nothing is found.
+//!
+//! The same walls and profiles tell the planes and cylinders standing in them, where the chords of an arc say that it is one
+//! ([`standing`], read by the NG flow always; 9 there).
 
+use super::super::fit_ng::fit_region_as;
+use super::super::mesh::Edge;
 use super::super::patch::{self, Refused as Unfit};
-use super::super::watch::{map_bytes, vec_bytes};
+use super::super::watch::{Charge, map_bytes, vec_bytes};
 use super::*;
 use std::ops::Range;
 
@@ -63,6 +68,19 @@ const ENDS: f64 = 0.75;
 const LOW: f64 = 1.0 / 3.0;
 /// The chord's own sag a corner between two points of the profile may be off it, times this.
 const SAGS: f64 = 1.5;
+/// A profile goes on otherwise past two chords where it turns by this share more or less than between them, or the next
+/// segment is half this share longer or shorter.
+const OTHERWISE: f64 = 0.1;
+/// A bend of a profile this many times the most its file's arcs turn from chord to chord is an edge between two faces.
+const SHARPER: f64 = 1.05;
+/// Equal chords turning this many times as far as a smaller arc's of the file are the sides of a polygon, and a facet reaching
+/// this many times as far round a cylinder as the arc it is read from turns is a flat cut into it.
+const POLYGON: f64 = 3.0;
+/// A segment the profile turns the same way at both ends of, by less (degrees), is a chord of a curve no circle holds, as of a gear's
+/// flank, and no plane's.
+const CURVING: f64 = 10.0;
+/// The cosine of the angle within which two axes are one arc's: the arc's own is told by its walls' edges.
+const ALONG: f64 = 0.999;
 /// The segments either way of a facet's own searched for the ones its neighbour's corners lie on.
 const NEAR: usize = 32;
 /// The shares of the tolerance the surface is fitted at in turn: a profile coarser than the facets' turning is refused, and
@@ -301,6 +319,22 @@ fn flat([u, v]: [V3; 2], p: V3) -> P2 {
     [dot(p, u), dot(p, v)]
 }
 
+impl Chain {
+    /// The length of segment `k` (a closed one counted on round).
+    fn long(&self, k: usize) -> f64 {
+        let k = k % self.segments.len();
+        apart(self.points[k], self.points[k + 1])
+    }
+
+    /// How far the profile turns into segment `k` from the one before it (None: it begins or ends there).
+    fn turn(&self, k: usize) -> Option<f64> {
+        let n = self.segments.len();
+        let k = if self.closed { k % n } else { k };
+        let before = if k > 0 { k - 1 } else { n - 1 };
+        ((self.closed || k > 0) && k < n).then(|| turned(self.points[before], self.points[k], self.points[k + 1]))
+    }
+}
+
 struct Walls {
     walls: Vec<Wall>,
     /// The walls each panel is in.
@@ -530,7 +564,13 @@ fn arc_from(points: &[P2], i: usize, rounding: f64, watch: &Watch) -> usize {
     if i + ARC_LEAST > last || !holds(i + ARC_LEAST) {
         return i;
     }
-    let (mut good, mut bad) = (i + ARC_LEAST, last + 1);
+    farthest(i + ARC_LEAST, last, watch, holds)
+}
+
+/// The farthest of `good` to `last` that `holds`, as `good` does and each one before it: the way there doubled while it
+/// holds, then halved in on.
+fn farthest(good: usize, last: usize, watch: &Watch, holds: impl Fn(usize) -> bool) -> usize {
+    let (mut good, mut bad) = (good, last + 1);
     let mut step = ARC_LEAST;
     while good + 1 < bad && !watch.ticks(1) {
         let j = (good + step).min(good.midpoint(bad).max(good + 1)).min(last);
@@ -818,23 +858,10 @@ fn painted_as_one(chain: &Chain, run: &[usize], tol: f64, watch: &Watch) -> bool
     let (Some(&first), Some(&last)) = (run.first(), run.last()) else { return true };
     let mut points: Vec<P2> = watch.watched(run).map(|&s| chain.points[s]).collect();
     points.push(chain.points[last + 1]);
-    let (a, b, n) = (chain.points[first], chain.points[last + 1], points.len());
+    let (a, b) = (chain.points[first], chain.points[last + 1]);
     let long = apart(a, b);
     let line = long > tol && watch.watched(&points).all(|p| ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])).abs() <= tol * long);
-    line || {
-        // the circle nearest them all (Kasa: |p|^2 = 2 c.p + d, least squares), about their middle
-        let mid = [0, 1].map(|k| watch.watched(&points).map(|p| p[k]).sum::<f64>() / n as f64);
-        let (mut xx, mut xy, mut yy, mut xz, mut yz) = (0.0, 0.0, 0.0, 0.0, 0.0);
-        for p in watch.watched(&points) {
-            let (x, y) = (p[0] - mid[0], p[1] - mid[1]);
-            let z = x * x + y * y;
-            (xx, xy, yy, xz, yz) = (xx + x * x, xy + x * y, yy + y * y, xz + x * z, yz + y * z);
-        }
-        let d = 2.0 * (xx * yy - xy * xy);
-        let c = [mid[0] + (xz * yy - yz * xy) / d, mid[1] + (yz * xx - xz * xy) / d];
-        let r = watch.watched(&points).map(|&p| apart(p, c)).sum::<f64>() / n as f64;
-        r.is_finite() && watch.watched(&points).all(|&p| (apart(p, c) - r).abs() <= tol)
-    }
+    line || { nearest_circle(&points, watch).is_some_and(|(c, r)| watch.watched(&points).all(|&p| (apart(p, c) - r).abs() <= tol)) }
 }
 
 impl Walls {
@@ -953,6 +980,31 @@ impl<'a> Seen<'a> {
     }
 }
 
+/// The panels and walls of a mesh, and the bytes they take.
+struct Profiles {
+    panels: Panels,
+    walls: Walls,
+    kept: usize,
+}
+
+impl Profiles {
+    /// Steps 1 to 3 (None: no corner is off the origin, so there is nothing to round, and no face).
+    fn of(mesh: &Mesh, barriers: Option<&Barriers>, held: &mut Charge, watch: &Watch) -> Result<Option<Self>, Error> {
+        if !(mesh.rounding > 0.0 && mesh.rounding.is_finite()) {
+            return Ok(None);
+        }
+        let panels = Panels::of(mesh, barriers, watch)?;
+        held.set(panels.bytes());
+        let creases = creases(mesh, &panels, barriers, watch)?;
+        held.set(panels.bytes() + vec_bytes(&creases));
+        let walls = walls(mesh, &panels, &creases, watch)?;
+        let kept = panels.bytes() + vec_bytes(&creases) + walls.of.bytes();
+        held.set(kept + mesh.count);
+        watch.check()?;
+        Ok(Some(Self { panels, walls, kept }))
+    }
+}
+
 /// The faces of `mesh` that are linear extrusions of a profile that is no line or arc, read from its facets (see the module),
 /// each with the facets it holds, all within the mesh's tolerance: none where there is no such face, or where the mesh's
 /// vertices do not lie on it. No facet is in two. None is read across an edge of `barriers`.
@@ -960,19 +1012,8 @@ impl<'a> Seen<'a> {
 /// # Errors
 /// Error::Cancelled once `watch` says so; Error::OverQuota past its memory quota.
 pub fn extrusions(mesh: &Mesh, barriers: Option<&Barriers>, watch: &Watch) -> Result<Vec<Patched>, Error> {
-    // (no corner off the origin: nothing to round, no face)
-    if !(mesh.rounding > 0.0 && mesh.rounding.is_finite()) {
-        return Ok(Vec::new());
-    }
     let mut held = watch.charge("the extrusions");
-    let panels = Panels::of(mesh, barriers, watch)?;
-    held.set(panels.bytes());
-    let creases = creases(mesh, &panels, barriers, watch)?;
-    held.set(panels.bytes() + vec_bytes(&creases));
-    let walls = walls(mesh, &panels, &creases, watch)?;
-    let kept = panels.bytes() + vec_bytes(&creases) + walls.of.bytes();
-    held.set(kept + mesh.count);
-    watch.check()?;
+    let Some(Profiles { panels, walls, kept }) = Profiles::of(mesh, barriers, &mut held, watch)? else { return Ok(Vec::new()) };
     let mut taken = vec![false; mesh.count];
     let mut out: Vec<Patched> = Vec::new();
     let mut found = 0;
@@ -1015,6 +1056,465 @@ pub fn extrusions(mesh: &Mesh, barriers: Option<&Barriers>, watch: &Watch) -> Re
     Ok(out)
 }
 
+/// A stretch of a profile on one face: its segments (`from` the first, `long` of them, round past the last in a closed
+/// one), and the circle they are equal chords of (None: one segment alone).
+struct Stretch {
+    from: usize,
+    long: usize,
+    circle: Option<(P2, f64)>,
+    /// Its longest segment.
+    widest: f64,
+}
+
+/// The stretches of `chain` that are equal chords of one circle, two or more, and the segments between them, each one
+/// alone. A mesher parts an arc into chords as long as each other, and the next face's are another length, or turn by
+/// another angle: that says where one arc ends and the next begins, or a plane, however slowly the circle itself is left.
+/// Two stretches one circle holds are one.
+fn stretches(chain: &Chain, rounding: f64, watch: &Watch) -> Vec<Stretch> {
+    let n = chain.segments.len();
+    // (a closed one round and round, so that a stretch may go on past its last point)
+    let round = if chain.closed { 3 * n + 1 } else { n + 1 };
+    let own = if chain.closed { &chain.points[..n] } else { &chain.points[..] };
+    let points: Vec<P2> = watch.watched(own.iter().cycle().take(round)).copied().collect();
+    let long: Vec<f64> = watch.watched(points.windows(2)).map(|w| apart(w[0], w[1])).collect();
+    // (told to stop, it has not all of them)
+    if long.len() + 1 < round {
+        return Vec::new();
+    }
+    let equal = |j: usize, k: usize| (long[j] - long[k]).abs() <= KNOWN * rounding;
+    // the circle the points `i` to `j` are on (all round, each point once), bowed by more than they may be off it
+    let circle = |i: usize, j: usize| {
+        let on = &points[i..=j.min(i + n - usize::from(chain.closed))];
+        let (c, r) = nearest_circle(on, watch)?;
+        let across = ((j - i) as f64 * long[i]).min(2.0 * r);
+        let holds = across * across / (8.0 * r) > ROUND * rounding && watch.watched(on).all(|&p| (apart(p, c) - r).abs() <= ROUND * rounding);
+        holds.then_some((c, r))
+    };
+    // whether `a` and `b`, which goes on from it, are on one circle: the longer one's own goes on through the other's points
+    // (one nearest the points of both would share what one of them is off between them), as near as it is known there: what
+    // rounding leaves open of a circle grows as the square of how far it goes on. The side of a flat cut into the circle has
+    // its ends on it too, and is much longer than the chords of the arcs beside it
+    let one = |a: &Stretch, b: &Stretch| {
+        let (on, other) = if a.long < b.long { (b, a) } else { (a, b) };
+        let other = points[other.from..].iter().take(other.long + 1);
+        let [all, known] = [a.long as f64 * long[a.from] + b.long as f64 * long[b.from], on.long as f64 * long[on.from]];
+        let near = ROUND * rounding * (all / known).powi(2);
+        let flat = |side: &Stretch, arc: &Stretch| arc.circle.is_some() && side.widest > POLYGON * arc.widest;
+        !flat(a, b) && !flat(b, a) && on.circle.is_some_and(|(c, r)| watch.watched(other).all(|&p| (apart(p, c) - r).abs() <= near))
+    };
+    let both = |a: &Stretch, b: &Stretch| Stretch {
+        from: a.from,
+        long: a.long + b.long,
+        circle: circle(a.from, a.from + a.long + b.long).or(a.circle).or(b.circle),
+        widest: a.widest.max(b.widest),
+    };
+    // a closed one from where a stretch begins
+    let first = if chain.closed { (1..n).find(|&k| !equal(k - 1, k)).unwrap_or(0) } else { 0 };
+    let mut out: Vec<Stretch> = Vec::new();
+    let mut i = first;
+    while i < first + n && !watch.ticks(1) {
+        // the segments from `i` on that are its equals, as far as they are on one circle
+        let end = watch.watched(i + 1..first + n).find(|&j| !equal(i, j)).unwrap_or(first + n);
+        let j = farthest(i + 1, end, watch, |j| circle(i, j).is_some());
+        let own = Stretch { from: i, long: j - i, circle: circle(i, j).filter(|_| j > i + 1), widest: long[i] };
+        match out.last_mut() {
+            Some(last) if one(last, &own) => *last = both(last, &own),
+            _ => out.push(own),
+        }
+        i = j;
+    }
+    // and the last with the first, which may then go on in the one after it: an odd chord alone joins an arc, not two at once
+    while chain.closed && out.len() > 1 && !watch.ticks(1) {
+        let (next, last) = (&out[0], &out[out.len() - 1]);
+        if one(last, next) {
+            out[0] = both(last, next);
+            out.pop();
+        } else if one(next, &out[1]) {
+            out[1] = both(next, &out[1]);
+            out.remove(0);
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// How far a file's arcs turn from one chord to the next: the most any with chords as long does, the longest first, and the
+/// least any as small does, the smallest first.
+struct Turns {
+    by_chord: Vec<(f64, f64)>,
+    by_radius: Vec<(f64, f64)>,
+}
+
+impl Turns {
+    /// Of arcs of more than two chords: the length of each one's chords, its radius, and its turn from one to the next.
+    fn of(arcs: &[(f64, f64, f64)], watch: &Watch) -> Self {
+        let mut by_radius = watch.map(arcs, |a| (a.1, a.2));
+        by_radius.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut least = f64::INFINITY;
+        watch.watched(&mut by_radius).for_each(|a| (least, a.1) = (least.min(a.1), least.min(a.1)));
+        let mut turns = Self { by_chord: Vec::new(), by_radius };
+        // (a polygon's sides say nothing of how arcs are cut)
+        let mut by_chord: Vec<(f64, f64)> = watch.watched(arcs).filter(|a| !turns.polygon(a.2, a.1)).map(|a| (a.0, a.2)).collect();
+        by_chord.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let mut most = 0.0f64;
+        watch.watched(&mut by_chord).for_each(|a| (most, a.1) = (most.max(a.1), most.max(a.1)));
+        turns.by_chord = by_chord;
+        turns
+    }
+
+    /// Whether a profile turning by `turn` between two segments, `long` the shorter, may be within one arc as the file cuts
+    /// them: chords as long turn no less (and where it has no arc, nothing tells). Only the smallest arcs, whose chords a mesher
+    /// cuts no shorter, turn by more.
+    fn within(&self, turn: f64, long: f64) -> bool {
+        let as_long = self.by_chord.partition_point(|a| a.0 >= long).max(1);
+        self.by_chord.get(as_long - 1).is_none_or(|a| turn.abs() <= SHARPER * a.1)
+    }
+
+    /// Whether equal chords of a circle of `radius`, turning by `turn` from one to the next, are a polygon's sides and no
+    /// arc: a mesher cuts the larger arc as finely as the smaller or finer, so that none turns much farther than a smaller.
+    fn polygon(&self, turn: f64, radius: f64) -> bool {
+        let as_small = self.by_radius.partition_point(|a| a.0 <= radius);
+        as_small > 0 && self.by_radius.get(as_small - 1).is_some_and(|a| turn.abs() > POLYGON * a.1)
+    }
+}
+
+/// One profile of a wall, told apart into its faces.
+struct Told<'a> {
+    mesh: &'a Mesh,
+    profiles: &'a Profiles,
+    turns: &'a Turns,
+    /// The wall it is of, its number.
+    wall: usize,
+    chain: &'a Chain,
+    parts: &'a [Stretch],
+    watch: &'a Watch<'a>,
+}
+
+impl Told<'_> {
+    /// The facets of `s` where they are the whole face (None: not): what goes on smoothly from them is the same wall, or with
+    /// `beside` the same circle beside it ([`grown`] takes it in), and everywhere else along their rims the mesh bends by more
+    /// than BEND_MAX.
+    fn whole(&self, s: &Stretch, beside: bool) -> Option<Vec<usize>> {
+        let Profiles { panels, walls, .. } = self.profiles;
+        let segments = &self.chain.segments;
+        let own = self.watch.watched(s.from..s.from + s.long).flat_map(|k| &segments[k % segments.len()]);
+        let own: Vec<usize> = own.flat_map(|&p| panels.facets.get(p)).copied().collect();
+        let wall = walls.walls.get(self.wall)?;
+        let goes_on = |t: usize| {
+            let on = |(c, r): (P2, f64)| (0..3).all(|k| (apart(wall.seen(self.mesh.corner(t, k)), c) - r).abs() <= 4.0 * ROUND * self.mesh.rounding);
+            beside && s.circle.is_some_and(on)
+        };
+        let ends = |e: &Edge| e.angle > BEND_MAX || walls.of.get(panels.of[e.neighbor]).contains(&self.wall) || goes_on(e.neighbor);
+        self.watch.watched(&own).all(|&t| self.mesh.edges(t).iter().all(ends)).then_some(own)
+    }
+
+    /// Whether `s` is an arc, not a polygon's sides. Two chords, unlike three, may as well be two planes of one size: they are
+    /// one where they turn no more than the file's arcs of more chords do, and the profile goes on otherwise on both sides at
+    /// once.
+    fn arc(&self, s: &Stretch) -> bool {
+        let (chain, last) = (self.chain, s.from + s.long - 1);
+        let (long, turn) = (chain.long(s.from), chain.turn(s.from + 1).unwrap_or(0.0));
+        // from a chord of `s` to the segment `next` beside it, turning by `into`
+        let otherwise = |next: usize, into: Option<f64>| {
+            into.is_none_or(|t| (t - turn).abs() > OTHERWISE * turn.abs() || (chain.long(next) - long).abs() > 0.5 * OTHERWISE * long)
+        };
+        s.circle.is_some_and(|(_, radius)| !self.turns.polygon(turn, radius))
+            && (s.long > 2
+                || self.turns.within(turn, long)
+                    && otherwise(s.from + chain.segments.len() - 1, chain.turn(s.from))
+                    && otherwise(last + 1, chain.turn(last + 1)))
+    }
+
+    /// The facets of stretch `k`, a segment alone, by the arc beside it they go on from, where it is the last chord of the one
+    /// and the first of the other: two arcs bending against each other meet in the middle of a line. It is as long as the two
+    /// chords, and the point between them is on both circles. (An arc may be in chords of several lengths: those beside it count.)
+    fn parted(&self, k: usize, arcs: &[Option<Vec<usize>>]) -> Option<[Vec<usize>; 2]> {
+        let (chain, n) = (self.chain, self.parts.len());
+        let s = self.parts.get(k).filter(|s| s.long == 1)?;
+        if !chain.closed && (k == 0 || k + 1 == n) {
+            return None;
+        }
+        let beside = [(k + n - 1) % n, (k + 1) % n];
+        let [one, other] = beside.map(|b| self.parts.get(b).filter(|_| arcs[b].is_some()));
+        let (one, other) = (one?, other?);
+        let (from, to) = (chain.points[s.from % chain.segments.len()], chain.points[s.from % chain.segments.len() + 1]);
+        let (first, long) = (chain.long(one.from + one.long - 1), chain.long(s.from));
+        let way = [(to[0] - from[0]) / long, (to[1] - from[1]) / long];
+        let middle = [from[0] + first * way[0], from[1] + first * way[1]];
+        let near = ROUND * self.mesh.rounding;
+        let on = |s: &Stretch| s.circle.is_some_and(|(c, r)| (apart(middle, c) - r).abs() <= near);
+        if (long - first - chain.long(other.from)).abs() > near || !on(one) || !on(other) {
+            return None;
+        }
+        let wall = &self.profiles.walls.walls[self.wall];
+        let mut out = [Vec::new(), Vec::new()];
+        for t in self.watch.watched(self.whole(s, false)?) {
+            let along = [0, 1, 2].map(|c| {
+                let p = wall.seen(self.mesh.corner(t, c));
+                (p[0] - from[0]) * way[0] + (p[1] - from[1]) * way[1] - first
+            });
+            // (one over the middle is of neither)
+            let side = if along.iter().all(|&a| a <= near) {
+                0
+            } else if along.iter().all(|&a| a >= -near) {
+                1
+            } else {
+                return None;
+            };
+            out[side].push(t);
+        }
+        Some(out)
+    }
+
+    /// The profile's faces, each with its facets, and whether it goes on beside them.
+    fn faces(&self) -> Vec<(Surface, Vec<usize>, bool)> {
+        let (watch, chain, n) = (self.watch, self.chain, self.parts.len());
+        let mut arcs = watch.map(self.parts, |s| if self.arc(s) { self.whole(s, false) } else { None });
+        let parted = watch.map_indices(n, |k| self.parted(k, &arcs));
+        for (k, [one, other]) in watch.watched(parted.iter().enumerate()).filter_map(|(k, p)| Some((k, p.as_ref()?))) {
+            for (beside, own) in [(k + n - 1, one), (k + 1, other)] {
+                if let Some(arc) = &mut arcs[beside % n] {
+                    arc.extend(own);
+                }
+            }
+        }
+        // the parts before and after part `k` (None: an open profile begins or ends there), and whether one is an arc
+        let before = |k: usize| k.checked_sub(1).or_else(|| chain.closed.then_some(n - 1));
+        let after = |k: usize| if k + 1 < n { Some(k + 1) } else { chain.closed.then_some(0) };
+        let arc = |part: Option<usize>| part.is_some_and(|p| arcs[p].is_some());
+        // whether the face of a segment alone ends where the profile turns into segment `into`, from or to the part `beside`: at an
+        // arc, at the profile's end, or at a bend no arc of the file's has
+        let ends = |into: usize, beside: Option<usize>| {
+            chain.turn(into).is_none_or(|t| {
+                let long = chain.long(into).min(chain.long(into + chain.segments.len() - 1));
+                arc(beside) || !self.turns.within(t, long)
+            })
+        };
+        // whether segment `m`, between the parts `beside`, is a chord of a curve that is no arc
+        let curving = |m: usize, beside: [Option<usize>; 2]| {
+            // (at the profile's end, by the two turns next to it)
+            let turns = match [chain.turn(m), chain.turn(m + 1)] {
+                [None, after] => [after, chain.turn(m + 2)],
+                [before, None] => [chain.turn((m + chain.segments.len() - 1) % chain.segments.len()), before],
+                both => both,
+            };
+            let turns = turns.map(|t| t.unwrap_or(0.0).to_degrees());
+            !beside.into_iter().any(arc) && turns[0] * turns[1] > 0.0 && turns.iter().all(|t| t.abs() < CURVING)
+        };
+        // (strips one after the other are joined into one panel as far as each may be off its own direction, so a wall a little
+        // bowed is a panel too: a plane is one only where its corners are on it)
+        let near = (4.0 * ROUND * self.mesh.rounding).min(self.mesh.exact());
+        let flat = |on: &Surface, own: &[usize]| watch.watched(own).all(|&t| (0..3).all(|k| on.distance(self.mesh.corner(t, k)).abs() <= near));
+        let wall = &self.profiles.walls.walls[self.wall];
+        let mut out = Vec::new();
+        for (k, s) in watch.watched(self.parts.iter().enumerate()) {
+            // (an arc of three chords or more that goes on beside the wall says nothing of the segments beside it in the wall)
+            let beside = arcs[k].is_none();
+            let own = arcs[k].clone().or_else(|| if s.long > 2 && self.arc(s) { self.whole(s, true) } else { None });
+            if let (Some(own), Some((c, radius))) = (own, s.circle) {
+                let point = add(scale(wall.frame[0], c[0]), scale(wall.frame[1], c[1]));
+                out.push((Surface::Cylinder { axis: wall.dir, point, radius }, own, beside));
+                continue;
+            }
+            // (two of one length may be no arc; three are, and only not all of its facets)
+            for m in s.from..s.from + if s.long > 2 || parted[k].is_some() { 0 } else { s.long } {
+                let beside = [if m == s.from { before(k) } else { Some(k) }, if m + 1 == s.from + s.long { after(k) } else { Some(k) }];
+                if !curving(m, beside)
+                    && ends(m, beside[0])
+                    && ends(m + 1, beside[1])
+                    && let Some(own) = self.whole(&Stretch { from: m, long: 1, circle: None, widest: chain.long(m) }, false)
+                    // (of all its facets: a sliver's own normal may miss the faces beside it)
+                    && let Some(fit) = fit_region_as(Kind::Plane, &own, self.mesh, self.mesh.exact(), watch)
+                    && flat(&fit.surface, &own)
+                {
+                    out.push((fit.surface, own, false));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The cylinders `arcs`, each with the facets it goes on in over smooth edges: those whose corners are on it to the file's
+/// rounding, none of them `taken`. A mesher cuts a round face in two halves of other chords, ends it in an odd one, or cuts a
+/// part of it in rows, and a profile's arc ends there, the face does not. Of another arc it takes all facets or none, and of a
+/// panel too: a plane that touches the cylinder may hold a needle along their edge whose corners are on both, and the corners
+/// of a flat cut into it are on it, the flat reaching much farther round ([`POLYGON`]) than a chord. One that goes on
+/// within the mesh's tolerance in facets of no wall is not whole, and is left to the painter; the arcs it took are as they were.
+fn grown(
+    mesh: &Mesh,
+    barriers: Option<&Barriers>,
+    mut arcs: Vec<(Surface, Vec<usize>, bool)>,
+    taken: &[bool],
+    Profiles { panels, walls, .. }: &Profiles,
+    watch: &Watch,
+) -> Vec<(Surface, Vec<usize>, bool)> {
+    const NONE: u32 = u32::MAX;
+    let mut of = vec![NONE; mesh.count];
+    for (i, (_, own, _)) in watch.watched(arcs.iter().enumerate()) {
+        watch.watched(own).for_each(|&t| of[t] = i as u32);
+    }
+    for i in watch.indices(arcs.len()) {
+        let (surface, mut own, beside) = std::mem::replace(&mut arcs[i], (Surface::Plane { origin: [0.0; 3], normal: [0.0; 3] }, Vec::new(), false));
+        let off = |t: usize| (0..3).map(|k| surface.distance(mesh.corner(t, k)).abs()).fold(0.0, f64::max);
+        let on = |off: f64| off <= 4.0 * ROUND * mesh.rounding;
+        // how far round a facet reaches, the widest two corners seen from the axis
+        let round = |t: usize| {
+            let Surface::Cylinder { axis, point, .. } = surface else { return 0.0 };
+            let out = [0, 1, 2].map(|k| {
+                let from = sub(mesh.corner(t, k), point);
+                sub(from, scale(axis, dot(from, axis)))
+            });
+            [(0, 1), (1, 2), (2, 0)].map(|(a, b)| norm(cross(out[a], out[b])).atan2(dot(out[a], out[b]))).into_iter().fold(0.0, f64::max)
+        };
+        let widest = POLYGON * watch.watched(&own).map(|&t| round(t)).fold(0.0, f64::max);
+        // (how far the farthest facet of a panel is off)
+        let mut panel_off: HashMap<usize, f64> = HashMap::default();
+        // (the arcs it took, each with where its facets begin among its own)
+        let mut took: Vec<(usize, Range<usize>)> = Vec::new();
+        let (mut k, mut whole) = (0, true);
+        while let Some(&t) = own.get(k) {
+            if watch.ticks(1) {
+                break;
+            }
+            k += 1;
+            for (side, e) in mesh.edges(t).iter().enumerate() {
+                let (n, it) = (e.neighbor, of[e.neighbor]);
+                // (one read from a part of its wall alone must end at an edge too, not at wider chords of its own circle)
+                if beside && it != i as u32 && e.angle > BEND_MAX {
+                    whole &= mesh.degenerate[n] || !on(off(n)) || round(n) > widest;
+                }
+                if it == i as u32 || e.angle > BEND_MAX || taken[n] || barriers.is_some_and(|b| b.shut(t, side)) {
+                    continue;
+                }
+                let p = panels.of[n];
+                let far = || watch.watched(panels.facets.get(p)).map(|&t| off(t)).fold(0.0, f64::max);
+                let far = *panel_off.entry(p).or_insert_with(far);
+                if mesh.degenerate[n] || !on(far) || round(n) > widest {
+                    // (one read from a part of its wall alone must end at all its rims, at edges or flats)
+                    let other = it != NONE || !walls.of.get(p).is_empty() || far > mesh.exact();
+                    whole &= round(n) > widest || !beside && other;
+                    continue;
+                }
+                let more = match arcs.get_mut(it as usize) {
+                    None => vec![n],
+                    Some((_, other, _)) if watch.watched(other.iter()).all(|&t| !mesh.degenerate[t] && on(off(t))) => {
+                        took.push((it as usize, own.len()..own.len() + other.len()));
+                        std::mem::take(other)
+                    }
+                    Some(_) => {
+                        whole &= !beside;
+                        continue;
+                    }
+                };
+                watch.watched(&more).for_each(|&t| of[t] = i as u32);
+                own.extend(more);
+            }
+        }
+        if whole {
+            arcs[i] = (surface, own, beside);
+        } else {
+            // (another arc of the same circle may still take them)
+            watch.watched(&own).for_each(|&t| of[t] = NONE);
+            for (arc, facets) in watch.watched(took) {
+                let back = own[facets].to_vec();
+                watch.watched(&back).for_each(|&t| of[t] = arc as u32);
+                arcs[arc].1 = back;
+            }
+        }
+    }
+    arcs.retain(|(_, own, _)| !own.is_empty());
+    arcs
+}
+
+/// The faces standing in the walls of `mesh`, read from its facets as its extrusions are ([`extrusions`]): the cylinder
+/// of each arc of a wall's profile, told by its chords ([`stretches`]), and the plane of each segment alone that ends on both
+/// sides: at such an arc, at the profile's end, or where the profile bends by more than the file's arcs of chords as long do
+/// from one to the next ([`Turns`]). Only whole faces, so that nothing is left of one to paint.
+///
+/// They are told by the file's rounding, not within a tolerance: a wall one facet high is held by many a cone, sphere or
+/// torus, over several faces of it, and of two arcs going on into each other either may hold chords of the other.
+///
+/// # Errors
+/// Error::Cancelled once `watch` says so; Error::OverQuota past its memory quota.
+pub fn standing(mesh: &Mesh, barriers: Option<&Barriers>, watch: &Watch) -> Result<Vec<Region>, Error> {
+    let mut held = watch.charge("the standing faces");
+    let Some(profiles) = Profiles::of(mesh, barriers, &mut held, watch)? else { return Ok(Vec::new()) };
+    let mut kept = profiles.kept + mesh.count;
+    // every profile's stretches, and how far the arcs of more than two chords turn
+    let mut read: Vec<(usize, &Chain, Vec<Stretch>)> = Vec::new();
+    let mut turns: Vec<(f64, f64, f64)> = Vec::new();
+    for (w, wall) in watch.watched(profiles.walls.walls.iter().enumerate()) {
+        for chain in watch.watched(&wall.chains) {
+            let parts = stretches(chain, mesh.rounding, watch);
+            let arcs = watch.watched(&parts).filter(|a| a.long > 2).filter_map(|a| Some((a, a.circle?)));
+            turns.extend(arcs.map(|(a, (_, radius))| (chain.long(a.from), radius, chain.turn(a.from + 1).unwrap_or(0.0).abs())));
+            kept += vec_bytes(&parts) + size_of::<(usize, &Chain, Vec<Stretch>)>();
+            read.push((w, chain, parts));
+        }
+        held.set(kept + vec_bytes(&turns));
+        watch.check()?;
+    }
+    kept += vec_bytes(&turns);
+    let turns = Turns::of(&turns, watch);
+    let mut taken = vec![false; mesh.count];
+    let (mut arcs, mut planes) = (Vec::new(), Vec::new());
+    for (wall, chain, parts) in watch.watched(&read) {
+        let told = Told { mesh, profiles: &profiles, turns: &turns, wall: *wall, chain, parts, watch };
+        for face in told.faces() {
+            kept += vec_bytes(&face.1) + size_of::<(Surface, Vec<usize>, bool)>();
+            if matches!(face.0, Surface::Plane { .. }) { planes.push(face) } else { arcs.push(face) }
+        }
+        held.set(kept);
+        watch.check()?;
+    }
+    kept += mesh.count * size_of::<u32>();
+    held.set(kept);
+    let arcs = grown(mesh, barriers, arcs, &taken, &profiles, watch);
+    let mut out: Vec<Region> = Vec::new();
+    for (surface, support, _) in watch.watched(arcs.into_iter().chain(planes)) {
+        // (a plane may stand in two walls that cross, or be the last chord of an arc)
+        if watch.watched(&support).any(|&t| taken[t]) {
+            continue;
+        }
+        watch.watched(&support).for_each(|&t| taken[t] = true);
+        kept += size_of::<Region>();
+        // (a short arc's own circle may be a little off where the whole face, its rows and both its rims, has it)
+        let off = |s: &Surface| watch.watched(&support).flat_map(|&t| [0, 1, 2].map(|k| s.distance(mesh.corner(t, k)).abs())).fold(0.0, f64::max);
+        let whole = || fit_region_as(Kind::Cylinder, &support, mesh, mesh.exact(), watch).map(|f| f.surface);
+        let surface = match surface {
+            Surface::Cylinder { axis, .. } => {
+                // (two chords of a wide arc have all their corners on a cylinder lying along the wall as well)
+                let along = |w: &Surface| matches!(w, Surface::Cylinder { axis: a, .. } if dot(*a, axis).abs() > ALONG);
+                let own = off(&surface);
+                if own <= mesh.rounding { surface } else { whole().filter(|w| along(w) && off(w) < own).unwrap_or(surface) }
+            }
+            _ => surface,
+        };
+        out.push(Region { surface, support, tol: mesh.exact(), kept: true, cloud: Vec::new() });
+    }
+    held.set(kept);
+    watch.check()?;
+    Ok(out)
+}
+
+/// The circle nearest `points` (Kasa: |p|^2 = 2 c.p + d, least squares), about their middle (None: they are on a line).
+fn nearest_circle(points: &[P2], watch: &Watch) -> Option<(P2, f64)> {
+    let n = points.len() as f64;
+    let mid = [0, 1].map(|k| watch.watched(points).map(|p| p[k]).sum::<f64>() / n);
+    let (mut xx, mut xy, mut yy, mut xz, mut yz) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for p in watch.watched(points) {
+        let (x, y) = (p[0] - mid[0], p[1] - mid[1]);
+        let z = x * x + y * y;
+        (xx, xy, yy, xz, yz) = (xx + x * x, xy + x * y, yy + y * y, xz + x * z, yz + y * z);
+    }
+    let d = 2.0 * (xx * yy - xy * xy);
+    let c = [mid[0] + (xz * yy - yz * xy) / d, mid[1] + (yz * xx - xz * xy) / d];
+    let r = watch.watched(points).map(|&p| apart(p, c)).sum::<f64>() / n;
+    r.is_finite().then_some((c, r))
+}
+
 /// The extrusion that holds `facets` within the mesh's tolerance, of the fewest control points that turn as they do (None: no one
 /// does). One refused as unsolved may hold them and not run as they do: a finer one can.
 fn fitted(mesh: &Mesh, facets: &[usize], watch: &Watch) -> Result<Option<Nurbs>, Error> {
@@ -1037,6 +1537,35 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    /// Of two arcs on one circle, one read from a part of its wall alone and so not whole by itself, the other is the whole round
+    /// face whichever comes first: what the first took before it was seen not to be whole is given back.
+    #[test]
+    fn an_arc_not_whole_gives_back_what_it_took() {
+        let (n, r, high) = (48, 8.0, 5.0);
+        let at = |i: usize, z: f64| {
+            let a = std::f64::consts::TAU * (i % n) as f64 / n as f64;
+            [r * a.cos(), r * a.sin(), z]
+        };
+        let mut facets: Vec<[V3; 3]> = Vec::new();
+        for i in 0..n {
+            facets.push([at(i, 0.0), at(i + 1, 0.0), at(i + 1, high)]);
+            facets.push([at(i, 0.0), at(i + 1, high), at(i, high)]);
+        }
+        for i in 1..n - 1 {
+            facets.push([at(0, high), at(i, high), at(i + 1, high)]);
+            facets.push([at(0, 0.0), at(i + 1, 0.0), at(i, 0.0)]);
+        }
+        let mesh = Mesh::new(facets.into_iter().flatten().flatten().collect()).unwrap();
+        let watch = Watch::none();
+        let profiles = Profiles::of(&mesh, None, &mut watch.charge("the test's profiles"), &watch).unwrap().expect("a wall");
+        let round = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: r };
+        let (part, rest) = ((round, (0..16).collect::<Vec<_>>(), true), (round, (16..2 * n).collect::<Vec<_>>(), false));
+        for arcs in [vec![part.clone(), rest.clone()], vec![rest, part]] {
+            let read = grown(&mesh, None, arcs, &vec![false; mesh.count], &profiles, &watch);
+            assert_eq!(read.iter().map(|a| a.1.len()).collect::<Vec<_>>(), [2 * n]);
+        }
+    }
 
     /// The one stretch all round a closed profile is two halves. Stopped at any ask while its segments, more than the watch
     /// lets pass between two asks, are put together, half of them may not be there: nothing is halved then.
