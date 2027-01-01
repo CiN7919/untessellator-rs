@@ -37,6 +37,7 @@ mod outline_ng;
 mod patch_tests;
 mod patches_ng;
 mod proof_ng;
+mod refused_ng;
 mod retake_ng;
 mod spread_ng;
 pub use barrier_ng::Barriers;
