@@ -37,6 +37,8 @@ sources['./navcube.js'] = (web / 'navcube.js').read_text(encoding='utf-8')
 sources['./pan.js'] = (web / 'pan.js').read_text(encoding='utf-8')
 sources['./barriers.js'] = (web / 'barriers.js').read_text(encoding='utf-8')
 sources['./seam.js'] = (web / 'seam.js').read_text(encoding='utf-8')
+# (it imports seam.js itself, which cannot resolve from a Blob URL: by a bare name, mapped to the same Blob below)
+sources['./track.js'] = (web / 'track.js').read_text(encoding='utf-8').replace("'./seam.js'", "'seam.js'")
 sources['./curve.js'] = (web / 'curve.js').read_text(encoding='utf-8')
 sources['./store.js'] = (web / 'store.js').read_text(encoding='utf-8')
 sources['./hints.js'] = (web / 'hints.js').read_text(encoding='utf-8')
@@ -66,6 +68,7 @@ window.UNTESSELLATOR = {{ wasm: {json.dumps(wasm)}, worker: {json.dumps(worker)}
   const sources = {json.dumps(sources)};
   const imports = {{}};
   for (const [name, text] of Object.entries(sources)) imports[name] = URL.createObjectURL(new Blob([text], {{ type: 'text/javascript' }}));
+  imports['seam.js'] = imports['./seam.js'];
   const map = document.createElement('script');
   map.type = 'importmap';
   map.textContent = JSON.stringify({{ imports }});
