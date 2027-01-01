@@ -4623,17 +4623,17 @@ fn the_check_gives_up_faces_that_leave_the_mesh() {
 #[test]
 fn the_first_valid_solid_is_kept_where_the_mesh_is_not_reached() {
     let none = Watch::none();
-    let (m, painted) = common::gridded::painted_loft(32, 12, 0.0, 2e-3);
+    let (m, painted) = common::gridded::painted_loft(32, 10, 0.2, 1e-3);
     let given = std::cell::RefCell::new(Vec::new());
     let judge = |b: &brep::Brep| {
         given.borrow_mut().push(b.demoted);
         brep::Judged { valid: given.borrow().len() > 1, blames: Vec::new(), line: "made".into() }
     };
     let (_, all) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 1.0, "8"), &none).unwrap();
-    assert_eq!((all.rounds, all.given_up, all.ended), (3, 2, brep::Ended::Clean));
+    assert_eq!((all.rounds, all.given_up, all.ended), (3, 3, brep::Ended::Clean));
     given.borrow_mut().clear();
     let (b, c) = brep::build_checked(&m, &painted, &brep::Check::by(&judge, 0.99 * all.share(), "8"), &none).unwrap();
-    assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (2, 1, brep::Ended::Budget, true));
+    assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (2, 2, brep::Ended::Budget, true));
     assert!(c.area > 0.0 && c.area < all.area);
     assert!(!b.off_mesh(&m, &none).unwrap().is_empty());
     assert_eq!(given.borrow().last(), Some(&b.demoted));

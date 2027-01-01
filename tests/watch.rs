@@ -425,7 +425,7 @@ fn a_checked_solid_stops_when_told() {
     assert!(c.rounds > 2 && c.given_up > 1, "{c:?}");
     stops_at_any_ask("a checked solid", 10, &|w| brep::build_checked(&m, &painted, &check, w).map(|(s, _)| s.faces.len()));
     // a loft whose faces leave the mesh, given up for that
-    let (m, painted) = common::gridded::painted_loft(32, 12, 0.0, 2e-3);
+    let (m, painted) = common::gridded::painted_loft(32, 10, 0.2, 1e-3);
     let judge = |_: &brep::Brep| brep::Judged { valid: true, ..Default::default() };
     let check = brep::Check::by(&judge, 0.5, "8");
     let (_, c) = brep::build_checked(&m, &painted, &check, &Watch::none()).unwrap();

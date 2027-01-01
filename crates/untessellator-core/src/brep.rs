@@ -2912,7 +2912,8 @@ fn known_curve(k: &Curve, p: &[V3], watch: &Watch) -> Option<EdgeCurve> {
 }
 
 /// The curve through `p` in order: a line or a circle when every point is within `tol` of one (on a patch,
-/// [`nearness`]), else a cubic B-spline through them. None for fewer than two points.
+/// [`nearness`]) and the circle keeps to both surfaces between its points too, else a cubic B-spline through them. None
+/// for fewer than two points.
 fn curve_through(p: &[V3], on: Option<&[On; 2]>, tol: f64, watch: &Watch) -> Option<EdgeCurve> {
     let (&a, &z) = (p.first()?, p.last()?);
     let tol = on.map_or(tol, |on| nearness(p, on, tol, watch));
@@ -2931,7 +2932,16 @@ fn curve_through(p: &[V3], on: Option<&[On; 2]>, tol: f64, watch: &Watch) -> Opt
             let fits = watch.watched(p).all(|&q| dot(sub(q, c), ax).abs() <= tol && (norm(sub(q, c)) - rad).abs() <= tol);
             // and turns one way: every step goes round the axis the same way
             let one_way = watch.watched(p.windows(2)).all(|w| dot(cross(sub(w[0], c), sub(w[1], c)), ax) > 0.0);
-            if fits && one_way && i > 0 && j > i {
+            // and lies on both surfaces between its points: some circle runs through any three, and on a long step, or along a
+            // curve that is nearly a circle, it may leave them on its way to the next
+            let k = Curve::Circle { centre: c, axis: ax, radius: rad };
+            let between = on.is_none_or(|on| {
+                watch.watched(p.windows(2)).all(|w| {
+                    let q = k.project(scale(add(w[0], w[1]), 0.5));
+                    on.iter().all(|f| f.distance(q).abs() <= tol)
+                })
+            });
+            if fits && one_way && between && i > 0 && j > i {
                 return Some(EdgeCurve::Circle { frame: Frame::new(c, ax, sub(a, c)), radius: rad });
             }
         }
@@ -4418,6 +4428,24 @@ mod tests {
     fn edge_of(p: &[V3], on: &[On; 2], tol: f64) -> EdgeCurve {
         let fine = refine(p, on, tol, &Watch::none()).expect("on both");
         curve_through(&fine, Some(on), tol, &Watch::none()).expect("a curve")
+    }
+
+    /// An edge of three points, two of them all but at one place, along the line a plane touches a cylinder in: the circle
+    /// through the three bulges far off the cylinder on its way to the third, so the edge is none. Round the cylinder, in
+    /// a plane square to it, three points make an arc.
+    #[test]
+    fn an_arc_keeps_to_its_surfaces_between_its_points() {
+        let side = Surface::Cylinder { axis: [1.0, 0.0, 0.0], point: [0.0, 0.0, -1.0], radius: 1.0 };
+        let along = [side, plane([0.0; 3], Z)].map(On::Fitted);
+        let p = [[0.0; 3], [2e-4, 2e-4, 0.0], [1.0, 0.0, 0.0]];
+        let edge = edge_of(&p, &along, TOL);
+        assert!(!matches!(edge, EdgeCurve::Circle { .. }), "no arc");
+        let far = edge.drawn(p[2], &Watch::none()).iter().flat_map(|&q| along.iter().map(move |f| f.distance(q).abs())).fold(0.0, f64::max);
+        assert!(far <= TOL, "{far}");
+        let round = [side, plane([0.0; 3], [1.0, 0.0, 0.0])].map(On::Fitted);
+        let at = |deg: f64| [0.0, deg.to_radians().sin(), deg.to_radians().cos() - 1.0];
+        let edge = edge_of(&[at(0.0), at(0.02), at(60.0)], &round, TOL);
+        assert!(matches!(edge, EdgeCurve::Circle { radius, .. } if (radius - 1.0).abs() < TOL), "an arc");
     }
 
     /// An edge on a patch bends as its face does, though it bows from its chord by less than a loose tolerance: with

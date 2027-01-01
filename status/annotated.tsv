@@ -1,6 +1,6 @@
 # What `untessellator --solid` makes of the annotated set's parts (those whose original faces are all analytic).
 # Written by ci/status.sh --update; the columns are explained in tests/gallery/status.rs.
-# 630 parts: 515 clean, 51 warning, 18 invalid, 44 error, 2 skipped; 63245 of 67139 original faces whole; 1065 given up, in 65 parts
+# 630 parts: 515 clean, 51 warning, 18 invalid, 44 error, 2 skipped; 63254 of 67139 original faces whole; 1060 given up, in 64 parts
 part	step	faces	comment
 00000002_001	clean	37/44	2 given up (8.91%)
 00000005_000	clean	60/60	-
@@ -95,7 +95,7 @@ part	step	faces	comment
 00000166_000	clean	21/21	-
 00000167_000	clean	84/84	-
 00000168_000	clean	14/14	-
-00000169_000	warning	256/286	12 given up (1.48%), edges-overlap, loop-thin
+00000169_000	warning	257/286	11 given up (1.42%), edges-overlap, loop-thin
 00000170_000	clean	24/25	-
 00000171_001	clean	9/9	-
 00000172_002	clean	46/46	-
@@ -181,7 +181,7 @@ part	step	faces	comment
 00000329_000	clean	12/12	-
 00000330_001	clean	54/54	-
 00000331_002	clean	11/11	-
-00000332_000	invalid	3/9	cone-apex, corner-off-mesh, edge-off, edge-off-mesh, edge-turns-back, edges-overlap, gap-past-edge, loop-open, loop-thin
+00000332_000	invalid	3/9	corner-off-mesh, edge-off, edge-off-mesh, edge-turns-back, edges-overlap, gap-past-edge, loop-open, loop-thin
 00000333_000	error	-	refused
 00000334_000	warning	650/742	84 given up (1.81%), edges-overlap, loop-thin
 00000335_000	clean	121/121	-
@@ -264,7 +264,7 @@ part	step	faces	comment
 00000490_007	clean	25/36	2 given up (4.24%)
 00000494_011	clean	56/57	-
 00000499_000	clean	53/55	2 given up (0.31%)
-00000503_000	warning	930/950	4 given up (0.01%), edges-overlap, loop-thin
+00000503_000	warning	936/950	2 given up (0.00%), edges-overlap, loop-thin
 00000506_003	clean	360/360	-
 00000507_004	error	-	refused
 00000508_000	clean	18/18	-
@@ -594,7 +594,7 @@ part	step	faces	comment
 00001126_000	clean	34/34	-
 00001128_000	error	-	refused
 00001130_002	clean	6/6	-
-00001131_003	clean	148/154	2 given up (0.60%)
+00001131_003	clean	150/154	-
 00001132_004	clean	35/35	-
 00001134_001	clean	32/32	-
 00001139_000	clean	17/17	-
