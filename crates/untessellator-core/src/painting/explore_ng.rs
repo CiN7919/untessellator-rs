@@ -246,15 +246,45 @@ struct Near {
     bend: Bend,
 }
 
-/// Candidates by their cost (bits) as it was when they were put there, the least first; then by facet.
-type ByCost = std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize)>>;
+/// Candidates by their cost (bits) as it was when they were put there, the least first; then by facet, then as they came:
+/// each (cost, facet, how many came before it, its place in `Candidates::all`).
+type ByCost = std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize, usize)>>;
 
 /// The candidates of one hypothesis's following.
 #[derive(Default)]
 struct Candidates {
+    /// Those waiting, and the places of those taken, `free` for the next: no more is held than waits at once.
     all: Vec<Near>,
-    /// Each by its cost: (cost, facet, its place in `all`).
+    free: Vec<usize>,
     order: ByCost,
+    came: usize,
+}
+
+impl Candidates {
+    fn put(&mut self, cost: f64, n: Near) {
+        let at = self.free.pop().unwrap_or(self.all.len());
+        self.order.push(std::cmp::Reverse((cost.to_bits(), n.facet, self.came, at)));
+        self.came += 1;
+        match self.all.get_mut(at) {
+            Some(old) => *old = n,
+            None => self.all.push(n),
+        }
+    }
+
+    /// The one that costs least, no longer waiting.
+    fn take(&mut self) -> Option<Near> {
+        let std::cmp::Reverse((.., at)) = self.order.pop()?;
+        self.free.push(at);
+        self.all.get(at).copied()
+    }
+
+    /// All that wait, as they came; none waits after.
+    fn drain(&mut self) -> Vec<Near> {
+        let Candidates { all, order, .. } = std::mem::take(self);
+        let mut came: Vec<(usize, usize)> = order.into_iter().map(|std::cmp::Reverse((.., came, at))| (came, at)).collect();
+        came.sort_unstable();
+        came.into_iter().filter_map(|(_, at)| all.get(at).copied()).collect()
+    }
 }
 
 /// The facets scouted: a region no hypothesis's surface has a say in.
@@ -961,10 +991,17 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 break;
             }
         }
-        // one of its kind open and unsure: the new one in its place when likelier
+        // one of its kind open and unsure: the new one in its place when likelier, or a torus as likely and within the
+        // tolerance of its facets where the open one is not (born on one strip of a narrow round, its axis may be wrong)
         let old = self.hyps.iter().position(|h| h.open() && h.kind() == kind);
-        let likelier = |f: &Fitted| old.and_then(|i| self.hyps.get(i)).is_none_or(|h| f.certainty() > h.certainty());
-        match found.filter(|(f, _)| likelier(f)).and_then(|(f, tris)| self.unbent(&f.surface, &tris).map(|(bin, noise)| (f, bin, noise))) {
+        let better = |f: &Fitted, tris: &[usize]| {
+            old.and_then(|i| self.hyps.get(i)).is_none_or(|h| {
+                let off = || worst_distance(tris, self.mesh, &h.surface, f64::INFINITY, self.watch);
+                f.certainty() > h.certainty()
+                    || kind == Kind::Torus && f.certainty() == h.certainty() && f.dev <= self.tol(kind) && off() > self.tol(kind)
+            })
+        };
+        match found.filter(|(f, tris)| better(f, tris)).and_then(|(f, tris)| self.unbent(&f.surface, &tris).map(|(bin, noise)| (f, bin, noise))) {
             Some((fitted, bin, noise)) => {
                 self.born(fitted, bin, noise);
                 if let (Some(i), Some(id)) = (old, self.hyps.last().map(|h| h.id)) {
@@ -1190,7 +1227,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             }
             let (t0, size) = (self.watch.step_clock(), self.hyps[i].bin.len());
             let bins: usize = self.hyps.iter().map(|h| h.bin.len() + h.failed.len()).sum();
-            self.grow(i, &mut |n| charge.set((2 * bins + n) * (std::mem::size_of::<Near>() + 3 * std::mem::size_of::<usize>())));
+            // held_bytes counts the bins as they are at each kind's turn: here what they may grow by until then, and those waiting
+            let word = std::mem::size_of::<usize>();
+            self.grow(i, &mut |n| charge.set(3 * bins * word + n * (std::mem::size_of::<Near>() + 5 * word)));
             self.watch.worked("a hypothesis grown by its surface", self.hyps[i].bin.len() - size, t0);
             if self.watch.stopped() {
                 return;
@@ -1217,7 +1256,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 self.hyps[i].turn_at = h.bin.len();
                 return;
             }
-            let Some(next) = near.order.pop().and_then(|n| near.all.get(n.0.2).copied()) else {
+            let Some(next) = near.take() else {
                 // grown since its last turn: fitted again first, its surface on the whole bin may hold more
                 if h.bin.len() > h.turn_at {
                     self.hyps[i].turn_at = h.bin.len();
@@ -1256,15 +1295,13 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     fn offer(&self, i: usize, n: Near, near: &mut Candidates) {
-        near.order.push(std::cmp::Reverse((self.cost(i, &n).max(0.0).to_bits(), n.facet, near.all.len())));
-        near.all.push(n);
+        near.put(self.cost(i, &n).max(0.0), n);
     }
 
     /// The candidates' costs reckoned again for hypothesis `i` as it is now: those joined since dropped, and those its
     /// limit, tighter, no longer takes.
     fn reckon(&mut self, i: usize, near: &mut Candidates) {
-        let was = std::mem::take(near);
-        for n in self.watch.watched(was.all) {
+        for n in self.watch.watched(near.drain()) {
             if !self.hyps[i].inside.contains(&n.facet) && !self.hyps[i].failed.contains(&n.facet) && !self.missed(i, n.facet, n.off) {
                 self.offer(i, n, near);
             }

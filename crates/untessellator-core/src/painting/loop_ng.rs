@@ -107,6 +107,8 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
     let mut claimed = 0;
     // how closely each region fits, as its walk won it, and the facets that went back to one fitting closer
     let (mut fits, mut retaken): (Vec<f64>, usize) = (Vec::new(), 0);
+    // the toruses that took facets from the regions beside them
+    let mut pieced: HashSet<usize> = HashSet::default();
     // the facets opened again once, what a region had left; none where the walks overlap
     let mut opened = vec![false; if explorer.overlap { 0 } else { mesh.count }];
     let mut again = true;
@@ -152,7 +154,7 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
             fits.push(worst.max(mesh.rounding));
             regions.push(v);
             if !explorer.overlap {
-                let back = retake(region, &mut regions, &fits, &mut owner, &mut opened, explorer.barriers, mesh, face_tol, watch)?;
+                let back = retake(region, &mut regions, &mut fits, &mut pieced, &mut owner, &mut opened, explorer.barriers, mesh, face_tol, watch)?;
                 retaken += back.went;
                 done -= back.opened;
                 again |= back.opened > 0;

@@ -305,7 +305,8 @@ explore(seed):
   crossed when nothing else is left. No surface has a say in it.
 - **A kind is settled** when one of it is likely (RFC 0003, 3.5), or when it was a misfit `BIRTH_TRIES` times, once each pass. On
   too few facets to tell it only waits. One open but unsure settles nothing: born on too few facets, it gives its
-  place to a surer birth on more.
+  place to a surer birth on more, or a torus to one as sure that lies within the tolerance of its facets where the open one
+  does not (2027-01-01: one long strip across a narrow round lies on a torus of any axis; two tell it).
 - **A birth is fitted on every facet scouted it is tried on** (`FIT_ON_FACETS` is the last pass's size), not on a cloud of
   32 of them: the last pass would show the fitter fewer facets than the one before.
 - **Every kind settles before any grows.** Growing at each pass of scouting left a kind born
@@ -446,7 +447,14 @@ explore(seed):
   finds the true one later stops at it. So as each region is added, one whose farthest corner lies ten times nearer its
   surface than another's does takes back from that one the facets it reaches smoothly that lie on its own as closely,
   whichever of the two came last; a region that lost half its facets or more is opened again and walked anew, a facet
-  once at most. Measured on the gallery: whole 11071 to 11150 (no part fewer), turns 3939.5 to 3710.8, border vertices off
+  once at most. One rid of its own loose facets counts as it fits without them, and takes in its turn. A torus also takes a
+  region beside it, no plane, that lies on it whole as closely (2027-01-01: strips of a narrow round read by themselves;
+  taken by every kind, outlines came out less smooth in ten small parts). The other kinds so take one of their own kind alone
+  (2027-01-02: one cylinder read by two walks in two parts, their radii apart by the corners' rounding). Not one whose edges leave the torus's tube, unless the
+  torus's own run as far off it: a straight tube between two bends of a ring has its corners on the ring's torus. A plane across the axis of a torus that took
+  facets so takes back the needles between corners of the circle the two touch along, as the torus takes its first facet,
+  whichever region the walks added last (from every torus, outlines came out longer in three). Measured on the gallery: whole
+  11071 to 11150 (no part fewer), turns 3939.5 to 3710.8, border vertices off
   554 to 251, instructions +0.5%. Tried: overlap in its place (more faces whole, but many parts lose some); what is left never opened
   (small faces lost with it); opened for a tenth lost (two more faces whole, instructions past +2% on some sets); a plane
   taking from a plane too (a nearly flat face fell into its steps, all lower than the tolerance).

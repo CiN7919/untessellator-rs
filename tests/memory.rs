@@ -113,6 +113,36 @@ fn the_ledger_follows_the_heap() {
     }
 }
 
+/// One region of thousands of facets, a ring's: what its walk holds is counted once: counted again as it grows, the
+/// ledger came to twice the heap.
+#[test]
+fn a_large_regions_walk_is_counted_as_it_is() {
+    const AROUND: usize = 128;
+    const ACROSS: usize = 48;
+    let _alone = alone();
+    let at = |k: usize, j: usize| {
+        let [a, b] = [(k % AROUND, AROUND), (j % ACROSS, ACROSS)].map(|(i, n)| std::f64::consts::TAU * i as f64 / n as f64);
+        let r = 20.0 + 5.0 * b.cos();
+        [r * a.cos(), r * a.sin(), 5.0 * b.sin()]
+    };
+    let soup: Vec<f64> = (0..AROUND * ACROSS)
+        .flat_map(|i| {
+            let (k, j) = (i / ACROSS, i % ACROSS);
+            let [a, b, c, d] = [at(k, j), at(k + 1, j), at(k + 1, j + 1), at(k, j + 1)];
+            [a, b, c, a, c, d].concat()
+        })
+        .collect();
+    let start = NOW.load(Relaxed);
+    let m = Mesh::new(soup).unwrap();
+    PEAK.store(NOW.load(Relaxed), Relaxed);
+    let watch = Watch::none();
+    assert_eq!(paint(true, &m, &watch).unwrap().groups.len(), 1);
+    let (real, ledger) = (PEAK.load(Relaxed) - start, watch.peak());
+    let ratio = real as f64 / ledger as f64;
+    println!("a ring: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+    assert!((0.7..=1.5).contains(&ratio), "the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+}
+
 /// Two test parts side by side, a solid of two bodies, painted body by body (pipeline::untessellate with
 /// Options::bodies), by each flow: the ledger follows the heap (the whole mesh held while each body's own is
 /// painted), at its peak it paints as with no quota, and below it it stops over the quota.

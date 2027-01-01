@@ -203,6 +203,17 @@ fn ng_takes_a_torus_whole() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// A round of a wheel's rim, its strips across it many times longer than wide: the facets scouted first are one strip,
+/// which a torus with a wrong axis holds as closely as the round's own. The torus read from two strips takes its place.
+#[test]
+fn ng_paints_a_round_whole_whose_strips_each_lie_on_a_torus_of_their_own() {
+    for (from, to) in [(0.0, 90.0), (90.0, 180.0), (-90.0, 0.0), (180.0, 270.0)] {
+        let m = shapes::torus(46.44, 2.54, from, to, 32, 0.0, 360.0, 126).mesh();
+        let regions: Vec<(Kind, usize)> = painted_ng(&m).into_iter().map(|(kind, facets)| (kind, facets.len())).collect();
+        assert_eq!(regions, [(Kind::Torus, m.count)], "{from} to {to}");
+    }
+}
+
 #[test]
 fn ng_ignores_the_facets_order() {
     let bad = misread_by(&ExplorerNg::default(), &["cylinder", "cone", "sphere"], |s, seed, _| s.clone().shuffled(seed));

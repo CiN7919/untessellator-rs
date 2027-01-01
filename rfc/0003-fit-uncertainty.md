@@ -208,7 +208,8 @@ their farthest corner lies off it (the mesh's tolerance at least).
 The walk's first hypothesis is the seed's own plane, on the seed alone, before any other facet is scouted. A curve's facets are
 flat by twos, so two may as well be a curve's; a plane is likely on them all the same (2026-12-17), only possible on one.
 
-Two uses of U itself were left. Of two births of a kind the likelier stays, on a tie the first. In following's order (4.3)
+Two uses of U itself were left. Of two births of a kind the likelier stays, on a tie the first (since 2027-01-01 where it holds the
+second's facets too; RFC 0001, 4). In following's order (4.3)
 U gave way to a weight by the level (`unlike_weight`). Measured with the NG pipeline on those parts:
 
 | weight: highly likely, likely, below | turns | perimeter / diagonal | area on its surface | parts moved |
