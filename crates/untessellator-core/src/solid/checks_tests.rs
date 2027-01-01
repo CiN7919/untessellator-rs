@@ -82,3 +82,83 @@ fn edges_run_along_each_other_as_held_in_full() {
     }
     assert!(runs > 1000 && not > 1000, "{runs} run along, {not} not");
 }
+
+/// [`mesh_crosses`] with nothing left out: every facet near the place held against every other.
+fn crosses_in_full(mesh: &Mesh, p: V3, r: f64) -> bool {
+    let facets: Vec<[V3; 3]> = (0..mesh.count).map(|t| [0, 1, 2].map(|k| mesh.corner(t, k))).collect();
+    let near = |c: &&[V3; 3]| {
+        (0..3).all(|k| {
+            c.iter().map(|q| q[k]).fold(f64::INFINITY, f64::min) - r <= p[k] && p[k] <= c.iter().map(|q| q[k]).fold(f64::NEG_INFINITY, f64::max) + r
+        })
+    };
+    let near: Vec<&[V3; 3]> = facets.iter().filter(near).collect();
+    // whether an edge of `a` runs through the inside of `b`, by the side of each of its edges, within reach
+    let through = |a: &[V3; 3], b: &[V3; 3]| {
+        let n = cross(sub(b[1], b[0]), sub(b[2], b[0]));
+        [[0, 1], [1, 2], [2, 0]].into_iter().any(|[s, e]| {
+            let (ds, de) = (dot(sub(a[s], b[0]), n), dot(sub(a[e], b[0]), n));
+            let q = add(a[s], scale(sub(a[e], a[s]), ds / (ds - de)));
+            ds * de < 0.0 && norm(sub(q, p)) <= r && (0..3).all(|j| dot(cross(sub(b[(j + 1) % 3], b[j]), sub(q, b[j])), n) > 0.0)
+        })
+    };
+    near.iter().any(|a| near.iter().any(|b| !a.iter().any(|q| b.contains(q)) && through(a, b)))
+}
+
+/// Facets small and large thrown into a box, some sharing a corner: whether they pass through each other at a place is
+/// what holding each against every other tells.
+#[test]
+fn a_mesh_crosses_itself_where_it_does_in_full() {
+    let mut s = 0x1234_5678_9abc_def1u64;
+    let mut next = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        (s >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let mut positions: Vec<f64> = Vec::new();
+    for i in 0..600 {
+        let size = [0.2, 0.5, 1.0, 4.0][i % 4];
+        let at = [0; 3].map(|_| 10.0 * next());
+        for k in 0..3 {
+            // each third facet starts at a corner of the one before it
+            let shared = if k == 0 && i % 3 == 1 { positions.last_chunk::<3>().copied() } else { None };
+            positions.extend(shared.unwrap_or_else(|| at.map(|x| x + size * (next() - 0.5))));
+        }
+    }
+    let mesh = Mesh::new(positions).unwrap();
+    let (mut through, mut not) = (0, 0);
+    for k in 0..600 {
+        let (p, r) = ([0; 3].map(|_| 10.0 * next()), [0.1, 0.4, 1.0, 20.0][k % 4]);
+        let full = crosses_in_full(&mesh, p, r);
+        assert_eq!(mesh_crosses(&mesh, p, r, &Watch::none()), full, "{p:?} within {r}");
+        if full { through += 1 } else { not += 1 }
+    }
+    assert!(through > 100 && not > 100, "{through} places passed through, {not} not");
+}
+
+/// Two waved sheets, one above the other, that nowhere meet: the work of telling so grows with their facets, not with
+/// the pairs of them.
+#[test]
+fn a_mesh_that_does_not_cross_itself_is_told_soon() {
+    let asked = |n: usize| {
+        let at = |i: usize, j: usize, up: f64| [i as f64, j as f64, (0.3 * i as f64).sin() * (0.2 * j as f64).cos() + up];
+        let mut positions: Vec<f64> = Vec::new();
+        for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))) {
+            for up in [0.0, 0.1] {
+                for p in [at(i, j, up), at(i + 1, j, up), at(i + 1, j + 1, up), at(i, j, up), at(i + 1, j + 1, up), at(i, j + 1, up)] {
+                    positions.extend(p);
+                }
+            }
+        }
+        let mesh = Mesh::new(positions).unwrap();
+        let asks = std::sync::atomic::AtomicUsize::new(0);
+        let count = || {
+            asks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            false
+        };
+        assert!(!mesh_crosses(&mesh, [0.0; 3], 1e3, &Watch::new(&count, &|_| {})));
+        asks.into_inner()
+    };
+    let (few, many) = (asked(20), asked(40));
+    assert!(many < 6 * few, "{few} asks of the watch for 1600 facets, {many} for four times as many");
+}

@@ -170,26 +170,14 @@ pub fn solve3(a: [[f64; 3]; 3], b: V3) -> Option<V3> {
     Some(x)
 }
 
-/// k x k solve with partial pivoting (gaussMap.solveN); None when singular or not finite, or when `a` is not k rows
-/// of k numbers for the k of `b`.
+/// K x K solve with partial pivoting (gaussMap.solveN); None when singular or not finite. On arrays: a solid's corners and
+/// edges ask it at every step of theirs.
 #[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
-pub fn solve_n(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
-    let k = b.len();
-    if a.len() != k || a.iter().any(|row| row.len() != k) {
-        return None;
-    }
-    let mut m: Vec<Vec<f64>> = a
-        .iter()
-        .zip(b)
-        .map(|(row, &bi)| {
-            let mut r = row.clone();
-            r.push(bi);
-            r
-        })
-        .collect();
-    for c in 0..k {
+pub fn solve_n<const K: usize>(a: [[f64; K]; K], b: [f64; K]) -> Option<[f64; K]> {
+    let (mut m, mut y) = (a, b);
+    for c in 0..K {
         let mut p = c;
-        for r in (c + 1)..k {
+        for r in (c + 1)..K {
             if m[r][c].abs() > m[p][c].abs() {
                 p = r;
             }
@@ -198,25 +186,27 @@ pub fn solve_n(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
             return None;
         }
         m.swap(c, p);
-        for r in (c + 1)..k {
+        y.swap(c, p);
+        for r in (c + 1)..K {
             let f = m[r][c] / m[c][c];
             if f == 0.0 {
                 continue;
             }
-            for j in c..=k {
+            for j in c..K {
                 m[r][j] -= f * m[c][j];
             }
+            y[r] -= f * y[c];
         }
     }
-    let mut x = vec![0.0; k];
-    for i in (0..k).rev() {
-        let mut s = m[i][k];
-        for j in (i + 1)..k {
+    let mut x = [0.0; K];
+    for i in (0..K).rev() {
+        let mut s = y[i];
+        for j in (i + 1)..K {
             s -= m[i][j] * x[j];
         }
         x[i] = s / m[i][i];
     }
-    if x.iter().all(|v| v.is_finite()) { Some(x) } else { None }
+    x.iter().all(|v| v.is_finite()).then_some(x)
 }
 
 /// The height of `q` along the axis through `origin` in the unit direction `axis`, and its distance from that axis.
