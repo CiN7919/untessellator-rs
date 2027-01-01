@@ -136,7 +136,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     `edit_paint_rest()` (the facets no region holds painted as a whole painting paints them, by the NG loop whatever the
     Pipeline select says, `painting::surfaces_ng_over`: its walks the bucket's, stopped at the seams drawn, and no
     region there refitted or a facet of it taken; each region the loop makes a new one at the loop's own tolerance for
-    it; nothing unpainted: said, nothing changed; run to its end with no progress told and no cancel). Each answers
+    it; nothing unpainted: said, nothing changed; run to its end with no progress told and no cancel),
+    `edit_paint_extrusions()` and `edit_paint_patches()` (of those facets only the linear extrusions, `painting::extrusions`,
+    or the freeform faces, `painting::patches`, the seams and the painted regions' borders shut to them). Each answers
     the facets it changed (`edit_ptr`/`edit_len`: two u32 a facet, its number and its region now) and the info (the
     regions changed: kind, surface numbers, tolerance, facets, worst deviation; the counts; what it did). A patch
     region's `kind` is "patch" ("extrusion" for a linear extrusion, its `surface` with a `direction` too; it takes no
@@ -344,8 +346,11 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     there kept as they are (none fitted again, no facet of theirs taken): the NG loop over the unpainted facets, its
     walks the Bucket's, stopped at the seams drawn, whatever the Pipeline select says (`edit_paint_rest`); the Edit
     state busy meanwhile, as long as a painting of those facets takes, with no progress and no cancel; disabled with
-    nothing unpainted. Undo and redo (Ctrl+Z, Ctrl+Shift+Z, the buttons): a stroke, a fill, a patch, a removal, a
-    retype, a merge, a removal or a retype of several, Clear all, Discard edits, Remove demoted faces and Paint the rest are a step each. **Edit patch** (a patch
+    nothing unpainted. **Paint extrusions** and **Paint patches** (over it) paint only the linear extrusions, or the
+    freeform faces, read among the unpainted facets, each a region on its own surface, as the command line's
+    `--extrusions` and `--patches` read them, and leave the other facets unpainted (`edit_paint_extrusions`,
+    `edit_paint_patches`): to be used before Paint the rest, which would paint such faces in many small pieces. Undo and redo (Ctrl+Z, Ctrl+Shift+Z, the buttons): a stroke, a fill, a patch, a removal, a
+    retype, a merge, a removal or a retype of several, Clear all, Discard edits, Remove demoted faces, Paint extrusions, Paint patches and Paint the rest are a step each. **Edit patch** (a patch
     region's menu): the Patch mode, its dashboard in Edit's place, "Patch N": **Add U curve** and **Add V curve**, each
     a click on an edge inside the patch (or on its border: a wall, below), tracked both ways as Barriers tracks a seam (the same clicks, base edges, stop
     flags and menu, `lines.js`) on the patch's facets alone, so it stops at the patch's border; a U curve is to be a

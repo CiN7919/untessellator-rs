@@ -379,7 +379,8 @@ async function manualWith(module, bytes, a) {
 // `editRetype`, `editMerge` (the regions `regions` made one, fitted by Auto from `facet`), `editRemoveListed` (each of
 // `regions` removed), `editRetypeListed` (each of `regions` fitted as `type`), `editUndo`, `editRedo`, `editClear`, `editDiscard`, `editRemoveDemoted`: the faces the solid built
 // last demoted to facets unpainted; `editPaintRest`, the facets no region holds painted by the NG loop, its walks
-// stopped at the seams drawn as the bucket's, the regions there kept; `editPatchSpace`, the space a patch would take round `facet`, nothing changed;
+// stopped at the seams drawn as the bucket's, the regions there kept; `editPaintExtrusions` and `editPaintPatches`, only the
+// linear extrusions or the freeform faces among those facets; `editPatchSpace`, the space a patch would take round `facet`, nothing changed;
 // `editPatch`, that space made a patch (`swept`: a linear extrusion) at `tol` (mm; 0: the mesh's, as `editStrokeEnd`'s new patch); both bounded by
 // the seams drawn as the bucket is; `editPatchTol`, patch region `region` fitted again at `tol`; `editPatchStep`, its net one step finer (`finer`) or coarser, its tolerance found; `editPatchAuto`, its automatic layout on or off (`auto`); `editPatchGuides`, patch region
 // `region`'s U and V curves set to `words` (a Uint32Array, as edit.rs's edit_patch_guides reads it) and its patch fitted
@@ -462,6 +463,8 @@ async function editWith(a) {
       editDiscard: () => w.edit_discard(),
       editRemoveDemoted: () => w.edit_remove_demoted(),
       editPaintRest: () => { seamsTo(w, a.seams); return w.edit_paint_rest(); },
+      editPaintExtrusions: () => { seamsTo(w, a.seams); return w.edit_paint_extrusions(); },
+      editPaintPatches: () => { seamsTo(w, a.seams); return w.edit_paint_patches(); },
       editPatchSpace: () => { seamsTo(w, a.seams); return w.edit_patch_space(a.facet); },
       editPatch: () => { seamsTo(w, a.seams); return a.swept ? w.edit_extrusion(a.facet, a.tol ?? 0) : w.edit_patch(a.facet, a.tol ?? 0); },
       editPatchTol: () => w.edit_patch_tol(a.region, a.tol ?? 0),

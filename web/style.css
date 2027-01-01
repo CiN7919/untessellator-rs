@@ -313,6 +313,12 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .edit-makes button { display: flex; flex-direction: row; justify-content: flex-start; gap: 6px; width: 100%; padding: 4px 8px; border-color: transparent; background: transparent; color: var(--text); }
 .edit-makes button[aria-checked="true"] { background: var(--hi); color: #fff; }
 /* the actions: a row that wraps, each button as wide as its share */
+/* the unpainted facets painted: the two that read one kind of face side by side, Paint the rest under them */
+.edit-fill { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 6px 0 3px; padding: 6px 0; border: solid var(--line); border-width: 1px 0; }
+.edit-fill-head { grid-column: 1 / -1; color: var(--muted); }
+.edit-fill button { justify-content: center; white-space: nowrap; padding-top: 4px; padding-bottom: 4px; }
+.edit-fill [data-fill="rest"] { grid-column: 1 / -1; }
+.edit-fill button.working { border-color: var(--hi); color: var(--hi); opacity: 1; }
 .edit-actions { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px 0; }
 .edit-actions button { flex: 1 1 auto; justify-content: center; white-space: nowrap; }
 .editp button.danger:hover:not(:disabled), .barp button.danger:hover:not(:disabled), .edit-menu button.danger:hover:not(:disabled) { border-color: var(--error); color: var(--error); }

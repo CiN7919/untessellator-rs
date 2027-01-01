@@ -12,6 +12,10 @@
 //!   are (none fitted again, no facet of theirs taken): the NG loop over the facets no region holds
 //!   (painting::surfaces_ng_over, its walks the bucket's, stopped at the seams drawn; the NG loop whatever flow the page
 //!   asks for, as the classic flow's game and passes would change the regions there), each region it makes a new one;
+//! - `edit_paint_extrusions()` and `edit_paint_patches()`: of the unpainted facets, only the linear extrusions
+//!   (painting::extrusions) or the freeform faces (painting::patches) read among them, each a new region on its own
+//!   surface; the other facets left unpainted, the regions there as they are, the seams drawn and the painted regions'
+//!   borders crossed nowhere;
 //! - `edit_brush(facet, x, y, z, radius, target)` while the button is held: the facets round the point hit (their
 //!   centroids within `radius` of it, reached from the facet hit across its edges) painted into region `target` (-1: a
 //!   new one, made at the stroke's first call; -2: unpainted, the eraser), the facets other regions hold taken too;
@@ -1354,6 +1358,78 @@ fn paint_rest(mesh: &Mesh, ed: &mut Editor, seams: &[(usize, usize)]) -> Result<
     }
     let shut = barriers.map_or(String::new(), |b| format!("; {} shut to the walks by the seams drawn", counted(b.edges(), "edge")));
     let said = format!("{} painted on the {} left; {} still unpainted{shut}", counted(made, "region"), counted(left, "facet"), ed.unpainted);
+    Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true, listed: None })
+}
+
+/// Of the facets no region holds, the faces that are linear extrusions painted (painting::extrusions), each a new region,
+/// the rest left unpainted; all one step to undo. None there: said, nothing changed.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_paint_extrusions() -> u32 {
+    let seams = super::seam_pairs(&state());
+    with_editor(|m, ed| paint_read(m, ed, &seams, true))
+}
+
+/// As [`edit_paint_extrusions`], the freeform faces (painting::patches), each on a B-spline surface.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_paint_patches() -> u32 {
+    let seams = super::seam_pairs(&state());
+    with_editor(|m, ed| paint_read(m, ed, &seams, false))
+}
+
+/// The linear extrusions (`swept`) or the freeform faces among the unpainted facets, each made a region. They are read
+/// from the whole mesh, the edges `seams` and those between an unpainted facet and a painted one shut: so no face
+/// reaches from the one side to the other, and those on painted facets are passed over.
+fn paint_read(mesh: &Mesh, ed: &mut Editor, seams: &[(usize, usize)], swept: bool) -> Result<Done, String> {
+    no_stroke(ed)?;
+    let left = ed.unpainted;
+    if left == 0 {
+        return Ok(Done::said("nothing is unpainted: nothing changed"));
+    }
+    let free = |t: usize| ed.owner.get(t) == Some(&NONE);
+    let borders = mesh.adjacency.iter().enumerate().filter(|&(t, _)| free(t));
+    let borders = borders.flat_map(|(t, near)| near.iter().map(move |e| (t, e.neighbor))).filter(|&(_, n)| !free(n));
+    let shut: Vec<(usize, usize)> = seams.iter().copied().chain(borders).collect();
+    let watch = Watch::none();
+    let barriers = super::barriers_of(mesh, &shut, &watch)?;
+    let found =
+        if swept { painting::extrusions(mesh, barriers.as_ref(), &watch) } else { painting::patches(mesh, ed.face, barriers.as_ref(), &watch) };
+    let (mut step, mut made, mut facets) = (Step::default(), 0, 0);
+    for p in found.map_err(|e| e.to_string())? {
+        if p.facets.is_empty() || p.facets.iter().any(|&t| ed.owner.get(t) != Some(&NONE)) {
+            continue;
+        }
+        let r = ed.add_region();
+        let region = Region {
+            surface: None,
+            worst: worst_on(mesh, &p.facets, &p.surface),
+            patch: Some(Arc::new(p.surface)),
+            tol: p.tol,
+            group: None,
+            guides: Vec::new(),
+            uses: Vec::new(),
+            by_hand: false,
+        };
+        ed.set_region(r, Some(region), &mut step);
+        for &t in &p.facets {
+            ed.set_owner(t, r, &mut step);
+        }
+        made += 1;
+        facets += p.facets.len();
+    }
+    let what = if swept { "extrusion" } else { "patch" };
+    if made == 0 {
+        return Ok(Done::said(format!("no {what} found among the {} unpainted: nothing changed", counted(left, "facet"))));
+    }
+    let many = if made == 1 {
+        what
+    } else if swept {
+        "extrusions"
+    } else {
+        "patches"
+    };
+    let said = format!("{made} {many} painted on {}; {} still unpainted", counted(facets, "facet"), ed.unpainted);
     Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true, listed: None })
 }
 
@@ -2954,6 +3030,58 @@ mod tests {
         let out = applied(mesh, &ed, Basis::default()).expect("applied");
         let solid = super::super::solid_of(Some(&out.kept), b"rest", None);
         assert!(solid.is_ok(), "{:?}", solid.err());
+    }
+
+    /// The extrusions, or the patches, read among the unpainted facets alone: the regions there kept, the rest left
+    /// unpainted, one step that undoes exactly; none of the other kind, and nothing changed by asking again.
+    #[test]
+    fn extrusions_and_patches_are_painted_on_the_unpainted_facets_alone() {
+        use untessellator_shapes::catalogue::{CHANGES, SHAPES, made};
+        for (id, swept) in [("cam", true), ("saddle", false)] {
+            let i = SHAPES.iter().position(|s| s.id == id).expect("a shape");
+            let values: Vec<f64> = SHAPES[i].params.iter().chain(CHANGES).map(|p| p.default).collect();
+            let data = made(i, &values).expect("made").stl();
+            let Opened { mesh, settings, .. } = opened(&data, None, None).expect("opened");
+            let fresh = || {
+                let mut ed = Editor::new(None, mesh.count, settings.face_tol(), Basis::default());
+                ed.seal();
+                ed
+            };
+            let mut ed = fresh();
+            let before = snapshot(&ed);
+            let done = paint_read(&mesh, &mut ed, &[], swept).expect("painted");
+            assert!(ed.alive() > 0 && ed.undo.len() == 1, "{id}: {}", done.said);
+            for v in ed.regions.iter().flatten() {
+                let n = v.patch.as_ref().expect("a patch");
+                assert!(n.extrusion().is_some() == swept && v.surface.is_none() && v.worst <= v.tol, "{id}: {} at {}", v.worst, v.tol);
+            }
+            let (owner, regions, face) = (ed.owner.clone(), ed.regions.clone(), ed.facets_of(0));
+            undoes(&mut ed, &before);
+            // one of its facets painted beforehand stays where it is, and no face found holds a painted facet
+            let mut ed = fresh();
+            bucket(&mesh, &mut ed, face[0] as f64, &[]).expect("filled");
+            let held = ed.owner.clone();
+            paint_read(&mesh, &mut ed, &[], swept).expect("painted");
+            assert!(held.iter().zip(&ed.owner).all(|(&a, &b)| a == NONE || a == b), "{id}: a painted facet moved");
+            // the rest painted after it: what it painted is kept, and asked again there is nothing left
+            let mut ed = fresh();
+            paint_read(&mesh, &mut ed, &[], swept).expect("painted");
+            paint_rest(&mesh, &mut ed, &[]).expect("painted");
+            assert!(owner.iter().zip(&ed.owner).all(|(&a, &b)| a == NONE || a == b) && ed.regions[..regions.len()] == regions[..], "{id}");
+            assert_eq!(ed.unpainted, 0, "{id}");
+            let steps = ed.undo.len();
+            let again = paint_read(&mesh, &mut ed, &[], swept).expect("said");
+            assert!(again.said.contains("nothing changed") && ed.undo.len() == steps, "{}", again.said);
+        }
+        // a part of planes and cylinders has neither
+        let data = include_bytes!("../../../testdata/SampleBracket.stl");
+        let Opened { mesh, settings, .. } = opened(data, None, None).expect("opened");
+        let mut ed = Editor::new(None, mesh.count, settings.face_tol(), Basis::default());
+        ed.seal();
+        for swept in [true, false] {
+            let none = paint_read(&mesh, &mut ed, &[], swept).expect("said");
+            assert!(none.said.contains("nothing changed") && ed.alive() == 0 && ed.undo.is_empty(), "{}", none.said);
+        }
     }
 
     /// The rest painted steps across no seam: no region it makes holds facets of a face on both sides of a seam cut
