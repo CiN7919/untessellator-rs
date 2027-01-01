@@ -298,18 +298,19 @@ fn the_border_finder_is_counted() {
 /// The borders located against the surfaces (brep::conflicts_located), the defects of a mesh that is no solid
 /// located (brep::defects_located, the part with a facet left out), the faults of its solid (Brep::faults), the
 /// solid built (brep::build_watched) and the mesh's bodies told (brep::bodies_watched: the part's, and its pieces
-/// with a facet left out): each one's ledger follows the heap, and below its peak it stops over the quota.
+/// with a facet left out; and many that share an edge, told apart or not): each one's ledger follows the heap, and below its peak it stops over the quota.
 #[test]
 fn the_located_faults_are_counted() {
     let _alone = alone();
     // many shells within one, told inside it over a tree of its facets
     let boxes = common::gridded::boxes_in_a_box(40);
+    let [wedges, lenses] = [common::shared_edge::wedges, common::shared_edge::lenses].map(|many| Mesh::new(many(5000)).unwrap());
     for name in PARTS {
         let m = mesh(name);
         let painted = paint(false, &m, &Watch::none()).unwrap();
         let open = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()[9..].to_vec()).unwrap();
         let solid = brep::build(&m, &painted).unwrap();
-        let runs: [(&str, &dyn Fn(&Watch) -> Result<usize, Error>); 8] = [
+        let runs: [(&str, &dyn Fn(&Watch) -> Result<usize, Error>); 10] = [
             ("conflicts located", &|w| brep::conflicts_located(&m, &painted, FaceTol::Chord, w).map(|(c, l)| c.border + l.vertices.len())),
             ("defects located", &|w| brep::defects_located(&open, w).map(|d| d.open.len())),
             ("solid's faults", &|w| solid.faults(w).map(|f| f.len())),
@@ -318,6 +319,8 @@ fn the_located_faults_are_counted() {
             ("bodies told", &|w| brep::bodies_watched(&m, w).map(|b| b.count)),
             ("pieces told", &|w| brep::bodies_watched(&open, w).map(|b| b.count)),
             ("boxes in a box told", &|w| brep::bodies_watched(&boxes, w).map(|b| b.count)),
+            ("wedges round an edge told", &|w| brep::bodies_watched(&wedges, w).map(|b| b.count)),
+            ("bodies in each other told", &|w| brep::bodies_watched(&lenses, w).map(|b| b.count)),
         ];
         for (what, run) in runs {
             let start = NOW.load(Relaxed);

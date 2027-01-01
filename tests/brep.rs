@@ -1613,6 +1613,30 @@ fn a_hollow_cube_given_inside_out_is_one_body_with_one_void() {
     assert_volume(&b, 26.0, 1e-9);
 }
 
+/// A cube of 5 x 5 x 5 cells with the 3 x 3 x 3 in its middle hollowed out but for a column along one of its corners,
+/// and a loose cell in there that touches the column along an edge. Given wholly inside out, the facets round that edge
+/// bound the empty space beside them as they bound material given the right way out, yet the loose cell is a body either
+/// way, and stays one: two bodies, one void, of volume 125 - 27 + 3 + 1. So it is beside another body given the right
+/// way out.
+#[test]
+fn a_body_touching_the_wall_of_the_cavity_round_it_is_one_inside_out_too() {
+    let inner = |c: &[i32; 3]| c.iter().all(|&x| (1..4).contains(&x));
+    let cells: Vec<[i32; 3]> = (0..125).map(|i| [i % 5, i / 5 % 5, i / 25]).filter(|c| !inner(c) || c[..2] == [1, 1] || *c == [2, 2, 2]).collect();
+    let hollow = voxels(&cells);
+    let mut beside = hollow.clone().flipped();
+    beside.extend(&cube_soup([7.0, 0.0, 0.0], 2.0, 0, &[]));
+    for (name, soup, bodies, volume) in
+        [("as it is", hollow.clone(), 2, 102.0), ("inside out", hollow.flipped(), 2, 102.0), ("inside out beside another", beside, 3, 110.0)]
+    {
+        assert_eq!(brep::check(&soup.mesh()), Ok(brep::Solidity { bodies }), "{name}");
+        let (soup, surfaces) = by_planes(soup);
+        let b = built(&soup, &surfaces).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!((b.bodies, b.shells.len(), voids(&b).len()), (bodies, bodies + 1, 1), "{name}");
+        valid(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_volume(&b, volume, 1e-9);
+    }
+}
+
 /// A cube of 5 x 5 x 5 cells with the 3 x 3 x 3 in its middle hollowed out but for the centre cell: the cavity's
 /// shell is inside one other (a void of the outer body), the centre cell's inside two (an island, a body of its
 /// own): two bodies, three shells, one void, of volume 125 - 27 + 1.
@@ -1990,6 +2014,93 @@ fn cubes_touching_face_to_face_or_at_a_corner_are_two_valid_bodies() {
         valid(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_volume(&b, 2.0, 1e-9);
         assert_eq!(vertices_at(&b, [1.0; 3]).len(), 2, "{name}: the corner both touch at, a vertex of each");
+    }
+}
+
+/// Bodies that share edges come apart where a stretch of skin between shared edges would be turned the wrong way on its
+/// own (the middle of a square tube's hole, a plug in each end of it and a collar round the tube, so that no other
+/// stretch is all round it), and where the angles round an edge do not tell which facets belong together, by the
+/// shells their other edges make: a cube and the same one turned by half a right angle about an edge they share, each
+/// through the other; the corner of a cube cut off as a tetrahedron and laid back in the whole cube, three edges both
+/// theirs; and a cube face to face with one whose side is meshed a little outward at its middle, so the two sides pass
+/// through each other by more than the tolerance. Each body is told its own facets, and built, of its own volume.
+#[test]
+fn bodies_sharing_edges_come_apart_by_their_shells() {
+    let cells = |n: [i32; 3], keep: &dyn Fn([i32; 3]) -> bool| {
+        let all = (0..n[0] * n[1] * n[2]).map(|i| [i % n[0], i / n[0] % n[1], i / n[0] / n[1]]);
+        voxels(&all.filter(|c| keep(*c)).collect::<Vec<_>>())
+    };
+    let inside = |c: [i32; 3], r: i32| (c[0] - 2).abs() <= r && (c[1] - 2).abs() <= r;
+    let tube = cells([5, 5, 4], &|c| inside(c, 1) && !inside(c, 0));
+    let collar = cells([5, 5, 2], &|c| !inside(c, 1) && c[2] == 1);
+    let cube = || cube_soup([0.0; 3], 1.0, 0, &[]);
+    let moved = |to: &dyn Fn(V3) -> V3| {
+        let (cube, mut s) = (cube(), Soup::default());
+        (0..cube.count()).for_each(|t| s.tri([0, 1, 2].map(|k| to(cube.corner(t, k))), 0));
+        s
+    };
+    let h = 0.5f64.sqrt();
+    let mut corner = Soup::default();
+    let [o, x, y, z] = [[0; 3], [1, 0, 0], [0, 1, 0], [0, 0, 1]].map(v3);
+    for t in [[o, y, x], [o, x, z], [o, z, y], [x, y, z]] {
+        corner.tri(t, 0);
+    }
+    // the side x = 1 (the last of QUADS) as four facets round its middle, that 1e-3 out of it
+    let mut bent = Soup::default();
+    (0..10).for_each(|t| bent.tri([0, 1, 2].map(|k| cube().corner(t, k)), 0));
+    let side = QUADS[5].map(v3);
+    (0..4).for_each(|k| bent.tri([side[k], side[(k + 1) % 4], [1.001, 0.5, 0.5]], 0));
+    let plug = |z: f64| cube_soup([2.0, 2.0, z], 1.0, 0, &[]);
+    let cases = [
+        ("a plugged tube in a collar", vec![tube, plug(0.0), plug(3.0), collar], 32.0 + 2.0 + 16.0),
+        ("turned about an edge", vec![cube(), moved(&|p| [h * (p[0] - p[1]), h * (p[0] + p[1]), p[2]])], 2.0),
+        ("a corner in the whole", vec![cube(), corner], 1.0 + 1.0 / 6.0),
+        ("a side bent outward", vec![bent, moved(&|p| add(p, [1.0, 0.0, 0.0]))], 2.0 + 1e-3 / 3.0),
+    ];
+    for (name, bodies, volume) in cases {
+        let (mut soup, mut of) = (Soup::default(), Vec::new());
+        for (i, b) in bodies.iter().enumerate() {
+            soup.extend(b);
+            of.extend(vec![i; b.count()]);
+        }
+        let told = brep::bodies(&soup.mesh());
+        assert_eq!((told.count, &told.refused), (bodies.len(), &None), "{name}");
+        assert_eq!(told.of, of, "{name}");
+        let (soup, surfaces) = by_planes(soup);
+        let b = built(&soup, &surfaces).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(b.bodies, bodies.len(), "{name}");
+        assert_volume(&b, volume, 1e-9);
+    }
+}
+
+/// Two double pyramids on one triangle share its three edges, and no edge joins a skin of either to the other of its
+/// own: only the order round an edge can tell whose each is. Laid on each other and meshed a little through, they are
+/// told apart, each its own facets; but one inside the other and the two through each other are one mesh, the same four
+/// skins one over the other, so that is refused, and not paired one way or the other.
+#[test]
+fn bodies_sharing_all_their_edges_are_told_apart_or_refused() {
+    let lens = |top: f64, under: f64| {
+        let mut s = Soup::default();
+        let round = [0.0f64, 2.0, 4.0].map(|k| (k * std::f64::consts::FRAC_PI_3).sin_cos()).map(|(y, x)| [x, y, 0.0]);
+        for k in 0..3 {
+            let (a, b) = (round[k], round[(k + 1) % 3]);
+            s.tri([a, b, [0.0, 0.0, top]], 0);
+            s.tri([b, a, [0.0, 0.0, under]], 0);
+        }
+        s
+    };
+    let both = |a: Soup, b: &Soup| {
+        let mut soup = a;
+        soup.extend(b);
+        soup
+    };
+    let laid = both(lens(0.6, 0.0), &lens(0.002, -0.6));
+    let told = brep::bodies(&laid.mesh());
+    assert_eq!((told.count, told.refused), (2, None));
+    assert_eq!(told.of, [[0; 6], [1; 6]].concat());
+    for (name, soup) in [("inside", both(lens(0.6, -0.6), &lens(0.3, -0.3))), ("through", both(lens(0.6, -0.3), &lens(0.3, -0.6)))] {
+        let refused = brep::check(&soup.mesh()).expect_err(name);
+        assert!(refused.contains("3 edges where bodies overlap"), "{name}: {refused}");
     }
 }
 

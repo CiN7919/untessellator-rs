@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::testdata;
+use common::{shared_edge, testdata};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -368,6 +368,32 @@ fn the_located_faults_stop_when_told() {
     let m = common::gridded::boxes_in_a_box(40);
     assert_eq!(brep::bodies(&m).count, 65);
     stops_at_any_ask("boxes in a box", 3, &|w| brep::bodies_watched(&m, w));
+}
+
+/// Many bodies that share one edge, thin wedges each a little through the next, and many that share three edges and lie
+/// in each other, which nothing tells apart (brep::bodies_watched): the work grows as the facets do, however many meet
+/// at an edge (by the times it asks), and it asks all along.
+#[test]
+fn many_facets_round_an_edge_are_paired_in_as_many_steps() {
+    for (name, many, apart) in [("wedges", shared_edge::wedges as fn(usize) -> Vec<f64>, true), ("lenses", shared_edge::lenses, false)] {
+        let asks = |n: usize| {
+            let m = Mesh::new(many(n)).unwrap();
+            let (asks, last) = (AtomicUsize::new(0), Mutex::new((Instant::now(), Duration::ZERO)));
+            let count = || {
+                asks.fetch_add(1, Ordering::Relaxed);
+                let mut last = last.lock().unwrap();
+                *last = (Instant::now(), last.1.max(last.0.elapsed()));
+                false
+            };
+            let told = brep::bodies_watched(&m, &Watch::new(&count, &|_| {})).unwrap();
+            assert_eq!((told.refused.is_none(), told.count == n), (apart, apart), "{name}: {} bodies, {:?}", told.count, told.refused);
+            let longest = last.lock().unwrap().1;
+            assert!(longest <= STOPS_WITHIN, "{name}: {n} bodies, {longest:?} without asking");
+            asks.load(Ordering::Relaxed)
+        };
+        let (few, more) = (asks(5_000), asks(40_000));
+        assert!(more <= 10 * few, "{name}: {few} asks for 5000 bodies, {more} for 40000");
+    }
 }
 
 /// The checks of a solid (solid::check), of curved faces, many flat ones, two bodies through each other and a freeform

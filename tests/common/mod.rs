@@ -10,6 +10,7 @@ pub mod models;
 pub mod patched;
 pub mod regress;
 pub mod shared;
+pub mod shared_edge;
 pub mod work;
 
 // fixed hashing, as the core: a part's work (work.rs) repeats from run to run
