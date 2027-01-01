@@ -15,6 +15,7 @@ use super::nurbs::{MAX_DEGREE, Nurbs, basis, eval};
 use super::painting::Painted;
 use super::surface::{Kind, Surface};
 use super::watch::{ASK_EVERY, Charge, Error, Stage, Watch, map_bytes, vec_bytes};
+use std::borrow::Cow;
 
 mod faults;
 mod inside;
@@ -399,6 +400,74 @@ fn same_on(a: &On, b: &On) -> bool {
         (On::Fitted(a), On::Fitted(b)) => coincide(a, b),
         (On::Patch(a), On::Patch(b)) => std::ptr::eq(*a, *b) || a == b,
         _ => false,
+    }
+}
+
+/// The way through the points `p` in steps longer than `tol`, by their places in `p`: from its first point, each time on to
+/// the first one farther than `tol` from the last one taken, and to its end, which none taken after the first lies within
+/// `tol` of. Each point passed over lies within `tol` of the one taken before it or, where the way comes to its end, of that.
+fn strides(p: &[V3], tol: f64, watch: &Watch) -> Vec<usize> {
+    let end = match p.len() {
+        0 => return Vec::new(),
+        1 => return vec![0],
+        n => n - 1,
+    };
+    let apart = |i: usize, j: usize| norm(sub(p[i], p[j])) > tol;
+    let (mut at, mut from) = (vec![0], 0);
+    for i in watch.watched(1..end) {
+        if apart(from, i) {
+            at.push(i);
+            from = i;
+        }
+    }
+    // what is taken beside the end goes, and the way from there on is taken again, by the points that are not beside it
+    while at.len() > 1 && at.last().is_some_and(|&i| !apart(i, end)) && !watch.ticks(1) {
+        at.pop();
+    }
+    from = at.last().copied().unwrap_or(0);
+    for i in watch.watched(from + 1..end) {
+        if apart(from, i) && apart(i, end) {
+            at.push(i);
+            from = i;
+        }
+    }
+    at.push(end);
+    at
+}
+
+/// Whether a way turns by more than a right angle at `b`, coming from `a` and going on to `c`.
+fn back(a: V3, b: V3, c: V3) -> bool {
+    dot(sub(b, a), sub(c, b)) < 0.0
+}
+
+/// Where the way through the points `p` turns back ([`back`]), taken in steps longer than `tol` ([`strides`]), by their
+/// places in `p`: none at its ends, but where it runs `round` to its first point again, which may be one (as place 0).
+///
+/// Where a tube touches a cylinder, the facets along the line they touch in lie on both, and the border may step from one
+/// row of them back to the one beside it. One smooth curve through such a step turns back too, which a reader refuses:
+/// the border has a vertex there, and an edge on either side. A step back within `tol` has none, as its vertices would
+/// stand on each other: the edge runs on past it ([`steady`]).
+fn turns(p: &[V3], round: bool, tol: f64, watch: &Watch) -> Vec<usize> {
+    let at = strides(p, tol, watch);
+    let mut out = Vec::new();
+    if round
+        && let [first, second, .., before, _] = at[..]
+        && back(p[before], p[first], p[second])
+    {
+        out.push(first);
+    }
+    out.extend(watch.watched(at.windows(3)).filter(|w| back(p[w[0]], p[w[1]], p[w[2]])).map(|w| w[1]));
+    out
+}
+
+/// The points an edge through `p` is drawn by: all of them, or where the way through them turns back those it has in
+/// steps longer than `tol` ([`strides`]). A curve through the others would turn back on itself there; each of them lies
+/// within `tol` of one that stays.
+fn steady<'a>(p: &'a [V3], tol: f64, watch: &Watch) -> Cow<'a, [V3]> {
+    if watch.watched(p.windows(3)).any(|w| back(w[0], w[1], w[2])) {
+        Cow::Owned(strides(p, tol, watch).into_iter().filter_map(|i| p.get(i).copied()).collect())
+    } else {
+        Cow::Borrowed(p)
     }
 }
 
@@ -1245,6 +1314,9 @@ fn lay_out<'a>(
     // Two faces on one surface (or on coincident ones facing opposite ways) meet everywhere, in no curve: their edge
     // is the polyline through the mesh's vertices. A closed chain is no line, whatever line its points lie along.
     // Each edge's points then lie on both its surfaces.
+    // A chain that turns back on its way ([`turns`]) is an edge for each stretch between its turns. One whose surfaces meet
+    // in a known curve is not: that runs straight past the step. The chain is asked as a whole whether they do: along a few
+    // points of it they may seem to meet in a line that the rest does not follow.
     let mut he_edge = vec![NONE; tv.len() * 3];
     let mut sides: Vec<(usize, usize)> = Vec::new(); // the faces left of the chain forward, and backward
     let mut ends_he: Vec<(usize, usize)> = Vec::new(); // its first and last half-edge forward
@@ -1252,7 +1324,7 @@ fn lay_out<'a>(
     let mut known: Vec<Option<Curve>> = Vec::new();
     let mut same: Vec<bool> = Vec::new();
     let mut edges: Vec<Vec<V3>> = Vec::new();
-    let mut c: Vec<usize> = Vec::new(); // the chain's vertices, forward
+    let mut run: Vec<usize> = Vec::new(); // the chain's half-edges, forward
     // from the corners first, then the loops without any: one of a loop's vertices starts it
     for (h0, loops) in watch.indices(nh).map(|h| (h, false)).chain(watch.indices(nh).map(|h| (h, true))) {
         if !boundary(h0) || fan[h0] == NONE || he_edge[h0] != NONE || !(loops || corner[fan[h0]]) {
@@ -1260,59 +1332,87 @@ fn lay_out<'a>(
         }
         corner[fan[h0]] = true;
         let (fa, fb) = (face(h0), face(twin[h0]));
-        let (va, mut vb) = (he_from(h0), he_to(h0));
-        c.clear();
-        c.extend([va, vb]);
+        run.clear();
+        run.push(h0);
         let mut h = h0;
-        while !watch.ticks(1) {
-            he_edge[h] = sides.len();
-            he_edge[twin[h]] = sides.len();
-            if corner[fan_to(h)] {
-                break;
-            }
+        while !corner[fan_to(h)] && !watch.ticks(1) {
             h = turn(h).ok_or("a boundary that does not continue")?;
-            vb = he_to(h);
-            c.push(vb);
+            run.push(h);
         }
-        let mut p: Vec<V3> = watch.watched(&c).map(|&v| pos[v]).collect();
-        // stopped: p may be short
-        if watch.stopped() {
-            return Err(stopped());
-        }
-        let one = geo[fa].zip(geo[fb]).is_some_and(|(a, b)| same_on(&a, &b));
-        let k = if one { None } else { geo[fa].zip(geo[fb]).and_then(|(a, b)| meeting_curve(&a, &b, &p, tol, watch)) };
-        let k = k.filter(|k| !(va == vb && matches!(k, Curve::Line { .. }))).and_then(|k| {
+        let on = geo[fa].zip(geo[fb]);
+        let one = on.is_some_and(|(a, b)| same_on(&a, &b));
+        // the points of a stretch of the chain, from vertex to vertex, and the curve known to run through both its ends
+        let points = |run: &[usize], pos: &[V3]| -> Vec<V3> {
+            let first = run.first().map(|&h| pos[he_from(h)]);
+            first.into_iter().chain(watch.watched(run).map(|&h| pos[he_to(h)])).collect()
+        };
+        let curve = |p: &[V3], (va, vb): (usize, usize), pos: &mut [V3]| -> Option<Curve> {
+            let (a, b) = on.filter(|_| !one)?;
+            let k = meeting_curve(&a, &b, p, tol, watch).filter(|k| !(va == vb && matches!(k, Curve::Line { .. })))?;
             if va == vb && out[va] == 2 {
                 pos[va] = k.project(pos[va]);
             }
             k.through(pos[va], pos[vb], tol)
-        });
-        let last = p.len().saturating_sub(1);
-        // a loop's own vertex may have moved
-        for (i, v) in [(0, va), (last, vb)] {
-            if let Some(q) = p.get_mut(i) {
-                *q = pos[v];
+        };
+        // the chain, or where it is cut its stretches one after another, each asked the same again: its ends to come, the
+        // next one last
+        let (mut from, mut ends_at, mut round) = (0, vec![run.len()], loops);
+        while let Some(&to) = ends_at.last() {
+            let piece = &run[from..to];
+            let (Some(&first), Some(&end)) = (piece.first(), piece.last()) else { break };
+            let (va, vb) = (he_from(first), he_to(end));
+            let mut p = points(piece, &pos);
+            let k = curve(&p, (va, vb), &mut pos);
+            let cuts = if k.is_none() { turns(&p, round, tol, watch) } else { Vec::new() };
+            // stopped: p may be short
+            if watch.stopped() {
+                return Err(stopped());
             }
-        }
-        match (geo[fa], geo[fb], k) {
-            _ if one => {}
-            (_, _, Some(k)) => {
-                for q in watch.watched(p.get_mut(1..last).unwrap_or_default()) {
-                    *q = k.project(*q);
+            if let Some(&turn) = cuts.first() {
+                if std::mem::take(&mut round) {
+                    // a loop runs from one of its turns
+                    run.rotate_left(turn);
+                } else {
+                    ends_at.extend(watch.watched(cuts.iter().rev()).map(|&i| from + i));
+                }
+                continue;
+            }
+            ends_at.pop();
+            from = to;
+            for &h in watch.watched(piece) {
+                he_edge[h] = sides.len();
+                he_edge[twin[h]] = sides.len();
+            }
+            if watch.stopped() {
+                return Err(stopped());
+            }
+            let last = p.len().saturating_sub(1);
+            // a loop's own vertex may have moved
+            for (i, v) in [(0, va), (last, vb)] {
+                if let Some(q) = p.get_mut(i) {
+                    *q = pos[v];
                 }
             }
-            (Some(a), Some(b), None) => match refine(&p, &[a, b], tol, watch) {
-                Some(q) => p = q,
-                None => return Ok(Err((vec![fa, fb], verts[c[c.len() / 2]]))),
-            },
-            _ => {}
+            match (geo[fa], geo[fb], k) {
+                _ if one => {}
+                (_, _, Some(k)) => {
+                    for q in watch.watched(p.get_mut(1..last).unwrap_or_default()) {
+                        *q = k.project(*q);
+                    }
+                }
+                (Some(a), Some(b), None) => match refine(&p, &[a, b], tol, watch) {
+                    Some(q) => p = q,
+                    None => return Ok(Err((vec![fa, fb], verts[he_to(piece[(piece.len() - 1) / 2])]))),
+                },
+                _ => {}
+            }
+            sides.push((fa, fb));
+            ends_he.push((first, end));
+            ends.push((va, vb));
+            known.push(k);
+            same.push(one);
+            edges.push(p);
         }
-        sides.push((fa, fb));
-        ends_he.push((h0, h));
-        ends.push((va, vb));
-        known.push(k);
-        same.push(one);
-        edges.push(p);
     }
 
     // loops: each face's chains, end to start (a chain runs forward on its first side, backward on its second). A
@@ -2653,8 +2753,9 @@ fn nearness(p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> f64 {
 
 /// Points along an edge on both surfaces: between each two, while the chord's middle strays from either by more
 /// than `tol` (on a patch, [`nearness`]), the middle moved onto both (at most a quarter of the chord away: a curve farther off is not this
-/// boundary). None when that fails.
+/// boundary), past a step back within `tol` ([`steady`]). None when that fails.
 fn refine(p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> Option<Vec<V3>> {
+    let p = &*steady(p, tol, watch);
     // nearer than the tolerance asks where the surfaces allow it; where they do not (all but tangent), as it asks
     let near = nearness(p, on, tol, watch);
     if near < tol
@@ -4170,6 +4271,114 @@ mod tests {
         let pos = [[0.0; 3], [2.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
         let n = facet_normal(0, &[[0, 1, 2]], &[0, 1, 2], &pos, &w);
         assert!((norm(n) - 1.0).abs() < 1e-12 && n[0].abs() < 1e-12, "{n:?}");
+    }
+
+    /// An edge's points that step back within the tolerance, in one step or in several, at an end or inside: the edge runs
+    /// on past them, an arc where the others lie on one. A longer step back stays in it.
+    #[test]
+    fn an_edge_runs_on_past_a_step_back_within_the_tolerance() {
+        let at = |deg: f64| [deg.to_radians().cos(), deg.to_radians().sin(), 0.0];
+        let hair = (TOL / 8.0).to_degrees();
+        let curve = |degs: &[f64]| {
+            let p: Vec<V3> = degs.iter().map(|&d| at(d)).collect();
+            let p = steady(&p, TOL, &Watch::none());
+            (curve_through(&p, None, TOL, &Watch::none()).expect("a curve"), p.len())
+        };
+        let even = [0.0, 10.0, 20.0, 30.0, 40.0];
+        assert_eq!(curve(&even).1, 5);
+        for back in [
+            vec![0.0, 10.0, 20.0, 20.0 - hair, 30.0, 40.0],
+            vec![0.0, 10.0, 20.0, 20.0 - hair, 20.0 + hair, 20.0 - 2.0 * hair, 30.0, 40.0],
+            vec![0.0, -hair, 10.0, 20.0, 30.0, 40.0 + hair, 40.0],
+        ] {
+            let (edge, left) = curve(&back);
+            assert!(matches!(edge, EdgeCurve::Circle { radius, .. } if (radius - 1.0).abs() < TOL), "{back:?}");
+            assert_eq!(left, 5, "{back:?}");
+        }
+        let (edge, left) = curve(&[0.0, 10.0, 20.0, 15.0, 30.0, 40.0]);
+        assert!(matches!(edge, EdgeCurve::BSpline { .. }) && left == 6);
+    }
+
+    /// Ways that run to and fro in steps of up to 1.6 tolerances, and two that run out in short steps and come back in a long
+    /// one: cut where they turn back, as the layout cuts them, each stretch is longer than the tolerance, the points that
+    /// stay in it turn back nowhere, and each one left out lies within the tolerance of one that stays.
+    #[test]
+    fn a_way_cut_at_its_turns_runs_on_without_one() {
+        let none = Watch::none();
+        let mut seed = 1_u32;
+        let mut step = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            f64::from(seed >> 16 & 0x7fff) / f64::from(0x7fff)
+        };
+        let mut ways: Vec<Vec<V3>> = [vec![0.0, 0.9, 1.8, 2.7, 3.6, 0.3], vec![9.0, 0.0, 0.9, 1.8, 2.7, 3.6, 4.5, -3.0]]
+            .map(|xs| xs.iter().map(|&x: &f64| [x * TOL, 0.0, 0.0]).collect())
+            .to_vec();
+        for _ in 0..2000 {
+            let (drift, mut at) = (0.6 * step(), [0.0; 3]);
+            let mut way = vec![at];
+            for _ in 0..40 {
+                at = add(at, [drift + 2.0 * step() - 1.0, step() - 0.5, step() - 0.5].map(|x| x * TOL));
+                way.push(at);
+            }
+            ways.push(way);
+        }
+        let (mut cut, mut left_out) = (0, 0);
+        for p in &ways {
+            let (mut from, mut ends_at) = (0, vec![p.len() - 1]);
+            while let Some(&to) = ends_at.last() {
+                let piece = &p[from..=to];
+                let cuts = turns(piece, false, TOL, &none);
+                if !cuts.is_empty() {
+                    ends_at.extend(cuts.iter().rev().map(|i| from + i));
+                    cut += cuts.len();
+                    continue;
+                }
+                let stay = steady(piece, TOL, &none);
+                let long: f64 = stay.windows(2).map(|w| norm(sub(w[1], w[0]))).sum();
+                assert!(long > TOL || to - from == p.len() - 1, "{piece:?}: its ends stand on each other");
+                left_out += piece.len() - stay.len();
+                assert!(!stay.windows(3).any(|w| back(w[0], w[1], w[2])), "{stay:?} turns back");
+                for q in piece {
+                    assert!(stay.iter().any(|&k| norm(sub(k, *q)) <= TOL), "{q:?} of {piece:?} is far from {stay:?}");
+                }
+                ends_at.pop();
+                from = to;
+            }
+        }
+        assert!(cut > 1000 && left_out > 10_000, "{cut} turns, {left_out} points left out");
+    }
+
+    /// A step back of half the tolerance on a patch: the edge bends as its face does, held to a small share of the
+    /// tolerance, and runs on past the step all the same.
+    #[test]
+    fn an_edge_on_a_patch_runs_on_past_a_step_back_within_the_tolerance() {
+        let tol = 0.17;
+        let (n, _) = strip(3.6, 18.0, 2);
+        let on = [On::Patch(&n), On::Fitted(plane([0.0, 0.0, 0.2], Z))];
+        let p: Vec<V3> = [0.0, 0.3, 0.6, 0.6 - 0.5 * tol / 3.6, 1.0].iter().map(|&u| n.point([u, 0.4])).collect();
+        assert!(p[3][0] < p[2][0] && nearness(&p, &on, tol, &Watch::none()) < norm(sub(p[3], p[2])), "no step back to run past");
+        let drawn = edge_of(&p, &on, tol).drawn(p[4], &Watch::none());
+        assert!(drawn.windows(2).all(|w| w[1][0] >= w[0][0]), "the edge turns back: {drawn:?}");
+    }
+
+    /// Where a way turns back, in steps of the tolerance: reached by short steps or left by them, at the far end of it; not
+    /// where it steps back within the tolerance, nor beside an end; round a loop, at the point it is taken from too.
+    #[test]
+    fn a_way_turns_back_where_it_has_gone_farther_than_the_tolerance() {
+        let at = |xs: &[f64], round: bool| turns(&xs.iter().map(|&x| [x * TOL, 0.0, 0.0]).collect::<Vec<V3>>(), round, TOL, &Watch::none());
+        assert_eq!(at(&[0.0, 10.0, 10.9, 11.8, 5.0], false), [3]);
+        assert_eq!(at(&[0.0, 0.9, 1.8, 2.7, 3.6, 0.3], false), [4]);
+        assert_eq!(at(&[0.0, 10.0, 9.1, 8.2, 20.0], false), [1, 3]);
+        assert_eq!(at(&[0.0, 10.0, 10.1, 5.0, 20.0], false), [1, 3]);
+        // its end within the tolerance of the last step, and farther from the tip past that
+        assert_eq!(at(&[0.0, 10.0, 10.9, 9.5], false), [2]);
+        assert!(at(&[0.0, 10.0, 9.5, 20.0], false).is_empty());
+        assert!(at(&[0.0, 10.0, 20.0, 19.5], false).is_empty() && at(&[0.0], false).is_empty() && at(&[], true).is_empty());
+        assert_eq!(at(&[0.0, 10.0, 5.0, 0.0], true), [0, 1]);
+        assert_eq!(at(&[5.0, 10.0, 0.0, 0.5, 5.0], true), [1, 2]);
+        // a square corner is no turn back
+        let square: Vec<V3> = [[0.0, 0.0], [9.0, 0.0], [9.0, 9.0], [0.0, 9.0], [0.0, 0.0]].map(|[x, y]| [x * TOL, y * TOL, 0.0]).to_vec();
+        assert!(turns(&square, true, TOL, &Watch::none()).is_empty());
     }
 
     /// An arc of the unit circle made from its points runs from the first point to the last the way they go, round
