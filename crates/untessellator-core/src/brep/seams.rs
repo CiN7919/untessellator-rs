@@ -17,7 +17,8 @@
 //! is lower u. A sphere's frame is the writer's choice (any right-handed frame about its centre is the same surface,
 //! its normal outward), and each face is written on a sphere of its own: a face on one whose loops wind round no axis
 //! of its frame but go round another line through its centre (a zone between parallel circles about it) is seamed about
-//! that line, its sphere written turned to it. A loop with a vertex on a pole (a cone's apex, a sphere's pole) has its
+//! that line, its sphere written turned to it; and one with a corner beside a pole, on neither side of it for certain,
+//! is written on a sphere turned so that both its poles are clear of it. A loop with a vertex on a pole (a cone's apex, a sphere's pole) has its
 //! seam there already (a spindle torus's apexes too) and is not counted.
 //!
 //! Where a seam goes: along a closing line (a value of the winding angle) that each of the two loops crosses once and
@@ -50,7 +51,7 @@
 
 use super::super::geom::{V3, add, cross, dot, norm, normalize, scale, sub};
 use super::super::watch::Watch;
-use super::{Brep, EdgeCurve, FaceSurface, Frame};
+use super::{Brep, EdgeCurve, FaceSurface, Frame, square_to};
 use std::f64::consts::{PI, TAU};
 
 /// A curve of the sealed solid: the solid's own, or one made here (a seam, a circle started at its moved vertex).
@@ -84,7 +85,7 @@ pub struct Sealed<'a> {
     pub curves: Vec<Src<'a>>,
     pub edges: Vec<Edge>,
     pub loops: Vec<Vec<Vec<(usize, bool)>>>,
-    /// Each face's sphere turned (its frame about the axis its loops go round), where it was.
+    /// Each face's sphere turned (its frame about the axis its loops go round, or one clear of them), where it was.
     pub frames: Vec<Option<Frame>>,
     pub seams: usize,
     pub left: usize,
@@ -131,6 +132,12 @@ pub fn seal<'a>(brep: &'a Brep, add: bool, seamed: &[bool], watch: &'a Watch<'a>
                 if !matches!(outcome, Outcome::Plain) {
                     break;
                 }
+            }
+            if matches!(outcome, Outcome::Plain)
+                && let Some(turned) = s.beside_pole(fi, &round, brep.tolerance)
+                && let Some(slot) = s.frames.get_mut(fi)
+            {
+                *slot = Some(Frame { origin: turned.o, axis: turned.z, ref_dir: turned.x });
             }
         }
         match outcome {
@@ -801,6 +808,39 @@ impl Sealed<'_> {
             }
         }
         out
+    }
+
+    /// `round`'s sphere turned so that its poles are clear of face `fi`, where a corner of the face lies beside one of
+    /// them: within the tolerance, but not on it (a ball corner between three rounds, its axis one of theirs). The
+    /// angle round the axis is anything there, and a reader follows the loop past the pole to the wrong side. Its axis
+    /// is square to the middle of the face's loops, of two such the one they keep further from, and its reference
+    /// direction that middle; None where a loop would wind round it.
+    fn beside_pole(&self, fi: usize, round: &Round, tol: f64) -> Option<Round> {
+        let Kind::Sphere(r) = round.kind else { return None };
+        let loops = self.loops.get(fi)?;
+        let off = |round: &Round, p: V3| self.watch.watched(round.poles()).map(|q| norm(sub(p, q))).fold(f64::INFINITY, f64::min);
+        let mut corners = self
+            .watch
+            .watched(loops.iter().flatten())
+            .filter_map(|&(e, fw)| self.edges.get(e).and_then(|e| self.vertex(if fw { e.start } else { e.end })));
+        if !corners.any(|p| (1e-10 * r..=2.0 * tol).contains(&off(round, p))) {
+            return None;
+        }
+        let rings: Vec<Vec<(V3, usize)>> = self.watch.watched(loops).map(|lp| self.loop_points(lp, round, tol)).collect::<Option<_>>()?;
+        let points = || self.watch.watched(rings.iter().flatten()).map(|q| q.0);
+        let middle = normalize(points().fold([0.0; 3], |m, p| add(m, sub(p, round.o))));
+        let (x, y) = square_to(middle);
+        let about = |z: V3| Round { o: round.o, z, x: middle, y: cross(z, middle), kind: round.kind };
+        let (away, turned) = [x, y]
+            .map(about)
+            .into_iter()
+            .map(|a| (points().map(|p| off(&a, p)).fold(f64::INFINITY, f64::min), a))
+            .max_by(|a, b| a.0.total_cmp(&b.0))?;
+        let plain = |lp: &Vec<(usize, bool)>| {
+            let w = self.wind(&turned, lp, tol);
+            !w.lost && w.turns == [0; 2]
+        };
+        (away > 2.0 * tol && self.watch.watched(loops).all(plain)).then_some(turned)
     }
 
     /// Where loop `li` of face `fi` crosses the closing line at angle `at`: its edge, the parameter along it and the

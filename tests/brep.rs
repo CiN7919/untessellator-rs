@@ -1916,6 +1916,36 @@ fn a_whole_sphere_is_one_valid_face() {
     assert_whole(&b, "sphere", "VERTEX_LOOP(", 4.0 / 3.0 * std::f64::consts::PI * r.powi(3));
 }
 
+/// An eighth of a ball turned by a hair, so that one of its corners lies beside the pole of its sphere, 2e-5 mm past it:
+/// on neither side of it for a reader, which takes the face for another (loop-on-pole). Its sphere is written turned
+/// clear of its corners: valid, its four faces kept, of an eighth of the ball's volume.
+#[test]
+fn a_ball_corner_beside_its_spheres_pole_is_written_on_a_sphere_turned_from_it() {
+    let (r, n, hair) = (10.0, 12, 2e-6);
+    let turned = |p: V3| normalize(add(p, scale(cross([0.6, -0.8, 0.0], p), hair)));
+    let at = |i: usize, j: usize| scale(turned(normalize([i, j, n - i - j].map(|k| k as f64))), r);
+    let mut soup = Soup::default();
+    for (i, j) in (0..n).flat_map(|i| (0..n - i).map(move |j| (i, j))) {
+        soup.tri([at(i, j), at(i + 1, j), at(i, j + 1)], 0);
+        if i + j + 1 < n {
+            soup.tri([at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)], 0);
+        }
+    }
+    let o = [0.0; 3];
+    for i in 0..n {
+        soup.tri([o, at(i + 1, 0), at(i, 0)], 1);
+        soup.tri([o, at(0, i), at(0, i + 1)], 2);
+        soup.tri([o, at(n - i - 1, i + 1), at(n - i, i)], 3);
+    }
+    let side = |k: usize| Some(Surface::Plane { origin: o, normal: turned([0, 1, 2].map(|i| if i == k { -1.0 } else { 0.0 })) });
+    let b = built(&soup, &[Some(Surface::Sphere { center: o, radius: r }), side(1), side(0), side(2)]).unwrap();
+    assert_eq!((b.faces.len(), b.facet_faces()), (4, 0));
+    assert!(b.vertices.iter().any(|p| (1e-5..b.tolerance).contains(&norm(sub(*p, [0.0, 0.0, r])))), "a corner beside the pole");
+    assert_eq!(failing(&b), std::collections::BTreeMap::new());
+    let (v, whole) = (measured(&step::write(&b, "ball"), "ball", 4), std::f64::consts::PI * r.powi(3) / 6.0);
+    assert!((v - whole).abs() <= 1e-9 * whole, "volume {v}, an eighth of the ball's {whole}");
+}
+
 /// A whole torus painted as one group is one face, the whole torus: in STEP bounded by its two seams.
 #[test]
 fn a_whole_torus_is_one_valid_face() {
