@@ -9,7 +9,7 @@ use super::super::super::watch::Watch;
 use super::super::gaps::{BodyGaps, Gaps};
 use super::super::of_brep::{Made, of_brep};
 use super::super::{Checks, Defect, DefectKind, Note, Part};
-use super::{blame, blame_gaps, judge};
+use super::{blame, blame_gaps, judge, judged};
 
 /// The box, 10 wide, its corners' facets outward: bottom, top, then the four sides; every side but the top painted on
 /// its plane.
@@ -245,4 +245,20 @@ fn a_box_is_judged_for_real() {
     }
     let j = judge(&b, &none).expect("a verdict");
     assert!(!j.valid && j.line.contains("the body is not closed") && j.line.contains("the file leaves out 1 face"), "{}", j.line);
+}
+
+/// Without its blames asked for, a solid is valid or not as with them, and one its gaps refuse says so without the checks.
+#[test]
+fn a_solid_its_gaps_refuse_is_not_checked_further() {
+    let (mut b, _) = boxed();
+    let none = Watch::none();
+    let both = |b: &Brep| [true, false].map(|blames| judged(b, blames, &none).expect("a verdict"));
+    let [full, short] = both(&b);
+    assert!(full.valid && full == short);
+    b.vertices[0][0] += 0.01;
+    let [full, short] = both(&b);
+    assert!(!full.valid && !full.blames.is_empty() && full.line.contains("the checks find"), "{}", full.line);
+    assert!(!short.valid && short.blames.is_empty() && short.line.ends_with("; not checked further"), "{}", short.line);
+    let gap = short.line.trim_end_matches("; not checked further");
+    assert!(full.line.starts_with(gap), "{} / {}", full.line, short.line);
 }

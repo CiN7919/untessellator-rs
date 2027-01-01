@@ -25,6 +25,12 @@ use super::{Checks, Defect, DefectKind, Part, check};
 /// # Errors
 /// The watch said to stop, or what this holds passed its quota.
 pub fn judge(brep: &Brep, watch: &Watch) -> Result<Judged, Error> {
+    judged(brep, true, watch)
+}
+
+/// [`judge`]; where nobody asks for its `blames`, a solid its gaps refuse already is not checked any further, and
+/// nothing is blamed.
+pub(in super::super) fn judged(brep: &Brep, blames: bool, watch: &Watch) -> Result<Judged, Error> {
     let made = of_brep(brep, watch)?;
     let mut held = watch.charge("a solid judged");
     held.set(made.bytes(watch));
@@ -33,11 +39,14 @@ pub fn judge(brep: &Brep, watch: &Watch) -> Result<Judged, Error> {
         let along = Followed::of(&made.model, watch)?;
         gaps(&made.model, &along, watch)?
     };
-    let checks = check(&made.model, None, watch)?;
     let mut blockers = measured.blockers(named);
     if !made.omitted.is_empty() {
         blockers.push(format!("the file leaves out {}", made.omitted));
     }
+    if !blames && !blockers.is_empty() {
+        return Ok(Judged { valid: false, blames: Vec::new(), line: format!("{}; not checked further", blockers.join("; ")) });
+    }
+    let checks = check(&made.model, None, watch)?;
     blockers.extend(checks.blocker());
     let mut blames = blame(&checks, &made, brep, watch);
     if blames.is_empty() {

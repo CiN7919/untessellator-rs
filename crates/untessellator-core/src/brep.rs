@@ -131,10 +131,11 @@ impl<'a> Check<'a> {
         Check { judge: Some(judge), ..Check::new(budget, step) }
     }
 
-    fn judge(&self, brep: &Brep, watch: &Watch) -> Result<Judged, Error> {
+    /// The verdict on `brep`; its `blames` only where asked for.
+    fn judge(&self, brep: &Brep, blames: bool, watch: &Watch) -> Result<Judged, Error> {
         let judged = match self.judge {
             Some(judge) => judge(brep),
-            None => super::solid::judge::judge(brep, watch)?,
+            None => super::solid::judge::judged(brep, blames, watch)?,
         };
         watch.check()?;
         Ok(judged)
@@ -973,9 +974,7 @@ fn faces_of(
         };
         let (Some(check), Some(round)) = (check, round) else { return Ok((brep, checked)) };
         checked.rounds += 1;
-        let mut judged = check.judge(&brep, watch)?;
         // what is off the mesh is blamed too: a valid solid may not be the part
-        let mut valid = judged.valid;
         let off = brep.off_mesh(mesh, watch)?;
         let on = |f: &usize| brep.faces.get(*f).is_some_and(Face::on_surface);
         let strays: Vec<Blame> = watch
@@ -986,6 +985,12 @@ fn faces_of(
             watch.check()?;
         }
         watch.check()?;
+        // first, and alone: faces carried off the mesh cross others and turn their edges back, which the checks
+        // blame on whatever is there; those left are blamed in the next round
+        let left = |b: &Blame| b.at.iter().any(|&f| cand_of.get(f).is_some_and(|&c| c != NONE && keep[c]));
+        let alone = watch.watched(&strays).any(left);
+        let mut judged = check.judge(&brep, !alone, watch)?;
+        let mut valid = judged.valid;
         // the solid as first built refused, with edges shorter than its tolerance: the same, stating a finer one
         let mut refined = false;
         if !valid && (checked.given_up == 0 || fine_before) && !check.apart.get() {
@@ -994,8 +999,8 @@ fn faces_of(
             if let Some(fine) = fine {
                 let wide = std::mem::replace(&mut brep.tolerance, fine);
                 // a fine tolerance has the edges followed at many more points: the retry is made where the quota lets it, and
-                // the solid is as if it had not helped where not
-                let again = watch.if_it_fits(|within| check.judge(&brep, within))?.unwrap_or_else(|| {
+                // the solid is as if it had not helped where not. (Not valid, it blames nothing: the round's own verdict does.)
+                let again = watch.if_it_fits(|within| check.judge(&brep, false, within))?.unwrap_or_else(|| {
                     judged.line += &format!("; not judged with its tolerance {fine:.1e}, for want of memory");
                     Judged::default()
                 });
@@ -1019,10 +1024,7 @@ fn faces_of(
         if !strays.is_empty() {
             judged.valid = false;
             judged.line = format!("{}; {} corners and edges off the mesh", judged.line, strays.len());
-            // first, and alone: faces carried off the mesh cross others and turn their edges back, which the checks
-            // blame on whatever is there; those left are blamed in the next round
-            let left = |b: &Blame| b.at.iter().any(|&f| cand_of.get(f).is_some_and(|&c| c != NONE && keep[c]));
-            if watch.watched(&strays).any(left) {
+            if alone {
                 judged.blames = strays;
             }
         }
