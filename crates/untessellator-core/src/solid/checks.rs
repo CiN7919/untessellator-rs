@@ -1123,8 +1123,10 @@ impl<'a> Ck<'a> {
         for g in watch.watched(groups) {
             for (i, &a) in watch.watched(g.iter().enumerate()) {
                 for &b in watch.watched(&g[i + 1..]) {
-                    if let Some(apart) = self.same_curve(a, b)
+                    // (how far apart they lie last: every point of both is asked for it)
+                    if self.side_by_side(a, b)
                         && let Some(why) = self.unpaired(a, b)
+                        && let Some(apart) = self.same_curve(a, b)
                     {
                         let note = format!("its length; the two lie within {apart:.3e} mm of each other: {why}");
                         let p = self.middle(a);
@@ -1327,9 +1329,22 @@ impl<'a> Ck<'a> {
         None
     }
 
-    /// How far apart two edges between the same vertices lie, where that is within the tolerance all along: every
-    /// point of each within it of the other's curve, and the middle of each beside the other's own stretch of that
-    /// curve (two arcs of one circle between the same ends are not one edge).
+    /// Whether the middle of each of two edges lies beside the other's own stretch of its curve: two arcs of one circle
+    /// between the same ends, or the two parts of any closed curve, are not one edge.
+    fn side_by_side(&self, a: usize, b: usize) -> bool {
+        let watch = self.watch;
+        [(a, b), (b, a)].into_iter().all(|(x, y)| {
+            // the other's stretch as a polygon through its points sags from its curve by at most 3% of a step
+            let mid = self.middle(x);
+            let ps = &self.pts[y];
+            let step = watch.watched(ps.windows(2)).map(|w| norm(sub(w[1].p, w[0].p))).fold(0.0, f64::max);
+            let near = watch.watched(ps.windows(2)).map(|w| segment_distance(mid, w[0].p, w[1].p)).fold(f64::INFINITY, f64::min);
+            near <= self.tol + 0.03 * step
+        })
+    }
+
+    /// How far apart two edges [`Ck::side_by_side`] lie, where that is within the tolerance all along: every point of each
+    /// within it of the other's curve.
     fn same_curve(&self, a: usize, b: usize) -> Option<f64> {
         let watch = self.watch;
         let mut apart = 0.0f64;
@@ -1340,14 +1355,6 @@ impl<'a> Ck<'a> {
                 if apart > self.tol {
                     return None;
                 }
-            }
-            // the other's stretch as a polygon through its points sags from its curve by at most 3% of a step
-            let mid = self.middle(x);
-            let ps = &self.pts[y];
-            let step = watch.watched(ps.windows(2)).map(|w| norm(sub(w[1].p, w[0].p))).fold(0.0, f64::max);
-            let near = watch.watched(ps.windows(2)).map(|w| segment_distance(mid, w[0].p, w[1].p)).fold(f64::INFINITY, f64::min);
-            if near > self.tol + 0.03 * step {
-                return None;
             }
         }
         Some(apart)
