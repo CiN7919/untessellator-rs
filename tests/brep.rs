@@ -2545,6 +2545,53 @@ fn a_frustum_on_a_cone_given_the_other_way_is_valid() {
     frustum_on(Surface::Cone { axis: [0.0, 0.0, 1.0], apex: [0.0, 0.0, 10.0], half_angle: -std::f64::consts::FRAC_PI_4 });
 }
 
+/// A cone's band between a narrow and a wide cylinder, each of two half shells, the wide rim's corners turned a hair from the
+/// narrow rim's: the angle is within the tolerance at the narrow rim and twice it at the wide one. The seam goes through a
+/// corner of the wide rim then, and the narrow rim's moves onto it: no corner moves past the tolerance, and no rim is split
+/// beside one, in the solid or in its file, whichever rim is the lower.
+#[test]
+fn a_cones_seam_moves_no_corner_past_the_tolerance_and_splits_no_rim() {
+    let (r, wide, n) = (1.0, 10.0, 32);
+    for (low, high) in [(wide, r), (r, wide)] {
+        let profile = [(0.0, 0.0), (low, 0.0), (low, 2.0), (high, 11.0), (high, 13.0), (0.0, 13.0)];
+        let half = |k: usize, i: usize| usize::from(i >= n / 2) + k;
+        let mut soup = revolve(&profile, n, false, &|k, i| match k {
+            0 => 0,
+            1 => half(1, i),
+            2 => 3,
+            3 => half(4, i),
+            _ => 6,
+        });
+        let tol = soup.mesh().exact();
+        let (sin, cos) = (2.0 * tol / wide).sin_cos();
+        for p in soup.p.as_chunks_mut::<3>().0.iter_mut().filter(|p| (p[2] < 5.0) == (low == wide)) {
+            (p[0], p[1]) = (p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos);
+        }
+        let z = [0.0, 0.0, 1.0];
+        let cylinder = |radius| Some(Surface::Cylinder { axis: z, point: [0.0; 3], radius });
+        let (axis, apex) = if low == wide { (neg(z), 12.0) } else { (z, 1.0) };
+        let surfaces = [
+            Some(Surface::Plane { origin: [0.0; 3], normal: neg(z) }),
+            cylinder(low),
+            cylinder(low),
+            Some(Surface::Cone { axis, apex: [0.0, 0.0, apex], half_angle: std::f64::consts::FRAC_PI_4 }),
+            cylinder(high),
+            cylinder(high),
+            Some(Surface::Plane { origin: [0.0, 0.0, 13.0], normal: z }),
+        ];
+        let b = built(&soup, &surfaces).unwrap();
+        assert_eq!((b.surface_faces(), b.demoted, b.vertices.len()), (7, 0, 8), "lower radius {low}");
+        for v in &b.vertices {
+            let off = soup.p.as_chunks::<3>().0.iter().map(|p| norm(sub(*p, *v))).fold(f64::INFINITY, f64::min);
+            assert!(off <= tol, "lower radius {low}: a corner moved by {:.2} x the tolerance", off / tol);
+        }
+        valid(&b).unwrap();
+        let (text, seams) = step::write_with_seams(&b, "cone");
+        assert_eq!((text.matches("VERTEX_POINT(").count(), seams.added, seams.left), (8, 1, 0), "lower radius {low}: a rim is split");
+        step_ok(&text).unwrap();
+    }
+}
+
 /// A cylinder of 8 facets round whose side is painted as two half shells (two seams along its length): each cap edge
 /// is a half circle drawn on its own half, valid.
 #[test]

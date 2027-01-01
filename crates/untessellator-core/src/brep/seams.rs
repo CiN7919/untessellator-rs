@@ -25,14 +25,16 @@
 //! no other loop of the face reaches: each rim's stretches that turn back over one another and its edges that run along
 //! a closing line end to end, and every other loop's whole range of angles, are blocked, each widened at its ends by
 //! the tolerance at the distance from the axis there. A band's seam, the first of these that does in the loops' order:
-//! 1. a vertex of each loop on the same closing line, within the tolerance: no vertex and no edge split;
+//! 1. a vertex of each loop on the same closing line, within the tolerance where the one nearer the axis is (on a cone
+//!    the same angle is more at the wider rim): the line is the first loop's vertex's, or the second's where its own
+//!    would move further than the tolerance to the first's: no edge split;
 //! 2. else a vertex of one loop and the point the closing line through it crosses the other: a loop that is a
 //!    single closed edge whose vertex nothing else uses has that vertex moved there (its circle started there);
 //!    otherwise the crossed edge is split there (a new vertex, the edge's two parts on its curve, every face that
 //!    uses it given both in order);
 //! 3. else the middle of the widest clear range of angles, both loops split there.
 //!
-//! A seam's ends lie on its closing line exactly. A vertex within the tolerance of it but a hair off (the second
+//! A seam's ends lie on its closing line exactly. A vertex within the tolerance of it but a hair off (the other one
 //! of a pair in 1., an edge's end the line crosses beside) is seated on it: turned round the axis (or round the
 //! tube) to the line's angle, its height and distance from the axis kept, so it stays on its rim and its surface
 //! as nearly as it was; the edges ending at it keep their curves. Left a hair off, the seam would slant across the
@@ -1060,11 +1062,17 @@ impl Sealed<'_> {
             for &(_, b) in watch.watched(&vt) {
                 let (Some(pb), Some(ub)) = (self.vertex(b), angle(self, b)) else { continue };
                 let d = wrap(ub - ua);
-                if d.abs() * r <= tol && clear(ub) && norm(sub(pa, pb)) > tol {
-                    // the seam on the closing line through `a`, `b` seated on it
-                    let Some(q) = round.seat(way, ua, pb) else { continue };
-                    pick = Some((End::Vertex(a), self.seated(b, q), ua));
-                    break 'pairs;
+                if d.abs() * r.min(round.radius(way, pb)) <= tol && clear(ub) && norm(sub(pa, pb)) > tol {
+                    // the seam on the closing line through `a`, `b` seated on it; where `b` is further from the axis, on a
+                    // cone's wider rim, and would move past the tolerance, on the line through `b`, `a` seated on it
+                    let on = |at: f64, p: V3| round.seat(way, at, p).filter(|&q| norm(sub(p, q)) <= tol);
+                    pick = match on(ua, pb) {
+                        Some(q) => Some((End::Vertex(a), self.seated(b, q), ua)),
+                        None => on(ub, pa).map(|q| (self.seated(a, q), End::Vertex(b), ub)),
+                    };
+                    if pick.is_some() {
+                        break 'pairs;
+                    }
                 }
             }
         }
