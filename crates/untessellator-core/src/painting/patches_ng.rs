@@ -22,6 +22,7 @@
 use super::super::patch::{self, Patch, Refused as Unfit};
 use super::super::watch::{map_bytes, vec_bytes};
 use super::loop_ng::tol_of;
+use super::refused_ng::refused;
 use super::*;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -68,8 +69,6 @@ const PARTED: f64 = 0.1;
 const TRACE: f64 = 0.01;
 /// The facets an elementary surface is read from to ask whether it holds a part.
 const SAMPLE: usize = 32;
-/// The most a quadric of unit coefficients changes over a unit within the unit cube: the square root of 14.
-const SLOPE: f64 = 3.75;
 /// The rounds of joining, and the neighbours a piece is offered to in each, the smoothest border first.
 const ROUNDS: usize = 8;
 const OFFERS: usize = 4;
@@ -603,55 +602,6 @@ fn held(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch) -> Result<Option
     }
 }
 
-/// Whether no plane, sphere, cylinder or cone comes within `tol` of all the corners of `facets`, told without fitting one: each
-/// is a quadric, and there is none. In a frame scaled to the corners' extents a quadric of unit coefficients changes by no
-/// more than SLOPE over a unit, so where one passes within `tol` of a corner it is as small there; the least it can be over
-/// all of them is the least eigenvalue of its monomials' products.
-fn off_every_quadric(mesh: &Mesh, facets: &[usize], tol: f64) -> bool {
-    let points: Vec<V3> = facets.iter().flat_map(|&t| [0, 1, 2].map(|k| mesh.corner(t, k))).collect();
-    let n = points.len() as f64;
-    let mid = [0, 1, 2].map(|k| points.iter().map(|p| p[k]).sum::<f64>() / n);
-    // (any frame will do; across the facets the extent is the least, and tells the most scaled up)
-    let up = normalize(facets.iter().fold([0.0; 3], |sum, &t| add(sum, mesh.normals[t])));
-    let side = perp(up);
-    let frame = [side, cross(up, side), up];
-    let own: Vec<V3> = points.iter().map(|&p| frame.map(|f| dot(sub(p, mid), f))).collect();
-    let far = [0, 1, 2].map(|k| own.iter().map(|p| p[k].abs()).fold(0.0, f64::max));
-    let off = tol * far.iter().map(|x| 1.0 / (x * x)).sum::<f64>().sqrt();
-    // (as large as the rounding of the sums at the least)
-    let least = (n * (SLOPE * off * (1.0 + off)).powi(2)).max(1e-12 * n);
-    if !least.is_finite() {
-        return false;
-    }
-    let mut m = [[0.0; 10]; 10];
-    for p in &own {
-        let [x, y, z] = [0, 1, 2].map(|k| p[k] / far[k]);
-        let of = [1.0, x, y, z, x * x, y * y, z * z, x * y, x * z, y * z];
-        for (row, a) in m.iter_mut().zip(of) {
-            for (sum, b) in row.iter_mut().zip(of) {
-                *sum += a * b;
-            }
-        }
-    }
-    // the least eigenvalue is above `least` where the products less it are positive definite: every pivot is above 0
-    for (k, row) in m.iter_mut().enumerate() {
-        row[k] -= least;
-    }
-    for k in 0..10 {
-        let pivot = m[k];
-        if pivot[k].is_nan() || pivot[k] <= 0.0 {
-            return false;
-        }
-        for row in &mut m[k + 1..] {
-            let share = row[k] / pivot[k];
-            for (x, y) in row.iter_mut().zip(pivot) {
-                *x -= share * y;
-            }
-        }
-    }
-    true
-}
-
 /// The facets at places `first`, `first + every` and so on of `all` put in ascending order, without the rest being put in it.
 fn spread(all: &mut [usize], first: usize, every: usize, out: &mut Vec<usize>) {
     if first < all.len() {
@@ -663,6 +613,12 @@ fn spread(all: &mut [usize], first: usize, every: usize, out: &mut Vec<usize>) {
     }
 }
 
+/// By `Kind::rank`: whether surely no surface of the kind holds every corner of `facets`, a few of them, within `tol`.
+fn no_kind(mesh: &Mesh, facets: &[usize], tol: f64) -> [bool; 5] {
+    let corners: Vec<V3> = facets.iter().flat_map(|&t| [0, 1, 2].map(|k| mesh.corner(t, k))).collect();
+    refused(&corners, normalize(facets.iter().fold([0.0; 3], |sum, &t| add(sum, mesh.normals[t]))), tol)
+}
+
 /// Whether one elementary surface holds every corner of the facets within `tol`. It is read from a few of them, spread
 /// evenly: were all on it, so would these be.
 fn elementary(mesh: &Mesh, facets: impl ExactSizeIterator<Item = usize> + Clone, tol: f64, watch: &Watch) -> bool {
@@ -671,8 +627,8 @@ fn elementary(mesh: &Mesh, facets: impl ExactSizeIterator<Item = usize> + Clone,
     let every = all.len().div_ceil(SAMPLE).max(1);
     spread(&mut all, 0, every, &mut few);
     // (most parts of a freeform face are refused here: a fit to each costs a hundred times as much)
-    let torus = off_every_quadric(mesh, &few, tol);
-    KINDS.into_iter().filter(|&kind| !torus || kind == Kind::Torus).any(|kind| {
+    let none = no_kind(mesh, &few, tol);
+    KINDS.into_iter().filter(|kind| !none[kind.rank()]).any(|kind| {
         super::super::fit::fit_region_as(kind, &few, mesh, watch)
             .is_some_and(|f| watch.watched(facets.clone()).all(|t| (0..3).all(|k| f.surface.distance(mesh.corner(t, k)).abs() <= tol)))
     })
@@ -1089,7 +1045,7 @@ mod tests {
     fn a_quadric_is_never_told_off() {
         let off = |m: &Mesh| {
             let few: Vec<usize> = (0..m.count).step_by(m.count.div_ceil(SAMPLE)).collect();
-            off_every_quadric(m, &few, CERTAIN * m.rounding)
+            no_kind(m, &few, CERTAIN * m.rounding)[..4] == [true; 4]
         };
         for wide in [0.01, 0.1, 0.5, 1.5, 3.0] {
             for n in [4, 12] {
