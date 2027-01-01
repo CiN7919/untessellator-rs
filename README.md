@@ -250,6 +250,9 @@ their body's); for a mesh that is none, its pieces joined across edges, with the
     the other edges join, then by the order round the edge; where that tells nothing (one body in another, or the two
     through each other), the mesh is refused. Two such shells are joined round an edge only as a body and a cavity of
     it. So each body is its own solid, and each face is one body's (bodies touching at a vertex share it).
+  - The border between two faces is one edge from corner to corner. Where it turns back by more than a right angle, by
+    more than the tolerance, and the two surfaces meet in no line or circle that runs past the step, it has a vertex
+    there and an edge on either side.
 - **Seams** (the core's `brep/seams.rs`). A face that winds round its closed surface (a band round a cylinder, cone, sphere or
   torus, a cap round a sphere's pole or a cone's apex) is written with a seam, as STEP's readers expect: one edge along
   the surface's closing direction, used once each way in the face's one loop. The seams are the file's, and

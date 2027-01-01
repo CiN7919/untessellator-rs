@@ -226,6 +226,101 @@ fn defects_only_noted_blame_nothing() {
     assert!(blame(&checks, &w, &b, &Watch::none()).is_empty());
 }
 
+/// A box ten wide, its top in two faces on one plane: the corners, then the points `on` the border from one corner of the
+/// top to the one across, and the facets of either face beside it.
+fn box_with_border(on: &[[f64; 3]], one: &[[usize; 3]], other: &[[usize; 3]]) -> Brep {
+    box_with_top(on, one, other, None)
+}
+
+/// [`box_with_border`], its second top face `bent`: on that surface, the corner of it that is off the border that high.
+fn box_with_top(on: &[[f64; 3]], one: &[[usize; 3]], other: &[[usize; 3]], bent: Option<(Surface, f64)>) -> Brep {
+    let corner = |i: usize| [i & 1, i >> 1 & 1, i >> 2].map(|b| 10.0 * b as f64);
+    let mut p: Vec<[f64; 3]> = (0..8).map(corner).chain(on.iter().copied()).collect();
+    if let Some((_, height)) = bent {
+        p[5][2] = height;
+    }
+    let (down, up, front, back, left, right) =
+        ([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let sides: [(&[[usize; 3]], [f64; 3]); 7] = [
+        (one, up),
+        (other, up),
+        (&[[0, 2, 3], [0, 3, 1]], down),
+        (&[[0, 1, 5], [0, 5, 4]], front),
+        (&[[2, 6, 7], [2, 7, 3]], back),
+        (&[[0, 4, 6], [0, 6, 2]], left),
+        (&[[1, 3, 7], [1, 7, 5]], right),
+    ];
+    let (mut pos, mut owner, mut groups) = (Vec::new(), Vec::new(), Vec::new());
+    for (id, (facets, normal)) in sides.into_iter().enumerate() {
+        let tris = (owner.len()..owner.len() + facets.len()).collect();
+        owner.extend(facets.iter().map(|_| id as i64));
+        pos.extend(facets.iter().flatten().flat_map(|&i| p[i]));
+        let surface = Some(bent.filter(|_| id == 1).map_or(Surface::Plane { origin: p[facets[0][0]], normal }, |(s, _)| s));
+        groups.push(Group { id, tris, surface, patch: None, max_deviation: 0.0, tol: None });
+    }
+    let mesh = Mesh::new(pos).expect("a mesh");
+    brep::build(&mesh, &Painted { owner, groups, ..Default::default() }).expect("the box")
+}
+
+/// A border that runs back over itself on its way has a vertex where it turns back, and an edge for each stretch: the
+/// solid is valid. So has one that turns back over two points within the tolerance of each other, at the first of them,
+/// and one that comes to its turn in steps within the tolerance, more than that in all. A step back within the tolerance
+/// has none: its two vertices would stand on each other.
+#[test]
+fn a_border_that_turns_back_has_a_vertex_there() {
+    let (turn, back, near) = ([6.0, 4.0, 10.0], [4.0, 6.0, 10.0], 1e-5);
+    let (one, other) = ([[4, 8, 9], [4, 9, 6], [9, 7, 6]], [[4, 5, 8], [5, 7, 8], [8, 7, 9]]);
+    let plain = box_with_border(&[turn, back], &one, &other);
+    let pair = [turn, [turn[0], turn[1] + near, turn[2]], back];
+    let pair = box_with_border(&pair, &[[4, 8, 9], [4, 9, 10], [4, 10, 6], [10, 7, 6]], &[[4, 5, 8], [5, 7, 8], [8, 7, 9], [9, 7, 10]]);
+    let within = box_with_border(&[[5.0, 5.0, 10.0], [5.0 - near, 5.0, 10.0]], &one, &other);
+    let on = |steps: f64| [turn[0] + 0.74 * steps * plain.tolerance, turn[1] + 0.52 * steps * plain.tolerance, turn[2]];
+    let short = box_with_border(
+        &[turn, on(1.0), on(2.0), back],
+        &[[4, 8, 9], [4, 9, 10], [4, 10, 11], [4, 11, 6], [11, 7, 6]],
+        &[[4, 5, 8], [8, 5, 9], [9, 5, 10], [5, 7, 10], [10, 7, 11]],
+    );
+    // the box's eight vertices and twelve edges, and the border's
+    for (b, turns, near_points) in [(plain, 2, false), (pair, 2, true), (short, 2, true), (within, 0, true)] {
+        assert!(b.tolerance > near && b.tolerance < 1.0, "{}", b.tolerance);
+        let j = judge(&b, &Watch::none()).expect("a verdict");
+        assert!(j.valid, "{turns}: {}", j.line);
+        assert_eq!((b.faces.len(), b.vertices.len(), b.edges.len()), (7, 8 + turns, 13 + turns));
+        // through the points near each other an edge may bend, within the tolerance
+        let lines = b.edges.iter().filter(|e| matches!(e.curve, brep::EdgeCurve::Line { .. })).count();
+        assert!(lines >= 12 && (near_points || lines == b.edges.len()), "{turns}: {lines} lines");
+    }
+}
+
+/// A cylinder that crosses a plane in a line, the border of the two, its axis turned about that line by a hair: along the
+/// few points about a step back the two meet in a line as far as the tolerance tells, along the whole border in none. No
+/// line runs past the step then, so it has its two vertices.
+#[test]
+fn a_border_is_asked_as_a_whole_whether_a_known_curve_runs_past_its_turns() {
+    let (radius, slope, half) = (20.0_f64, 10.0_f64.to_radians(), 0.5_f64.sqrt());
+    // a point by its way along the border, from the middle, its way off it in the plane, and its height
+    let at = |s: f64, w: f64, z: f64| [5.0 + half * (s - w), 5.0 + half * (s + w), z];
+    let on = [at(-1.5, 0.0, 10.0), at(0.5, -0.01, 10.0), at(-0.5, 0.01, 10.0), at(1.5, 0.0, 10.0)];
+    let one = [[4, 8, 6], [8, 9, 10], [8, 10, 6], [10, 11, 6], [11, 7, 6]];
+    let other = [[4, 5, 8], [8, 5, 9], [9, 5, 11], [9, 11, 10], [11, 5, 7]];
+    // the axis, as far from the border along all of it, and how high the cylinder is at the corner off the border
+    let (across, down) = (radius * slope.sin(), 10.0 - radius * slope.cos());
+    let corner = down + (radius * radius - (50.0_f64.sqrt() + across).powi(2)).sqrt();
+    let bent = |turn: f64| {
+        let axis = [half * (1.0 - turn / slope.tan()), half * (1.0 + turn / slope.tan()), turn];
+        let long = axis.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let surface = Surface::Cylinder { axis: axis.map(|x| x / long), point: at(0.0, across, down), radius };
+        box_with_top(&on, &one, &other, Some((surface, corner)))
+    };
+    let tol = bent(0.0).tolerance;
+    for (turn, turns) in [(0.0, 0), (0.3 * tol, 2)] {
+        let b = bent(turn);
+        assert_eq!((b.faces.len(), b.vertices.len(), b.edges.len()), (7, 8 + turns, 13 + turns), "{turn}");
+        let j = judge(&b, &Watch::none()).expect("a verdict");
+        assert!(j.valid, "{turn}: {}", j.line);
+    }
+}
+
 /// A clean box judged for real: valid, nothing to blame. With a face's surface not to be written, or a corner moved off
 /// its surfaces, it is not.
 #[test]
