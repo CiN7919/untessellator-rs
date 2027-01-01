@@ -2,7 +2,7 @@
 //! checks and an outside measure of the solid share (a box, wrapped angles, directions to look from).
 
 use super::super::geom::{V3, add, cross, dot, norm, normalize, scale, sub};
-use super::super::watch::{Watch, vec_bytes};
+use super::super::watch::Watch;
 use super::{BSplineCurve, BSplineSurface, Curve, Edge, Model};
 use std::f64::consts::{PI, TAU};
 
@@ -152,21 +152,7 @@ pub fn param(c: &Curve, p: V3, watch: &Watch) -> Option<f64> {
         }
         Curve::BSpline(b) => {
             let (t0, t1) = domain(c)?;
-            let mut held = watch.charge("a curve's points");
-            let mut ts = Vec::new();
-            let mut knots = b.knots.get(b.degree..=b.control.len())?.to_vec();
-            knots.dedup();
-            for (k, w) in watch.watched(knots.windows(2).enumerate()) {
-                held.at(k, || vec_bytes(&ts) + vec_bytes(&knots));
-                for i in 0..8 {
-                    ts.push(w[0] + (w[1] - w[0]) * i as f64 / 8.0);
-                }
-            }
-            ts.push(t1);
-            if held.set(vec_bytes(&ts) + vec_bytes(&knots)) {
-                return None;
-            }
-            nearest(c, p, &ts, t0, t1, watch)
+            nearest(b, p, t0, t1, watch)
         }
         Curve::Polyline(ps) => {
             let mut best = (f64::INFINITY, 0.0);
@@ -186,21 +172,70 @@ pub fn param(c: &Curve, p: V3, watch: &Watch) -> Option<f64> {
     }
 }
 
-/// The parameter in [t0, t1] nearest p: the best of the samples `ts`, narrowed by golden section between its
-/// neighbours, then polished by Newton's steps on (C − p)·C′.
-pub fn nearest(c: &Curve, p: V3, ts: &[f64], t0: f64, t1: f64, watch: &Watch) -> Option<f64> {
-    let dist = |t: f64| at(c, t).map_or(f64::INFINITY, |(q, _)| norm(sub(q, p)));
-    let (mut i, mut best) = (0, f64::INFINITY);
-    for (k, &t) in watch.watched(ts.iter().enumerate()) {
-        let d = dist(t);
-        if d < best {
-            (i, best) = (k, d);
-        }
-    }
-    if !best.is_finite() || watch.stopped() {
+/// Samples of each of a B-spline's spans its nearest point is first looked for among.
+const SEEDS: usize = 8;
+
+/// The parameter in [t0, t1], the curve's range, nearest p: the best of [`SEEDS`] samples of each span, narrowed by golden
+/// section between its neighbours, then polished by Newton's steps on (C − p)·C′. A span runs within the box round its
+/// control points: one whose box is farther from p than a point of the curve is not sampled.
+fn nearest(b: &BSplineCurve, p: V3, t0: f64, t1: f64, watch: &Watch) -> Option<f64> {
+    let dist = |t: f64| bspline_point(b, t).map_or(f64::INFINITY, |q| norm(sub(q, p)));
+    let (deg, n) = (b.degree, b.control.len());
+    if !fits(deg, n, &b.knots) {
         return None;
     }
-    let (mut lo, mut hi) = (ts[i.saturating_sub(1)], ts[(i + 1).min(ts.len() - 1)]);
+    let knots = b.knots.get(deg..=n)?;
+    let seed = |w: &[f64], i: usize| w[0] + (w[1] - w[0]) * i as f64 / SEEDS as f64;
+    // the box bounds a span only where the knots never go back and the weights are positive
+    let bounded = watch.watched(knots.windows(2)).all(|w| w[0] <= w[1]) && b.weights.as_ref().is_none_or(|ws| watch.watched(ws).all(|&w| w > 0.0));
+    // how near some point of the curve is: one over the control point nearest p
+    let mut near = f64::INFINITY;
+    if bounded {
+        let far = |q: &V3| dot(sub(*q, p), sub(*q, p));
+        let first = watch.watched(b.control.iter().enumerate()).min_by(|x, y| far(x.1).total_cmp(&far(y.1))).map_or(0, |x| x.0);
+        let over = knots.get(first.saturating_sub(deg / 2).min(n - deg)).copied().unwrap_or(t0);
+        near = dist(over).min(dist(t0)).min(dist(t1));
+    }
+    let beyond = |span: usize, near: f64| {
+        let Some(hull) = b.control.get(span..=span + deg) else { return false };
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for q in hull {
+            for k in 0..3 {
+                (lo[k], hi[k]) = (lo[k].min(q[k]), hi[k].max(q[k]));
+            }
+        }
+        let out = [0, 1, 2].map(|k| (lo[k] - p[k]).max(p[k] - hi[k]).max(0.0));
+        // past it by more than the evaluation rounds
+        let round = 1e-12 * (0..3).map(|k| lo[k].abs().max(hi[k].abs()).max(p[k].abs())).fold(0.0, f64::max);
+        norm(out) > near + round
+    };
+    // the best seed: its span and its number there
+    let (mut at_best, mut best) = (None, f64::INFINITY);
+    for (span, w) in watch.watched(knots.windows(2).enumerate()).filter(|(_, w)| w[0] != w[1]) {
+        if bounded && beyond(span, near.min(best)) {
+            continue;
+        }
+        for i in 0..SEEDS {
+            let d = dist(seed(w, i));
+            if d < best {
+                (at_best, best) = (Some((span, i)), d);
+            }
+        }
+    }
+    let of = |span: usize| knots.get(span..span + 2);
+    let before = |span: usize| knots.get(..=span).and_then(|k| k.windows(2).rev().find(|w| w[0] != w[1]));
+    let (mut lo, mut hi) = match at_best {
+        _ if dist(t1) < best => (seed(before(n - deg)?, SEEDS - 1), t1),
+        Some((span, i)) => {
+            let w = of(span)?;
+            let lo = if i > 0 { seed(w, i - 1) } else { before(span).map_or(w[0], |w| seed(w, SEEDS - 1)) };
+            (lo, if i + 1 < SEEDS { seed(w, i + 1) } else { w[1] })
+        }
+        None => return None,
+    };
+    if watch.stopped() {
+        return None;
+    }
     let g = 0.5 * (5f64.sqrt() - 1.0);
     for _ in 0..80 {
         let (x1, x2) = (hi - g * (hi - lo), lo + g * (hi - lo));
@@ -212,7 +247,7 @@ pub fn nearest(c: &Curve, p: V3, ts: &[f64], t0: f64, t1: f64, watch: &Watch) ->
     }
     let mut t = 0.5 * (lo + hi);
     for _ in 0..4 {
-        let (q, d) = at(c, t)?;
+        let (q, d) = bspline_at(b, t)?;
         let dd = dot(d, d);
         if !(dd > 0.0) {
             break;
@@ -365,6 +400,29 @@ pub fn fits(p: usize, n: usize, knots: &[f64]) -> bool {
     p + 1 < BASIS && n > p && knots.len() == n + p + 1 && knots[n] > knots[p]
 }
 
+/// A B-spline curve's point at `t`, held to its range: [`bspline_at`]'s, without the derivative.
+fn bspline_point(b: &BSplineCurve, t: f64) -> Option<V3> {
+    let (p, n, k) = (b.degree, b.control.len(), &b.knots);
+    if !fits(p, n, k) || !t.is_finite() {
+        return None;
+    }
+    let t = t.clamp(k[p], k[n]);
+    let i = span(k, p, n, t);
+    let nb = basis(k, i, t, p);
+    let base = *b.control.get(i - p)?;
+    let (mut a, mut w) = ([0.0; 3], 0.0);
+    for (j, nj) in nb.iter().take(p + 1).enumerate() {
+        let idx = i - p + j;
+        let wt = match &b.weights {
+            Some(ws) => *ws.get(idx)?,
+            None => 1.0,
+        };
+        a = add(a, scale(sub(*b.control.get(idx)?, base), nj * wt));
+        w += nj * wt;
+    }
+    (w > 0.0).then(|| add(base, scale(a, 1.0 / w)))
+}
+
 /// A B-spline curve's point and derivative at `t`, held to its range.
 pub fn bspline_at(b: &BSplineCurve, t: f64) -> Option<(V3, V3)> {
     let (p, n, k) = (b.degree, b.control.len(), &b.knots);
@@ -434,4 +492,72 @@ pub fn bspline_surface_at(s: &BSplineSurface, u: f64, v: f64) -> Option<(V3, V3,
     }
     let pt = scale(a, 1.0 / w);
     Some((add(base, pt), scale(sub(au, scale(pt, wu)), 1.0 / w), scale(sub(av, scale(pt, wv)), 1.0 / w)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The nearest point's parameter with every span sampled.
+    fn by_all_spans(c: &BSplineCurve, p: V3) -> Option<f64> {
+        let (t0, t1) = (c.knots[c.degree], c.knots[c.control.len()]);
+        let mut knots = c.knots[c.degree..=c.control.len()].to_vec();
+        knots.dedup();
+        let mut ts: Vec<f64> = knots.windows(2).flat_map(|w| (0..8).map(|i| w[0] + (w[1] - w[0]) * f64::from(i) / 8.0)).collect();
+        ts.push(t1);
+        let dist = |t: f64| bspline_at(c, t).map_or(f64::INFINITY, |(q, _)| norm(sub(q, p)));
+        let i = (0..ts.len()).min_by(|&i, &j| dist(ts[i]).total_cmp(&dist(ts[j])))?;
+        let (mut lo, mut hi) = (ts[i.saturating_sub(1)], ts[(i + 1).min(ts.len() - 1)]);
+        let g = 0.5 * (5f64.sqrt() - 1.0);
+        for _ in 0..80 {
+            let (x1, x2) = (hi - g * (hi - lo), lo + g * (hi - lo));
+            if dist(x1) < dist(x2) { hi = x2 } else { lo = x1 }
+        }
+        let mut t = 0.5 * (lo + hi);
+        for _ in 0..4 {
+            let (q, d) = bspline_at(c, t)?;
+            if !(dot(d, d) > 0.0) {
+                break;
+            }
+            let next = (t - dot(sub(q, p), d) / dot(d, d)).clamp(t0, t1);
+            if dist(next) <= dist(t) {
+                t = next;
+            }
+        }
+        Some(t)
+    }
+
+    /// The spans passed over change nothing: on winding curves of each degree, with knots repeated and with weights, the
+    /// nearest point of points on the curve, beside it and far off is the one that sampling every span finds, to the bit.
+    #[test]
+    fn a_span_too_far_to_matter_changes_no_nearest_point() {
+        let mut seed = 7u64;
+        let mut any = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for degree in 1..=5 {
+            for (weighted, repeated) in [(false, false), (false, true), (true, false), (true, true)] {
+                let n = 40 + degree;
+                let winding = |i: usize, r: f64| [(0.4 * i as f64).cos() * (5.0 + r), (0.4 * i as f64).sin() * 5.0, 0.3 * i as f64 + r];
+                let control: Vec<V3> = (0..n).map(|i| winding(i, any())).collect();
+                let mut knots = vec![0.0; degree + 1];
+                for i in 1..n - degree {
+                    let last = knots[knots.len() - 1];
+                    knots.push(if repeated && i % 7 == 0 { last } else { last + 0.1 + any() });
+                }
+                let end = knots[knots.len() - 1] + 1.0;
+                knots.extend(vec![end; degree + 1]);
+                let weights = weighted.then(|| (0..n).map(|_| 0.2 + any()).collect());
+                let c = BSplineCurve { degree, control, weights, knots };
+                for k in 0..60 {
+                    let on = bspline_at(&c, any() * end).expect("a point of the curve").0;
+                    let by = [0.0, 1e-7, 0.5, 200.0][k % 4];
+                    let p = [0, 1, 2].map(|i| on[i] + by * (any() - 0.5));
+                    let t = param(&Curve::BSpline(c.clone()), p, &Watch::none());
+                    assert_eq!(t.map(f64::to_bits), by_all_spans(&c, p).map(f64::to_bits), "degree {degree}, {weighted}, {repeated}, {p:?}");
+                }
+            }
+        }
+    }
 }

@@ -1,5 +1,6 @@
 //! What the checks leave out to be quick changes no answer.
 
+use super::super::super::brep::Frame;
 use super::super::Edge;
 use super::*;
 
@@ -32,6 +33,31 @@ fn along_in_full(ck: &Ck, a: usize, b: usize) -> Option<(f64, V3)> {
     let run = len * near.len() as f64 / ALONG as f64;
     let enough = near.len() as f64 >= ALONG_SHARE * ALONG as f64 && run > ALONG_LEAST * ck.tol;
     enough.then(|| (run, near[near.len() / 2]))
+}
+
+/// Edges between the same two vertices: a straight edge given twice is one curve, and so held; the two halves of a
+/// circle lie on one curve as well, and a shallow arc stays near the straight edge at its ends, but neither lies side by
+/// side.
+#[test]
+fn only_edges_side_by_side_are_held_as_one_curve() {
+    let tol = 1e-3;
+    let (a, b) = ([0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+    let mut m = Model { vertices: vec![a, b], ..Model::default() };
+    let mut edge = |start: usize, curve: Curve| m.edges.push(Edge { start, end: 1 - start, curve, same_sense: true });
+    let straight = |bow: f64| Curve::Polyline(vec![a, [4.0, bow, 0.0], b]);
+    edge(0, straight(0.0));
+    edge(0, straight(0.5 * tol));
+    edge(0, straight(0.1));
+    let frame = Frame { origin: [5.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0], ref_dir: [1.0, 0.0, 0.0] };
+    edge(0, Curve::Circle { frame, radius: 5.0 });
+    edge(1, Curve::Circle { frame, radius: 5.0 });
+    let watch = Watch::none();
+    let ck = Ck::new(&m, tol, 20.0, &watch).expect("the edges followed");
+    let held = |x: usize, y: usize| (ck.side_by_side(x, y), ck.same_curve(x, y).is_some());
+    assert_eq!(held(0, 1), (true, true), "one edge given twice");
+    assert_eq!(held(0, 2), (false, false), "an edge that bows away");
+    assert_eq!(held(3, 4), (false, true), "the two halves of a circle");
+    assert_eq!(held(0, 3), (false, false), "a chord and its half circle");
 }
 
 /// Broken lines beside each other, about the tolerance apart, for a part of their length about the share that tells, some
