@@ -288,12 +288,11 @@ fn a_painting_of_another_mesh_is_measured_and_reported() {
 fn numbers_that_do_not_fit_get_no_answer() {
     use geom::{clamped, solve_n, wcov, wmean};
     let w = watch::Watch::none();
-    // a system that is not square
-    assert!(solve_n(&[vec![1.0, 2.0], vec![3.0]], &[1.0, 2.0]).is_none());
-    assert!(solve_n(&[vec![1.0]], &[1.0, 2.0, 3.0]).is_none());
-    assert!(solve_n(&[vec![], vec![]], &[1.0, 2.0]).is_none());
-    assert!(solve_n(&[vec![1.0, 2.0, 3.0], vec![1.0, 5.0, 3.0]], &[1.0, 2.0]).is_none());
-    assert_eq!(solve_n(&[vec![2.0, 0.0], vec![0.0, 4.0]], &[2.0, 4.0]), Some(vec![1.0, 1.0]));
+    // a singular system, and one whose answer is past any number; rows are put in another order as they need
+    assert!(solve_n([[1.0, 2.0], [2.0, 4.0]], [1.0, 2.0]).is_none());
+    assert!(solve_n([[1e-299]], [1e300]).is_none());
+    assert_eq!(solve_n([[0.0, 4.0], [2.0, 0.0]], [4.0, 2.0]), Some([1.0, 1.0]));
+    assert_eq!(solve_n([[1.0, 2.0, 1.0], [2.0, 4.0, 1.0], [0.0, 1.0, 3.0]], [4.0, 7.0, 4.0]), Some([1.0, 1.0, 1.0]));
     // weights past the points count for nothing
     assert_eq!(wmean(&w, &[[1.0, 2.0, 3.0]], &[1.0; 4], 1.0), [1.0, 2.0, 3.0]);
     assert_eq!(wcov(&w, &[[1.0, 2.0, 3.0]], &[1.0; 4], 1.0, [1.0, 2.0, 3.0]), [0.0; 6]);

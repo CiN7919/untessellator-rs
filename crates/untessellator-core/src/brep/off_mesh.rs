@@ -287,6 +287,9 @@ struct Boxes<'a> {
     /// The leaves' boxes from `leaves` on, box k's two at 2k and 2k + 1, the root at 1.
     boxes: Vec<[V3; 2]>,
     leaves: usize,
+    /// The facet the last point asked of was found by ([`Boxes::past`]): the next one, along the same edge, mostly lies
+    /// by it too.
+    last: std::cell::Cell<usize>,
     _held: Charge<'a, 'a>,
 }
 
@@ -380,13 +383,26 @@ impl<'a> Boxes<'a> {
             boxes[k] = hold(boxes[2 * k], boxes[2 * k + 1]);
         }
         watch.check()?;
-        Ok(Boxes { mesh, order, boxes, leaves, _held: held })
+        Ok(Boxes { mesh, order, boxes, leaves, last: std::cell::Cell::new(NONE), _held: held })
     }
 
     /// The distance from `p` to the nearest facet (infinite for none) where that is past `reach`; else the distance to
     /// one no farther than that, the first come upon: most points are by the mesh, and how near is not asked.
     fn past(&self, p: V3, reach: f64, watch: &Watch) -> f64 {
-        self.search(p, |_| true, |_| true, reach, watch).0
+        if self.last.get() < self.mesh.count {
+            let d = self.to_facet(p, self.last.get());
+            if d <= reach {
+                return d;
+            }
+        }
+        let (d, t) = self.search(p, |_| true, |_| true, reach, watch);
+        self.last.set(t);
+        d
+    }
+
+    /// The distance from `p` to facet `t`.
+    fn to_facet(&self, p: V3, t: usize) -> f64 {
+        norm(nearest_on_triangle([0, 1, 2].map(|c| sub(self.mesh.corner(t, c), p))))
     }
 
     /// The distance from `p` to the nearest facet of the two `faces`, and that facet (infinite and NONE for none).
@@ -421,7 +437,7 @@ impl<'a> Boxes<'a> {
             if k >= self.leaves {
                 let from = (k - self.leaves) * LEAF;
                 for &(_, t) in self.order.iter().skip(from).take(LEAF).filter(|&&(_, t)| of(t)) {
-                    let d = norm(nearest_on_triangle([0, 1, 2].map(|c| sub(self.mesh.corner(t, c), p))));
+                    let d = self.to_facet(p, t);
                     if d < best.0 {
                         best = (d, t);
                     }

@@ -19,7 +19,7 @@ use super::super::watch::{Error, Watch, map_bytes, vec_bytes};
 use super::{BSplineCurve, BSplineSurface, Body, Bound, Curve, Edge, Face, Loop, Model, Part, Shell, Surface};
 use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_2;
-use std::fmt::{self, Display};
+use std::fmt::{self, Display, Write};
 
 /// The seams a solid was given: seam edges added to faces that wind round their surface, and the faces winding
 /// round theirs that no seam was found for (left with their loops alone, as legal STEP; a reader adds their
@@ -347,7 +347,9 @@ pub fn whole_sphere(frame: &Frame, radius: f64) -> V3 {
 
 /// `x` as a file gives it: rounded to sixteen significant digits, no zero negative.
 pub fn filed(x: f64) -> f64 {
-    if x == 0.0 { 0.0 } else { format!("{x:.15E}").parse().unwrap_or(x) }
+    // room for the longest (a sign, a point, sixteen digits, E-308) at once: every number of the solid comes by here
+    let mut digits = String::with_capacity(24);
+    if x == 0.0 || write!(digits, "{x:.15E}").is_err() { 0.0 } else { digits.parse().unwrap_or(x) }
 }
 
 fn filed3(p: V3) -> V3 {

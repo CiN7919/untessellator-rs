@@ -57,6 +57,11 @@ fn the_tree_finds_what_every_facet_does() {
             past += 1;
         } else {
             assert!(told <= reach, "{p:?}: {told}");
+            // and a point beside it, asked by the facet this one was found by first, as it would be alone
+            let beside = p.map(|x| x + 0.05 * (next() - 0.5));
+            let nearest = (0..mesh.count).map(|t| gap(beside, t)).fold(f64::INFINITY, f64::min);
+            let told = boxes.past(beside, reach, &watch);
+            assert!(if nearest > reach { told == nearest } else { told <= reach }, "{beside:?} beside {p:?}: {told}, not {nearest}");
             by += 1;
         }
     }

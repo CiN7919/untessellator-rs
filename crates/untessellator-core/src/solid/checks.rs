@@ -1705,12 +1705,23 @@ pub fn mesh_crosses(mesh: &Mesh, p: V3, r: f64, watch: &Watch) -> bool {
             norm(sub(q, p)) <= r && (0..3).all(|j| dot(cross(sub(b[(j + 1) % 3], b[j]), sub(q, b[j])), n) > 0.0)
         })
     };
-    if held.set(vec_bytes(&near)) {
+    let boxes: Vec<(V3, V3)> = watch.map(&near, |c| {
+        let span = |k: usize| c.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| (lo.min(q[k]), hi.max(q[k])));
+        let s = [span(0), span(1), span(2)];
+        (s.map(|x| x.0), s.map(|x| x.1))
+    });
+    if held.set(vec_bytes(&near) + vec_bytes(&boxes)) {
         return false;
     }
-    watch
-        .watched(near.iter().enumerate())
-        .any(|(i, a)| watch.watched(&near[i + 1..]).any(|b| !a.iter().any(|q| b.contains(q)) && (pierces(a, b) || pierces(b, a))))
+    // an edge runs through the inside of a facet only where their boxes meet, to within the rounding of where it does
+    let Some(tree) = Tree::new(&boxes, watch) else { return false };
+    let slack = 1e-6 * mesh.diagonal;
+    let mut met = Vec::new();
+    watch.watched(near.iter().enumerate()).any(|(i, a)| {
+        met.clear();
+        tree.query(boxes[i].0.map(|x| x - slack), boxes[i].1.map(|x| x + slack), &mut met);
+        watch.watched(&met).any(|&j| j > i && !a.iter().any(|q| near[j].contains(q)) && (pierces(a, &near[j]) || pierces(&near[j], a)))
+    })
 }
 
 #[cfg(test)]

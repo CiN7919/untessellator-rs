@@ -2603,15 +2603,27 @@ fn snap(x0: V3, on: &[On], tol: f64, reach: f64) -> Option<V3> {
     let worst = |x: V3| on.iter().map(|f| f.distance(x).abs()).fold(0.0, f64::max);
     let mut x = x0;
     let mut now = worst(x);
+    // each surface's distance and normal at the point, over again at every step
+    let (mut s, mut n): (Vec<f64>, Vec<V3>) = Default::default();
     for _ in 0..50 {
         if !(now > 1e-6 * tol) {
             break;
         }
-        let (s, n): (Vec<f64>, Vec<V3>) = on.iter().map(|f| f.foot(x)).unzip();
+        s.clear();
+        n.clear();
+        for f in on {
+            let (distance, normal) = f.foot(x);
+            s.push(distance);
+            n.push(normal);
+        }
         let mut dx = if on.len() <= 3 {
-            let g: Vec<Vec<f64>> = (0..n.len()).map(|i| (0..n.len()).map(|j| dot(n[i], n[j]) + if i == j { 1e-12 } else { 0.0 }).collect()).collect();
-            let Some(y) = solve_n(&g, &s) else { break };
-            (0..n.len()).fold([0.0; 3], |d, i| sub(d, scale(n[i], y[i])))
+            let step = match on.len() {
+                1 => least_norm::<1>(&s, &n),
+                2 => least_norm::<2>(&s, &n),
+                _ => least_norm::<3>(&s, &n),
+            };
+            let Some(d) = step else { break };
+            d
         } else {
             // damped: surfaces whose normals agree (a plane tangent to a cylinder) leave a direction free
             let mut a = [[1e-12, 0.0, 0.0], [0.0, 1e-12, 0.0], [0.0, 0.0, 1e-12]];
@@ -2655,6 +2667,14 @@ fn snap(x0: V3, on: &[On], tol: f64, reach: f64) -> Option<V3> {
         now = worst(x);
     }
     (finite3(x) && now <= tol && norm(sub(x, x0)) <= reach).then_some(x)
+}
+
+/// The shortest step that takes a point onto K surfaces as they lie there: its distances `s` from them along their normals
+/// `n`. None where the normals leave it open.
+fn least_norm<const K: usize>(s: &[f64], n: &[V3]) -> Option<V3> {
+    let g = std::array::from_fn(|i| std::array::from_fn(|j| dot(n[i], n[j]) + if i == j { 1e-12 } else { 0.0 }));
+    let y = solve_n::<K>(g, std::array::from_fn(|i| s[i]))?;
+    Some((0..K).fold([0.0; 3], |d, i| sub(d, scale(n[i], y[i]))))
 }
 
 /// How far an edge on a patch may bow from its chord, as a share of its length, and be drawn straight: an arc turning
