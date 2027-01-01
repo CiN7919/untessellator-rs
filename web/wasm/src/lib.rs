@@ -41,7 +41,7 @@
 //! (16 bytes a face demoted: where its neighbours' surfaces missed, three f32, NaN when not known; its facet faces,
 //! u32); the info adds `patchFaces` (faces on patches, among `surfaceFaces`), `demotedFacets`, `demotions` (each face
 //! demoted, in the records' order: `group` the painting's group it was, `kind` its surface's ("patch" for a patch, "extrusion" for one that is a linear extrusion),
-//! `facets` the mesh's it lies on, `reason` "missed" or the kind of a check's defect), `vertices`, and the volumes to compare: `meshVolume` (the mesh's, as the
+//! `facets` the mesh's it lies on, `reason` "missed", "narrow" or the kind of a check's defect), `vertices`, and the volumes to compare: `meshVolume` (the mesh's, as the
 //! builder closed it) and `volume` (the solid's, read back; null where not measured). Refused, `defects_ptr`/`defects_len` say where the mesh is no
 //! solid (brep::defects_located; 40 bytes a defect: u32 0 an open edge, 1 an edge of more than two facets, 2 an edge
 //! two facets run the same way, 3 a facet lying on another, 4 one lying on another the same way round; nine f32, an
@@ -1674,7 +1674,8 @@ fn found_json((v, off): (&step::Verdict, &[brep::OffMesh]), records: &step::Reco
 /// The faces the solid `b` demoted to facets, in the order of its demotions (`solid_demotions`), as the info says
 /// them: each one's `group` (the painting's group whose face it was; null where not known), its `kind` ("plane" ..
 /// "torus", "patch"; null), `facets`, the mesh's facets it lies on, and `reason`, why ("missed": its neighbours'
-/// surfaces missed it; or the kind of the defect a check found at it).
+/// surfaces missed it; "narrow": narrower than the solid's tolerance, it is an edge now, of no facets; or the kind of the
+/// defect a check found at it).
 fn demotions_json(b: &brep::Brep, painted: &painting::Painted) -> String {
     let mut of = vec![usize::MAX; b.faces.len()];
     for (k, d) in b.demotions.iter().enumerate() {
@@ -1706,9 +1707,10 @@ fn demotions_json(b: &brep::Brep, painted: &painting::Painted) -> String {
         .zip(&b.demotions)
         .map(|((g, n), d)| {
             let k = g.and_then(kind).map_or("null".to_string(), |k| format!("\"{k}\""));
-            // why: its neighbours' surfaces missed it ("missed"), or a check's defect kind
+            // why: its neighbours' surfaces missed it ("missed"), it is an edge now ("narrow"), or a check's defect kind
             let why = match &d.reason {
                 brep::Reason::Missed => "missed",
+                brep::Reason::Narrow => "narrow",
                 brep::Reason::Check(kind) => kind.as_str(),
             };
             format!("{{\"group\":{},\"kind\":{k},\"facets\":{n},\"reason\":\"{why}\"}}", g.map_or("null".to_string(), |g| g.to_string()))

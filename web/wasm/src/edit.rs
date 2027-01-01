@@ -577,7 +577,8 @@ impl Demoted {
     }
 
     /// The faces `b` demoted, each as the facets of its mesh whose face (Brep::facet_face) is one of the facet faces
-    /// it became; the painting it was built from not known yet.
+    /// it became, without those that are an edge now, whose facets went to the faces beside; the painting it was built from
+    /// not known yet.
     pub fn of(b: &Brep) -> Demoted {
         let mut which = vec![NONE; b.faces.len()];
         for (k, d) in b.demotions.iter().enumerate() {
@@ -595,6 +596,7 @@ impl Demoted {
                 list.push(t);
             }
         }
+        faces.retain(|facets| !facets.is_empty());
         Demoted { serial: None, faces }
     }
 }
@@ -3225,6 +3227,19 @@ mod tests {
         remove_demoted(&k.mesh, &mut ed, &demoted).expect("done");
         let again = remove_demoted(&k.mesh, &mut ed, &demoted).expect("said");
         assert!(again.said == "no demoted face to unpaint: 1 already unpainted; nothing changed" && ed.undo.len() == 1, "{}", again.said);
+    }
+
+    /// A face that is an edge of the solid now (Reason::Narrow) has no facets: the page is told so, and the editor has none
+    /// of it to unpaint.
+    #[test]
+    fn a_face_that_is_an_edge_now_has_nothing_to_unpaint() {
+        use untessellator_core::brep;
+        let k = cube_kept(1000.0);
+        let mut b = brep::build(&k.mesh, &k.painted).expect("a solid");
+        b.demotions.insert(0, brep::Demotion { body: 0, faces: Vec::new(), at: None, reason: brep::Reason::Narrow });
+        assert_eq!(Demoted::of(&b).faces, vec![vec![0, 1]]);
+        let told = crate::demotions_json(&b, &k.painted);
+        assert!(told.starts_with("{\"group\":null,\"kind\":null,\"facets\":0,\"reason\":\"narrow\"},{\"group\":0,"), "{told}");
     }
 
     #[test]

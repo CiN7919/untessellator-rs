@@ -586,8 +586,7 @@ fn run(
                     body.facets.iter().filter_map(|&t| b.facet_face.get(t).and_then(|&f| b.faces.get(f))).map(|f| f.body).collect();
                 let faces = || b.faces.iter().filter(|f| own.contains(&f.body));
                 let on = faces().filter(|f| f.on_surface()).count();
-                let given_up =
-                    b.demotions.iter().filter(|d| d.faces.first().and_then(|&f| b.faces.get(f)).is_some_and(|f| own.contains(&f.body))).count();
+                let given_up = b.demotions.iter().filter(|d| !d.faces.is_empty() && own.contains(&d.body)).count();
                 eprintln!(
                     "  body {}: {} faces on surfaces and {} facets{}, within {:.1e} mm",
                     k + 1,

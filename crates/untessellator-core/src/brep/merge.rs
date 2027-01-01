@@ -5,12 +5,14 @@
 //! that stay are chosen first (the centres: no two that may go within the tolerance of each other, every other
 //! within the tolerance of one), and each other vertex goes into its own centre, the two facets between them going
 //! with it, the rest of its facets turned to the centre. A vertex on the border of a face on a surface goes along
-//! that border, the face keeping its surface and its place. Only the builder's welded copy of the facets changes.
+//! that border, the face keeping its surface and its place. Asked to, two corners of faces on surfaces that an edge
+//! shorter than the tolerance joins become one as well ([`join_corners`]), on all their surfaces. Only the builder's
+//! welded copy of the facets changes.
 
-use super::super::geom::{V3, cross, dot, norm, sub};
+use super::super::geom::{V3, add, cross, dot, norm, scale, sub};
 use super::super::hashing::HashMap;
 use super::super::watch::{Error, Watch, map_bytes, vec_bytes};
-use super::{Around, Candidate, Layout, NONE, Shell};
+use super::{Around, Candidate, Layout, NONE, On, Shell, snap};
 
 /// The welded facets the solid is built from, as the builder reshapes them: each facet's vertices, its mesh facet,
 /// its body and shell, and each half-edge's twin (half-edge t * 3 + k runs from corner k to k + 1).
@@ -33,7 +35,7 @@ impl Facets {
 /// What merging keeps from round to round: each vertex's part in the merges so far ([`STAYS`], [`GONE`], or 0),
 /// and each mesh facet all of whose facets went, the mesh facet beside it whose face it takes (NONE: none went).
 /// Empty until a round finds a pair to merge.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Merges {
     state: Vec<u8>,
     pub(super) heir: Vec<usize>,
@@ -62,14 +64,33 @@ pub(super) fn within(p: V3, q: V3, tol: f64) -> bool {
     norm(sub(p, q)) <= tol * (1.0 + 1e-15) + 3f64.sqrt() * (digits(p) + digits(q))
 }
 
+/// A vertex to go (`b`) and the one it goes into (`a`), `far` from each other where the layout put them. `corners`: both
+/// corners of faces on surfaces, which become one where all those faces meet ([`join_corners`]).
+#[derive(Clone, Copy)]
+struct Pair {
+    far: f64,
+    a: u32,
+    b: u32,
+    corners: bool,
+}
+
+/// The vertices whose facets a merge changed, each to be moved by the next layout (None), or where it is now: a corner
+/// two became, on all its faces' surfaces already.
+pub(super) type Moved = Vec<(usize, Option<V3>)>;
+
+/// Called before each merge with the facets, the candidates and what merging keeps, as they are: keeps what it wants of
+/// them, and says how many bytes more that takes.
+pub(super) type Keep<'k> = &'k mut dyn FnMut(&Facets, &[Candidate], &Merges) -> usize;
+
 /// One merge as planned: the two facets between the vertices that go, the vertex's other facets (turned to the one
-/// that stays), and the twins glued across the two that go.
+/// that stays), the twins glued across the two that go, and where the one that stays is then, if it moves.
 struct Plan {
     removed: [usize; 2],
     changed: Vec<usize>,
     glue: [(usize, usize); 2],
     /// Each removed facet's facets beside it across its other two sides (their twins before the merge).
     beside: [[usize; 2]; 2],
+    at: Option<V3>,
 }
 
 /// Vertices of facet faces within the tolerance of each other, where the layout `l` put them, merged, each into the
@@ -113,12 +134,49 @@ pub(super) fn merge_close(
     l: &Layout,
     f: &mut Facets,
     around: &Around,
-    (cands, at, shells): (&mut [Candidate], &[Vec<usize>], &[Shell]),
+    of: (&mut [Candidate], &[Vec<usize>], &[Shell]),
     merges: &mut Merges,
     original: &mut Option<Facets>,
     tol: f64,
     watch: &Watch,
-) -> Result<Vec<usize>, Error> {
+) -> Result<Moved, Error> {
+    let todo = close_vertices(l, f, around, merges, tol, watch)?;
+    let mut keep = |f: &Facets, _: &[Candidate], _: &Merges| {
+        if original.is_some() {
+            return 0;
+        }
+        original.insert(f.clone()).bytes()
+    };
+    merge(todo, l, f, around, of, merges, &mut keep, tol, watch)
+}
+
+/// Each two corners of faces on surfaces made one that an edge of the solid shorter than the tolerance `tol` joins, where
+/// all the surfaces round the two meet within twice the tolerance of their middle, or pass it within the tolerance: what
+/// the faces' surfaces, each fitted on its own, made two corners of may be one in the part, and is one to any reader of
+/// the solid. The edge lies within the tolerance of its end all along (one that leaves it and comes back is no short one).
+///
+/// As [`merge_close`] merges, by its rules, but for these: the two are the ends of that edge, and the facets either side
+/// of it go, which are two faces' and may be a face's last; every face round the two is in one run round the one that
+/// stays; and that one moves to the point they share, where no facet round either turns over ([`one_corner`]). The layout
+/// has it there already ([`Moved`]), as it was asked: from elsewhere it could find another point, where surfaces nearly
+/// touch. Nearest pairs first, each both ways round, as the rules may allow only one; a corner is joined once, and may be
+/// again after the next layout.
+#[allow(clippy::too_many_arguments)] // the layout, the facets and what depends on them, the tolerance and the watch
+pub(super) fn join_corners(
+    l: &Layout,
+    f: &mut Facets,
+    around: &Around,
+    of: (&mut [Candidate], &[Vec<usize>], &[Shell]),
+    merges: &mut Merges,
+    keep: Keep,
+    tol: f64,
+    watch: &Watch,
+) -> Result<Moved, Error> {
+    merge(close_corners(l, tol, watch), l, f, around, of, merges, keep, tol, watch)
+}
+
+/// The pairs [`merge_close`] merges, as the layout `l` put the vertices, in no order.
+fn close_vertices(l: &Layout, f: &Facets, around: &Around, merges: &Merges, tol: f64, watch: &Watch) -> Result<Vec<Pair>, Error> {
     let nt = f.tv.len();
     let flat = |t: usize| l.tri_face.get(t).and_then(|&g| l.surfaces.get(g)).is_some_and(Option::is_none);
     let face = |t: usize| l.tri_face.get(t).copied().unwrap_or(NONE);
@@ -209,7 +267,7 @@ pub(super) fn merge_close(
         watch.check()?;
     }
     // the centre each other vertex goes into: the nearest within the tolerance, ties by number
-    let mut todo: Vec<(f64, u32, u32)> = Vec::new();
+    let mut todo: Vec<Pair> = Vec::new();
     for v in watch.indices(nv).filter(|&v| of_flat[v] && fixed(v)) {
         centre[v] = true;
     }
@@ -247,7 +305,7 @@ pub(super) fn merge_close(
             .map(|w| (norm(sub(pos(v as u32), pos(w))), w))
             .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
         match best {
-            Some((d, w)) => todo.push((d, w, v as u32)),
+            Some((far, a)) => todo.push(Pair { far, a, b: v as u32, corners: false }),
             None => centre[v] = true,
         }
         if held.at(v, || graph(&nbr, &bnbr, &start) + vec_bytes(&centre) + vec_bytes(&mark) + vec_bytes(&ball) + vec_bytes(&todo)) {
@@ -255,15 +313,70 @@ pub(super) fn merge_close(
         }
     }
     watch.check()?;
-    drop((start, nbr, bstart, bnbr, mark, ball, centre, surf, of_flat));
+    Ok(todo)
+}
+
+/// The one corner two at `p` and `q` become: where the surfaces `on` of the faces round them meet near their middle, if it
+/// `fits` there. Else the place of one of the two, if it lies on them all within `tol` and fits: a sliver beside the one may
+/// turn over halfway to the other.
+fn one_corner(p: V3, q: V3, on: &[On], tol: f64, fits: &dyn Fn(V3) -> bool) -> Option<V3> {
+    let holds = |x: V3| !on.is_empty() && on.iter().all(|f| f.distance(x).abs() <= tol);
+    snap(scale(add(p, q), 0.5), on, tol, 2.0 * tol)
+        .filter(|&x| !on.is_empty() && fits(x))
+        .or_else(|| [p, q].into_iter().find(|&x| holds(x) && fits(x)))
+}
+
+/// The pairs of corners [`join_corners`] joins where its rules allow, both ways round, in no order.
+fn close_corners(l: &Layout, tol: f64, watch: &Watch) -> Vec<Pair> {
+    let mut out: Vec<Pair> = Vec::new();
+    let mut held = watch.charge("the solid's corners to join");
+    for (&(v, w), points) in watch.watched(l.ends.iter().zip(&l.edges)) {
+        let (Some(&p), Some(&q)) = (l.pos.get(v), l.pos.get(w)) else { continue };
+        if v == w || !within(p, q, tol) || watch.watched(points).any(|&x| !within(p, x, tol)) {
+            continue;
+        }
+        let (far, a, b) = (norm(sub(p, q)), v as u32, w as u32);
+        out.extend([Pair { far, a, b, corners: true }, Pair { far, a: b, b: a, corners: true }]);
+        if held.set(vec_bytes(&out)) {
+            break;
+        }
+    }
+    out
+}
+
+/// The pairs `todo` merged, each where the rules of [`merge_close`] or [`join_corners`] allow it, `keep` called before.
+#[allow(clippy::too_many_arguments)] // the pairs, the layout, the facets and what depends on them, the tolerance and the watch
+fn merge(
+    mut todo: Vec<Pair>,
+    l: &Layout,
+    f: &mut Facets,
+    around: &Around,
+    (cands, at, shells): (&mut [Candidate], &[Vec<usize>], &[Shell]),
+    merges: &mut Merges,
+    keep: Keep,
+    tol: f64,
+    watch: &Watch,
+) -> Result<Moved, Error> {
+    watch.check()?;
     if todo.is_empty() {
         return Ok(Vec::new());
     }
+    let nt = f.tv.len();
+    let flat = |t: usize| l.tri_face.get(t).and_then(|&g| l.surfaces.get(g)).is_some_and(Option::is_none);
+    let face = |t: usize| l.tri_face.get(t).copied().unwrap_or(NONE);
+    let mut held = watch.charge("the solid's merges");
+    // where the layout put each vertex
+    let pos = |v: u32| l.pos.get(v as usize).copied().unwrap_or_default();
+    // the one corner two become, of the `faces` round them
+    let one = |p: V3, q: V3, faces: &[usize], fits: &dyn Fn(V3) -> bool| {
+        let on: Vec<On> = faces.iter().filter_map(|&g| l.surfaces.get(g).copied().flatten()).collect();
+        one_corner(p, q, &on, tol, fits)
+    };
     // nearest first, ties by the vertices' numbers
-    todo.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.2.cmp(&y.2)).then(x.1.cmp(&y.1)));
+    todo.sort_by(|x, y| x.far.total_cmp(&y.far).then(x.b.cmp(&y.b)).then(x.a.cmp(&y.a)));
 
-    // what the caller holds already of the merges and the copy kept, not counted again here
-    let theirs = merges.bytes() + original.as_ref().map_or(0, Facets::bytes);
+    // what the caller holds already of the merges, not counted again here
+    let theirs = merges.bytes();
     let nv = l.pos.len();
     merges.state.resize(nv, 0);
     merges.heir.resize(at.len(), NONE);
@@ -282,14 +395,17 @@ pub(super) fn merge_close(
     // each vertex others went into this round, those vertices; each facet changed, its corners before
     let mut absorbed: HashMap<u32, Vec<u32>> = HashMap::default();
     let mut before: HashMap<usize, [u32; 3]> = HashMap::default();
+    // the corners joined this round, each where it is now
+    let mut joined: HashMap<u32, V3> = HashMap::default();
     let mut touched: Vec<usize> = Vec::new();
     let mut touched_shells: Vec<usize> = Vec::new();
-    let charged = |todo: &Vec<(f64, u32, u32)>, absorbed: &HashMap<u32, Vec<u32>>, before: &HashMap<usize, [u32; 3]>, touched: &Vec<usize>| {
+    let charged = |todo: &Vec<Pair>, absorbed: &HashMap<u32, Vec<u32>>, before: &HashMap<usize, [u32; 3]>, touched: &Vec<usize>| {
         vec_bytes(todo)
             + vec_bytes(&whose)
             + nt
             + map_bytes(absorbed)
-            + absorbed.len() * 2 * size_of::<u32>()
+            // a vertex or two gone into it, and where it is now if they were corners
+            + absorbed.len() * (2 * size_of::<u32>() + size_of::<(u32, V3)>())
             + map_bytes(before)
             + vec_bytes(touched)
     };
@@ -304,8 +420,12 @@ pub(super) fn merge_close(
     let mut done = vec![false; todo.len()];
     while !over && !watch.stopped() {
         let mut this_pass = 0usize;
-        for (i, &(_, a, b)) in watch.watched(todo.iter().enumerate()) {
+        for (i, &pair) in watch.watched(todo.iter().enumerate()) {
             if done[i] {
+                continue;
+            }
+            let Pair { a, b, .. } = pair;
+            if pair.corners && joined.contains_key(&a) {
                 continue;
             }
             // a face on a surface keeps a facet at least
@@ -314,19 +434,17 @@ pub(super) fn merge_close(
                 cands.get(c).is_some_and(|cand| cand.tris.len() > lost.get(&c).copied().unwrap_or(0) + 1)
             };
             let faces: (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> usize, &dyn Fn(usize) -> bool) = (&flat, &face, &keeps);
-            let Some(plan) = plan(a, b, &f.tv, &f.twin, around, (&alive, &absorbed, &before, &merges.state), faces, &pos, watch) else { continue };
-            if original.is_none() {
-                let copy = f.clone();
-                kept += copy.bytes();
-                *original = Some(copy);
-            }
+            let now = |v: u32| joined.get(&v).copied().unwrap_or_else(|| pos(v));
+            let places: (&dyn Fn(u32) -> V3, &dyn Fn(u32) -> V3, &One) = (&pos, &now, &one);
+            let Some(plan) = plan(pair, &f.tv, &f.twin, around, (&alive, &absorbed, &before, &merges.state), faces, places, watch) else { continue };
+            kept += keep(f, cands, merges);
             // the twins glued across the facets that go
             for &(x, y) in &plan.glue {
                 f.twin[x] = y;
                 f.twin[y] = x;
             }
             // the vertices whose faces changed, to be moved again; not a, whose faces' surfaces are the same (b's were
-            // facet faces or a face a is on), so it stays where the layout put it
+            // facet faces or a face a is on), so it stays where the layout put it, or is where the plan puts it
             let mut mine: Vec<usize> = Vec::new();
             for &t in &plan.changed {
                 before.entry(t).or_insert(f.tv[t]);
@@ -356,6 +474,9 @@ pub(super) fn merge_close(
             }
             touched.extend(mine.into_iter().filter(|&v| v != a as usize));
             touched.push(b as usize);
+            if let Some(at) = plan.at {
+                joined.insert(a, at);
+            }
             merges.state[b as usize] = GONE;
             merges.state[a as usize] = STAYS;
             absorbed.entry(a).or_default().push(b);
@@ -396,13 +517,13 @@ pub(super) fn merge_close(
         watch.check()?;
     }
     watch.check()?;
-    let keep = |v: &mut Vec<_>| {
+    let alone = |v: &mut Vec<_>| {
         let mut i = 0;
         v.retain(|_| (alive[i], i += 1).0);
     };
-    keep(&mut f.src);
-    keep(&mut f.body);
-    keep(&mut f.shell);
+    alone(&mut f.src);
+    alone(&mut f.body);
+    alone(&mut f.shell);
     let mut i = 0;
     f.tv.retain(|_| (alive[i], i += 1).0);
     f.twin = twin;
@@ -419,7 +540,7 @@ pub(super) fn merge_close(
     let mut sums: Vec<(usize, Option<V3>, f64, f64)> = vec![(0, None, 0.0, 0.0); touched_shells.len()];
     for t in watch.indices(f.tv.len()) {
         let Ok(k) = touched_shells.binary_search(&f.shell[t]) else { continue };
-        let [a, b, c] = f.tv[t].map(pos);
+        let [a, b, c] = f.tv[t].map(|v| joined.get(&v).copied().unwrap_or_else(|| pos(v)));
         let sum = &mut sums[k];
         let o = *sum.1.get_or_insert(a);
         sum.0 += 1;
@@ -433,9 +554,10 @@ pub(super) fn merge_close(
             return Err(String::from("a shell its merged vertices flattened").into());
         }
     }
+    touched.extend(joined.keys().map(|&v| v as usize));
     touched.sort_unstable();
     touched.dedup();
-    Ok(touched)
+    Ok(touched.into_iter().map(|v| (v, joined.get(&(v as u32)).copied())).collect())
 }
 
 /// Vertex `v`'s facets still there: its own and those of the vertices merged into it this round.
@@ -452,17 +574,20 @@ fn facets_of(v: u32, tv: &[[u32; 3]], around: &Around, alive: &[bool], absorbed:
     out
 }
 
-/// The merge of `b` into `a` as the facets now are, where the rules of [`merge_close`] allow it.
-#[allow(clippy::too_many_arguments)] // the facets, what this round changed, the faces and the layout's places
+/// The one corner two vertices at these places become, of the faces round them, where it fits ([`one_corner`]).
+type One<'a> = dyn Fn(V3, V3, &[usize], &dyn Fn(V3) -> bool) -> Option<V3> + 'a;
+
+/// The merge of `b` into `a` as the facets now are, where the rules of [`merge_close`] allow it, or of [`join_corners`] for
+/// two corners.
+#[allow(clippy::too_many_arguments)] // the facets, what this round changed, the faces and the vertices' places
 fn plan(
-    a: u32,
-    b: u32,
+    Pair { a, b, corners, .. }: Pair,
     tv: &[[u32; 3]],
     twin: &[usize],
     around: &Around,
     (alive, absorbed, before, state): (&[bool], &HashMap<u32, Vec<u32>>, &HashMap<usize, [u32; 3]>, &[u8]),
     (flat, face, keeps): (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> usize, &dyn Fn(usize) -> bool),
-    pos: &dyn Fn(u32) -> V3,
+    (pos, now, one): (&dyn Fn(u32) -> V3, &dyn Fn(u32) -> V3, &One),
     watch: &Watch,
 ) -> Option<Plan> {
     if state.get(b as usize) != Some(&0) || state.get(a as usize).is_none_or(|&s| s == GONE) {
@@ -478,11 +603,13 @@ fn plan(
     if watch.ticks(fa.len() + fb.len()) || fb.is_empty() || fa.is_empty() {
         return None;
     }
-    // the faces on surfaces round b: none (b is free), or one, whose border b is on (so b leaves no surface it was on)
+    // the faces on surfaces round b: none (b is free), or one, whose border b is on (so b leaves no surface it was on);
+    // any number of two corners joined, which are then on them all
     let mut on: Vec<usize> = fb.iter().filter(|&&t| !flat(t)).map(|&t| face(t)).collect();
     on.sort_unstable();
     on.dedup();
     let border = match on[..] {
+        _ if corners => None,
         [] => None,
         [s] => Some(s),
         _ => return None,
@@ -522,7 +649,7 @@ fn plan(
         let [t1, t2] = both[..] else { return None };
         let third = |t: usize| tv[t].into_iter().find(|&c| c != a && c != b);
         ([t1, t2], [third(t1)?, third(t2)?])
-    } else if border.is_none() {
+    } else if border.is_none() && !corners {
         // the apexes of the two facets either side of one edge, closed by its ends
         let (t1, t2, ends) = fa.iter().find_map(|&t| {
             let k = tv[t].iter().position(|&c| c == a)?;
@@ -532,15 +659,17 @@ fn plan(
         })?;
         ([t1, t2], ends)
     } else {
-        // on a face's border, only an edge's two ends
+        // on a face's border, and of two corners, only an edge's two ends
         return None;
     };
     if removed[0] == removed[1] || link[0] == link[1] {
         return None;
     }
     // the two that go: facet faces; on a face's border, one of its facets (which keeps facets after) and a facet face,
-    // so the edge is the border's and a lies on the face too
+    // so the edge is the border's and a lies on the face too; between two corners, two faces' facets, whatever they are,
+    // so the edge is one of the solid's
     let goes = match border {
+        None if corners => face(removed[0]) != face(removed[1]),
         None => removed.iter().all(|&t| flat(t)),
         Some(s) => removed.iter().filter(|&&t| flat(t)).count() == 1 && removed.iter().any(|&t| !flat(t) && face(t) == s && keeps(t)),
     };
@@ -577,22 +706,34 @@ fn plan(
         })
         .collect();
     sets.sort_unstable();
-    let normal = |c: [u32; 3]| {
-        let [p, q, r] = c.map(pos);
-        cross(sub(q, p), sub(r, p))
-    };
     for &t in &changed {
-        let new = tv[t].map(|c| if c == b { a } else { c });
-        let mut s = new;
+        let mut s = tv[t].map(|c| if c == b { a } else { c });
         s.sort_unstable();
         if sets.binary_search(&s).is_ok() {
             return None;
         }
-        let was = before.get(&t).copied().unwrap_or(tv[t]);
-        if !(dot(normal(was), normal(new)) > 0.0) {
-            return None;
-        }
     }
+    // the facets round the two that stay: of a's, those only where a moves
+    let stay: Vec<usize> = fa.iter().copied().filter(|t| corners && !removed.contains(t)).chain(changed.iter().copied()).collect();
+    let normal = |[p, q, r]: [V3; 3]| cross(sub(q, p), sub(r, p));
+    let fits = |at: V3| {
+        stay.iter().all(|&t| {
+            let was = before.get(&t).copied().unwrap_or(tv[t]).map(pos);
+            let new = tv[t].map(|c| if c == a || c == b { at } else { now(c) });
+            dot(normal(was), normal(new)) > 0.0
+        })
+    };
+    let at = if corners {
+        // (the face of a facet that goes too: it was there, and may be all that tells where between the two)
+        let mut faces: Vec<usize> = fa.iter().chain(&fb).map(|&t| face(t)).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        Some(one(now(a), now(b), &faces, &fits)?)
+    } else if fits(now(a)) {
+        None
+    } else {
+        return None;
+    };
     // the twins across the facets that go: their sides but the one they share, paired by their ends after
     let mut sides: Vec<(usize, u32, u32, usize)> = Vec::with_capacity(4);
     for (k, &t) in removed.iter().enumerate() {
@@ -619,8 +760,16 @@ fn plan(
         return None;
     }
     // on a face's border, the face is neither pinched nor split at a: round a it still meets other faces across as
-    // many edges as before (one run of its facets in the fan stays one), so its loop does not come to touch itself
-    if let Some(s) = border {
+    // many edges as before (one run of its facets in the fan stays one), so its loop does not come to touch itself; of
+    // two corners, that holds for each face round either: one run round a at most
+    let mut round_a: Vec<usize> = match border {
+        Some(s) => vec![s],
+        None if corners => fa.iter().chain(&fb).filter(|&&t| !flat(t)).map(|&t| face(t)).collect(),
+        None => Vec::new(),
+    };
+    round_a.sort_unstable();
+    round_a.dedup();
+    for s in round_a {
         let mine = |t: usize| !flat(t) && face(t) == s;
         let glued = |h: usize| {
             [(s0.3, p0.3), (r0.3, r1.3)].iter().find_map(|&(x, y)| {
@@ -648,7 +797,8 @@ fn plan(
         };
         let before_n = across(&mut fa.iter().copied(), false);
         let after_n = across(&mut fa.iter().copied().filter(|t| !removed.contains(t)).chain(changed.iter().copied()), true);
-        if before_n != after_n {
+        let one_run = if corners { after_n <= 2 } else { after_n == before_n };
+        if !one_run {
             return None;
         }
     }
@@ -660,7 +810,7 @@ fn plan(
     if beside.iter().flatten().any(|&u| u == NONE) {
         return None;
     }
-    Some(Plan { removed, changed, glue: [(s0.3, p0.3), (r0.3, r1.3)], beside })
+    Some(Plan { removed, changed, glue: [(s0.3, p0.3), (r0.3, r1.3)], beside, at })
 }
 
 #[cfg(test)]
@@ -677,7 +827,8 @@ mod tests {
         let (absorbed, before) = (HashMap::default(), HashMap::default());
         let pos = |v: u32| verts[v as usize];
         let faces: (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> usize, &dyn Fn(usize) -> bool) = (&|_| true, &|t| t, &|_| true);
-        plan(a, b, tv, &twin, &around, (&alive, &absorbed, &before, &state), faces, &pos, &Watch::none())
+        let pair = Pair { far: 0.0, a, b, corners: false };
+        plan(pair, tv, &twin, &around, (&alive, &absorbed, &before, &state), faces, (&pos, &pos, &|p, _, _, _| Some(p)), &Watch::none())
     }
 
     /// A tetrahedron's edge: the link condition's vertices hold (joined to both are only the edge's two apexes), but
@@ -771,12 +922,19 @@ mod tests {
 
 #[cfg(test)]
 mod border {
+    use super::super::super::surface::Surface;
     use super::super::twins;
     use super::*;
 
     /// A hexagon fan round `a` (0) closed by an apex below, its first rim vertex `b` (1) close to `a`; the facets on
     /// the face on a surface given (face 1), every other facet a facet face of its own. The merge of b into a.
     fn planned(on_surface: &[usize]) -> Option<Plan> {
+        planned_on(&|t| on_surface.contains(&t).then_some(0), None)
+    }
+
+    /// The same, each facet on the face on a surface `on` gives (None: a facet face), the two joined at `corner` where they
+    /// are corners.
+    fn planned_on(on: &dyn Fn(usize) -> Option<usize>, corner: Option<V3>) -> Option<Plan> {
         let mut verts = vec![[0.0, 0.0, 0.0]];
         for k in 0..6 {
             let r = if k == 0 { 1.0 } else { 10.0 };
@@ -794,10 +952,20 @@ mod border {
         let state = vec![0u8; verts.len()];
         let (absorbed, before) = (HashMap::default(), HashMap::default());
         let pos = |v: u32| verts[v as usize];
-        let flat = |t: usize| !on_surface.contains(&t);
-        let face = |t: usize| if on_surface.contains(&t) { 1000 } else { t };
+        let flat = |t: usize| on(t).is_none();
+        let face = |t: usize| on(t).map_or(t, |s| 1000 + s);
         let faces: (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> usize, &dyn Fn(usize) -> bool) = (&flat, &face, &|_| true);
-        plan(0, 1, &tv, &twin, &around, (&alive, &absorbed, &before, &state), faces, &pos, &Watch::none())
+        let pair = Pair { far: 0.0, a: 0, b: 1, corners: corner.is_some() };
+        plan(
+            pair,
+            &tv,
+            &twin,
+            &around,
+            (&alive, &absorbed, &before, &state),
+            faces,
+            (&pos, &pos, &|_, _, _, fits| corner.filter(|&x| fits(x))),
+            &Watch::none(),
+        )
     }
 
     /// b on the border between one face on a surface (the top's first three facets, a run round a) and facet faces:
@@ -819,5 +987,77 @@ mod border {
         assert!(planned(&[0, 1, 2, 11]).is_none());
         // the face on neither side of a b, b on it below only: a would not lie on it
         assert!(planned(&[11]).is_none());
+    }
+
+    /// The edge a b between two faces on surfaces, the top's halves (its first three facets and its last three), and
+    /// the facets below a third: two corners, which merge only as such. So they do where the facet on one side is its
+    /// face's only one, which goes with it. Where the face below is round a too, it would reach it in two runs: no merge.
+    #[test]
+    fn two_corners_merge_only_as_such_and_pinch_no_face() {
+        let halves = |t: usize| Some(t / 3).map(|half| half.min(2));
+        assert!(planned_on(&halves, None).is_none());
+        let removed = |on: &dyn Fn(usize) -> Option<usize>| {
+            planned_on(on, Some([0.0; 3])).map(|p| {
+                let mut r = p.removed;
+                r.sort_unstable();
+                r
+            })
+        };
+        assert_eq!(removed(&halves), Some([0, 5]));
+        assert_eq!(removed(&|t| if t == 0 { Some(3) } else { halves(t) }), Some([0, 5]));
+        assert_eq!(removed(&|t| if t == 2 { Some(2) } else { halves(t) }), None);
+        // an edge within one face is none of the solid's
+        assert_eq!(removed(&|t| Some(usize::from(t > 5))), None);
+    }
+
+    /// The corner two become lies where neither was: no facet round either turns over there. In the hexagon it may be
+    /// anywhere between them. Past the rim's far side it would turn over a facet of a's alone, and far out past b one of b's.
+    #[test]
+    fn a_corner_two_become_turns_over_no_facet_round_either() {
+        let halves = |t: usize| Some(t / 3).map(|half| half.min(2));
+        for x in [0.0, 0.5, 1.0] {
+            assert_eq!(planned_on(&halves, Some([x, 0.0, 0.0])).and_then(|p| p.at), Some([x, 0.0, 0.0]));
+        }
+        assert!(planned_on(&halves, Some([-9.0, 3.0, 0.0])).is_none() && planned_on(&halves, Some([30.0, 5.0, 0.0])).is_none());
+    }
+
+    /// Two corners of a roof's four planes become the one in their middle. Where that does not fit, as a sliver beside one
+    /// of them would turn over, they become that one; neither's place is taken where one of the surfaces misses it, and
+    /// none where no surface is round them.
+    #[test]
+    fn two_corners_become_one_of_the_two_where_their_middle_does_not_fit() {
+        let (tol, half) = (1e-3, 3e-4);
+        let plane = |normal: V3| On::Fitted(Surface::Plane { origin: [0.0; 3], normal: scale(normal, 1.0 / norm(normal)) });
+        let (p, q) = ([-half, 0.0, 0.0], [half, 0.0, 0.0]);
+        // two slopes along the ridge, and a hip at either end, each through its own corner
+        let hip = |x: f64| On::Fitted(Surface::Plane { origin: [x, 0.0, 0.0], normal: [x.signum() * 0.6, 0.0, 0.8] });
+        let roof = [plane([0.0, 1.0, 1.0]), plane([0.0, -1.0, 1.0]), hip(-half), hip(half)];
+        let corner = |on: &[On], from: f64| one_corner(p, q, on, tol, &|x| x[0] >= from);
+        assert!(corner(&roof, -1.0).is_some_and(|x| x[0].abs() < 1e-9 && norm(x) < half));
+        assert_eq!(corner(&roof, 1e-4), Some(q));
+        assert_eq!(corner(&roof, 1.0), None);
+        // a wall across the ridge at `p`, its like at `q` further off than the tolerance
+        let far = 1.1 * tol;
+        let walls = [-half, far].map(|x| On::Fitted(Surface::Plane { origin: [x, 0.0, 0.0], normal: [1.0, 0.0, 0.0] }));
+        let between = |from: f64| one_corner([-half, 0.0, 0.0], [far, 0.0, 0.0], &walls, tol, &|x| x[0] >= from);
+        assert!(between(-1.0).is_some_and(|x| (x[0] - 0.5 * (far - half)).abs() < 1e-9));
+        assert_eq!(between(far), None);
+        assert_eq!(one_corner(p, q, &[], tol, &|_| true), None);
+    }
+
+    /// Three corners in a row, each within the tolerance of the next one: every two are asked, both ways round, so that a
+    /// pair the rules refuse keeps no neighbour of it from being joined. An edge that leaves its ends by more than the
+    /// tolerance, or has one vertex for both, is none of them.
+    #[test]
+    fn corners_in_a_row_are_all_asked() {
+        let tol = 1e-3;
+        let pos: Vec<V3> = [0.0, 0.3, 0.8, 9.0].map(|x| [x * tol, 0.0, 0.0]).to_vec();
+        let ends = vec![(0, 1), (1, 2), (2, 3), (0, 1), (0, 0)];
+        let mut edges: Vec<Vec<V3>> = ends.iter().map(|&(v, w)| vec![pos[v], pos[w]]).collect();
+        edges[3].insert(1, [0.0, 2.0 * tol, 0.0]);
+        let (surfaces, geo, tri_face, known, on, same) = Default::default();
+        let l = Layout { surfaces, geo, tri_face, pos, edges, known, on, same, ends, fan_ends: Vec::new(), loops: Vec::new() };
+        let asked: Vec<(u32, u32)> = close_corners(&l, tol, &Watch::none()).iter().map(|p| (p.a, p.b)).collect();
+        assert_eq!(asked, [(0, 1), (1, 0), (1, 2), (2, 1)]);
     }
 }

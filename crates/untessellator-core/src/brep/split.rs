@@ -84,10 +84,9 @@ impl Brep {
         }
         // a face given up was of one shell, and so are the facets it became
         for d in watch.watched(demotions) {
-            let at = |f: &usize| face_at.get(*f).copied().unwrap_or((NONE, NONE, NONE));
-            let body = d.faces.first().map_or(NONE, |f| at(f).0);
-            if let Some((b, _)) = made.get_mut(body) {
-                b.demotions.push(Demotion { faces: d.faces.iter().map(|f| at(f).1).collect(), ..d });
+            let at = |f: &usize| face_at.get(*f).map_or(NONE, |at| at.1);
+            if let Some((b, _)) = made.get_mut(d.body) {
+                b.demotions.push(Demotion { body: 0, faces: d.faces.iter().map(at).collect(), ..d });
                 b.demoted += 1;
             }
         }

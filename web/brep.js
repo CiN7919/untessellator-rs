@@ -134,8 +134,8 @@ export function brepState(d) {
   }
   // of the faces demoted, those the B-rep check gave up (each demotion's reason: the defect's kind), for the summary
   const byCheck = (Z) => {
-    const n = Z.demotions.filter((m) => m.reason !== 'missed').length;
-    return n ? `, ${n} of them given up by the B-rep check` : '';
+    const n = Z.demotions.filter((m) => m.reason !== 'missed').length, edges = Z.demotions.filter((m) => m.reason === 'narrow').length;
+    return n ? `, ${n} of them given up by the B-rep check${edges ? ` (${edges} narrower than the solid's tolerance, an edge now)` : ''}` : '';
   };
   const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
   // the patches the solid gave up (faces on a B-spline patch demoted to facets), named for the summary
@@ -396,13 +396,15 @@ export function brepState(d) {
       const dem = Z.demotions.map((m) => ({ ...m, n: m.tris.length })).sort((a, b) => b.n - a.n);
       row('solid', 'demoted', 'faces demoted to facets', C.demoted,
         dem.map((m) => ({ at: m.at ?? mid(m.tris.flat()), pts: m.tris.flat(), groups: m.group == null ? [] : [m.group],
-          text: m.reason !== 'missed'
+          text: m.reason === 'narrow'
+            ? 'A face on a surface narrower than the solid\'s tolerance: the B-rep check made its corners one, and an edge is where it was'
+            : m.reason !== 'missed'
             ? `${m.group == null ? (splined(m.kind) ? 'A patch' : 'A face on a surface') : name(m.group)} given up by the B-rep check, left as ${m.n} facets: the STEP file's checks find ${m.reason} at it${m.at ? ' here' : ''}`
             : splined(m.kind)
             ? `${m.group == null ? 'A patch' : name(m.group)} became ${m.n} facets: a neighbour's facets are curved, or its neighbours' surfaces do not meet it near the mesh${m.at ? ' here' : ''}`
             : `${m.group == null ? 'A face on a surface' : `${name(m.group)}, a face on a surface,`} left as ${m.n} facets: the surfaces of the faces round it do not meet near the mesh${m.at ? ' here' : ''}` })),
         (items) => (dem.length ? [...fill(dem.flatMap((m) => m.tris), C.demoted, 0.5), ...dots(items.map((x) => x.at), C.demoted)] : []),
-        { title: 'Faces on a surface in the painting that the solid leaves as facets: because the surfaces round them do not meet near the mesh (a fault), or given up by the B-rep check for a defect the STEP file\'s checks found at them. The dot is where they missed or where the defect is; the largest first', shape: 'fill', level: 'warn' });
+        { title: 'Faces on a surface in the painting that the solid leaves as facets: because the surfaces round them do not meet near the mesh (a fault), or given up by the B-rep check for a defect the STEP file\'s checks found at them, as an edge where a face was narrower than the solid\'s tolerance. The dot is where they missed or where the defect is; the largest first', shape: 'fill', level: 'warn' });
       const checks = Z.info.found ?? [], of = Z.info.foundFaces ?? {};
       const segs = new Map(checks.length ? Z.edges.map((e) => [e.id, e.seg]) : []);
       for (const c of checks) {

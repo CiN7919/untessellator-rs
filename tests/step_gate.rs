@@ -171,7 +171,8 @@ fn a_check_with_no_budget_judges_and_gives_nothing_up() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert_eq!(o.status.code(), Some(0), "{err}");
     let check = err.lines().find(|l| l.starts_with("step 8 B-rep check")).unwrap_or_else(|| panic!("{err}"));
-    assert!(check.contains("1 round, 0 faces given up by the check (0.00% of the area): the next face would pass"), "{check}");
+    // (the second has its close corners joined: that gives nothing up)
+    assert!(check.contains("2 rounds, 0 faces given up by the check (0.00% of the area): the next face would pass"), "{check}");
     let o = run(INVALID, &["--solid", "--allow-invalid", "--no-brep-check", "-q"], &unchecked);
     assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
     let read = |d: &Path| std::fs::read(d.join(format!("{INVALID_STEM}.step"))).unwrap();

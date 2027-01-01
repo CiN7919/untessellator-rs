@@ -236,8 +236,11 @@ their body's); for a mesh that is none, its pieces joined across edges, with the
 - **Facet vertices merged** (`brep/merge.rs`). A fine mesh has edges shorter than the solid's tolerance, and a reader
   takes two vertices that close as one. So facet faces' vertices within the tolerance of each other are merged where
   that folds no facet over and keeps the topology, none moving by more than the tolerance; a vertex on the border of a
-  face on a surface goes along that border. Should the merged facets give a solid that is refused, the solid is built
-  from the facets as they were.
+  face on a surface goes along that border. Where the check refuses a solid that has edges shorter than its tolerance,
+  and stating a finer one does not help, such an edge's two corners become one as well, if all their faces' surfaces
+  meet near by. A face between such corners alone is an edge then, and one whose surface misses the corner becomes facets:
+  both are told and counted with those the check gives up, and where they pass what it may give up, no corners are joined.
+  Should the merged facets give a solid that is refused, the solid is built from the facets as they were.
 - **Topology.**
   - The mesh's vertices are welded (to 1e-6 of the diagonal).
   - A sliver, a facet whose middle vertex lies on its long edge (an STL's way of filling a T-junction), is dropped,
@@ -324,9 +327,10 @@ the web page's too) builds the solid and judges it in memory, as its STEP file w
 (`solid::judge`: the same seams, and each number rounded as the file writes it). One refused that has edges shorter than
 its tolerance (which is the mesh's: a coarse mesh of a large part gives a wide one), or a face with two loops nearer each
 other than it (a low round wall's rims), is judged once more stating a tolerance just under that, and is kept so if valid.
-Otherwise the check gives up to facets the faces the failing defects are blamed on (`solid::judge::blame`: the faces a defect
-names, else those at its edges and vertices), and builds it again, round by round (8.1, 8.2, ...). Each round gives up, for
-each blame, the weakest face there: doubtful first,
+If not, it is built again with such edges' corners joined. Where that does not make it valid either, the check gives up to
+facets the faces the failing defects are blamed on (`solid::judge::blame`: the faces a defect names, else those at its edges
+and vertices), and builds it again, round by round (8.1, 8.2, ...). Each round gives up, for each blame, the weakest face
+there: doubtful first,
 then the least mesh area. It ends when the solid is valid, when nothing blamed is left to give up, or when the next face
 would take the area given up past the budget (`brep::CHECK_BUDGET`, 15%; `--brep-check-budget <percent>`). The
 corners and edges off the mesh (`Brep::off_mesh`) are blamed too, though the solid be valid with them: first, and alone in

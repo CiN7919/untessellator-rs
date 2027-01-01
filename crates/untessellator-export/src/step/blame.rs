@@ -1,10 +1,10 @@
-//! The faces a solid leaves as facets, in words.
+//! The faces on surfaces a solid gives up, in words.
 
 use untessellator_core::brep::{Checked, Demotion, Reason};
 
-/// The faces left as facets, by why (`brep::Reason`), for the solid's line: " (3 faces as facets: their neighbours'
-/// surfaces miss their corners or edges; 1 faces as facets: the checks find faces-cross at them; 0.12% of the area
-/// given up by the check)"; empty for none. `check`: what the B-rep check did, where it ran (what it gave up, kept
+/// The faces left as facets, or as an edge, by why (`brep::Reason`), for the solid's line: " (3 faces as facets: their
+/// neighbours' surfaces miss their corners or edges; 1 faces as facets: the checks find faces-cross at them; 1 given up by
+/// the check, 0.12% of the area)"; empty for none. `check`: what the B-rep check did, where it ran (what it gave up, kept
 /// or gone back on). The command line's and the web page's words.
 pub fn as_facets(demotions: &[Demotion], check: Option<Checked>) -> String {
     let mut by: Vec<(&Reason, usize)> = Vec::new();
@@ -14,8 +14,9 @@ pub fn as_facets(demotions: &[Demotion], check: Option<Checked>) -> String {
             None => by.push((&d.reason, 1)),
         }
     }
-    let mut parts: Vec<String> = by.iter().map(|(r, n)| format!("{n} faces as facets: {}", r.says())).collect();
-    let by_check: usize = by.iter().filter(|(r, _)| matches!(r, Reason::Check(_))).map(|(_, n)| n).sum();
+    let now = |r: &Reason| if *r == Reason::Narrow { "edges" } else { "facets" };
+    let mut parts: Vec<String> = by.iter().map(|(r, n)| format!("{n} faces as {}: {}", now(r), r.says())).collect();
+    let by_check: usize = by.iter().filter(|(r, _)| **r != Reason::Missed).map(|(_, n)| n).sum();
     match check {
         Some(c) if c.kept && by_check > 0 => parts.push(format!("{by_check} given up by the check, {:.2}% of the area", 100.0 * c.share())),
         Some(c) if !c.kept && c.given_up > 0 => parts.push(format!(

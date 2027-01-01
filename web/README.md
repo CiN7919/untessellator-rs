@@ -59,7 +59,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     f32, NaN when not known; u32 its facet faces). The info adds `patchFaces` (faces on patches, among the faces on
     surfaces), `demotedFacets`, `demotions` (each face demoted, in the records' order: `group`, the painting's group
     it was, `kind`, its surface's, "patch" for a patch, "extrusion" for a linear extrusion, `facets`, and `reason`: "missed", its neighbours' surfaces
-    missed it, or the kind of the defect for which the B-rep check gave it up), `vertices`, the
+    missed it, "narrow", it is narrower than the solid's tolerance and an edge now, or the kind of the defect for which the
+    B-rep check gave it up), `vertices`, the
     volumes to compare: `meshVolume` (the mesh's, as the builder closed it) and `volume` (the solid's, read back; null
     where not measured), and `check`, what the B-rep check did (the solid is built as `--solid` builds it, checked:
     `pipeline::solid_checked`): `rounds`, `givenUp` the faces it gave up, `area` their share of the mesh's area,

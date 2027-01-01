@@ -77,8 +77,12 @@ A workspace (see README, Crates); keep each to its part:
   over) with `Reason::Check(kind)`, and lays out again, its welded facets, candidates and `snapped` kept. Sub-steps
   `8.1`.. are its rounds. Before any give-up, a refused solid with edges shorter than its tolerance is judged again
   stating a finer one, under the shortest (`finer`, which asks the vertices of each of a face's loops against those of its
-  others too; its edges are followed at many more points, so only where the quota leaves the memory, `Watch::if_it_fits`), and kept if valid (`Checked::kept`, nothing given up); not of
-  bodies built apart, put together at the widest of theirs. What is off the mesh (`brep/off_mesh.rs`) is blamed by the
+  others too; its edges are followed at many more points, so only where the quota leaves the memory, `Watch::if_it_fits`), and
+  kept if valid (`Checked::kept`, nothing given up); if not, the next round
+  builds it with each such edge's two corners joined (`merge::join_corners`). A face whose last facet goes with them is given
+  up as `Reason::Narrow`, one whose surface misses the corner two were made as `Reason::Missed`, both within the budget. What
+  the join changes is kept beside (`Before`), and put back where they pass the budget or the solid is refused; no later round
+  joins any. Neither of bodies built apart, put together at the widest of theirs. What is off the mesh (`brep/off_mesh.rs`) is blamed by the
   builder itself, whatever the judge says: first and alone in its round; a solid the judge finds valid that cannot be
   brought onto the mesh is kept (the first such). The caller writes the finished solid's file, reads it back
   and checks it once (`step::judge`), whatever the rounds found. It ends clean, with nothing to give up, refused, stopped, or at the budget
@@ -90,7 +94,10 @@ A workspace (see README, Crates); keep each to its part:
 - The solid's builder (`brep.rs`, `build_stepped`) reshapes only its own welded copy of the facets (`tv`, with `src`
   back to the mesh's facets): slivers split (`split_slivers`), and, round by round with the layout, vertices of facet
   faces within the solid's tolerance merged (`brep/merge.rs`: an edge collapsed or the two facets across one edge
-  removed, under the link condition, no facet turned over, each vertex into the centre chosen for it first, `merge_close`'s doc, a centre never going itself). Each round
+  removed, under the link condition, no facet turned over, each vertex into the centre chosen for it first, `merge_close`'s
+  doc, a centre never going itself; where the check asks for it, two corners of faces on surfaces as well, `join_corners`:
+  across the solid's edge between them, where all their surfaces meet near by, a place the next layout takes as it is).
+  Each round
   merges, renumbers the facets and lays out again; the input mesh and painting are untouched, `mesh_volume` is the
   mesh's, and a mesh facet merged away takes the face of one beside it in `facet_face`; a vertex on one surface
   face's border may go into its neighbour along it. If the merged facets give a solid it refuses, it builds from the

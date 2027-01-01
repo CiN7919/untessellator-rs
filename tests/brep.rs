@@ -4627,26 +4627,263 @@ fn a_low_round_boss_with_its_top_in_halves_is_kept_in_any_order() {
     assert!(refused > 0, "no order has the ends over each other");
 }
 
-/// A finer tolerance that does not make the solid valid is not kept: the check goes on as without it, and the solid
-/// has the tolerance it was built with. One with no edge that short is judged once a round.
+/// A finer tolerance that does not make the solid valid is not kept, nor are the corners then joined where that does
+/// not either (the strip's two at each end): the solid is the one first built, at the tolerance it was built with. One
+/// with no edge that short is judged once a round.
 #[test]
 fn a_finer_tolerance_that_repairs_nothing_is_not_kept() {
     let (m, painted) = a_strip_on_the_top(1.5, 1e-3);
     let plain = brep::build(&m, &painted).unwrap();
     let judged = std::cell::RefCell::new(Vec::new());
     let judge = |b: &brep::Brep| {
-        judged.borrow_mut().push(b.tolerance);
+        judged.borrow_mut().push((b.tolerance, b.vertices.len()));
         brep::Judged { valid: false, blames: Vec::new(), line: "made".into() }
     };
     let check = brep::Check::by(&judge, 0.5, "8");
     let (b, c) = brep::build_checked(&m, &painted, &check, &Watch::none()).unwrap();
-    assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (1, 0, brep::Ended::NothingToGiveUp, false));
-    assert_eq!((b.tolerance, judged.borrow().len()), (plain.tolerance, 2));
-    assert!(judged.borrow()[1] < plain.tolerance);
+    assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (2, 0, brep::Ended::NothingToGiveUp, false));
+    assert_eq!((b.tolerance, b.vertices.len()), (plain.tolerance, plain.vertices.len()));
+    let [first, finer, joined] = judged.borrow()[..] else { panic!("{:?}", judged.borrow()) };
+    assert_eq!((first, finer.1, joined), ((plain.tolerance, 12), 12, (plain.tolerance, 10)));
+    assert!(finer.0 < plain.tolerance);
     let (mesh, painted) = six_sides();
     judged.borrow_mut().clear();
     brep::build_checked(&mesh, &painted, &check, &Watch::none()).unwrap();
     assert_eq!(judged.borrow().len(), 1);
+}
+
+/// A house whose roof's four planes meet in a ridge of 0.6 x the solid's tolerance, where a judge wants corners farther
+/// apart than that and no finer tolerance: the ridge's ends are made one corner, on all four planes within the
+/// tolerance, every face keeping its surface. Judged as the checks do, which take the finer tolerance, the ridge stays.
+#[test]
+fn a_ridge_shorter_than_the_tolerance_is_one_corner_where_no_finer_one_will_do() {
+    let house = |ridge: f64| {
+        let base = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let mut points: Vec<V3> = [0.0, 2.0].iter().flat_map(|&z| base.map(|[x, y]| [x, y, z])).collect();
+        points.extend([[2.0 - 0.5 * ridge, 2.0, 3.0], [2.0 + 0.5 * ridge, 2.0, 3.0]]);
+        let mut triangles = vec![[0, 2, 1], [0, 3, 2]];
+        for k in 0..4 {
+            let n = (k + 1) % 4;
+            triangles.extend([[k, n, n + 4], [k, n + 4, k + 4]]);
+        }
+        triangles.extend([[4, 5, 9], [4, 9, 8], [6, 7, 8], [6, 8, 9], [5, 6, 9], [7, 4, 8]]);
+        Mesh::new(triangles.iter().flatten().flat_map(|&i: &usize| points[i]).collect()).unwrap()
+    };
+    let mut m = house(1.0);
+    m.set_tolerance(1e-3).unwrap();
+    let plain = |m: &Mesh| -> (brep::Brep, painting::Painted) {
+        let sides = [(0, 2), (2, 4), (4, 6), (6, 8), (8, 10), (10, 12), (12, 14), (14, 15), (15, 16)];
+        let group = |(id, &(from, to)): (usize, &(usize, usize))| {
+            let [a, b, c] = [0, 1, 2].map(|k| m.corner(from, k));
+            let surface = Some(Surface::Plane { origin: a, normal: normalize(cross(sub(b, a), sub(c, a))) });
+            painting::Group { id, tris: (from..to).collect(), surface, patch: None, max_deviation: 0.0, tol: None }
+        };
+        let groups: Vec<_> = sides.iter().enumerate().map(group).collect();
+        let owner = groups.iter().flat_map(|g| g.tris.iter().map(|_| g.id as i64)).collect();
+        let painted = painting::Painted { owner, groups, unpainted: 0, ..Default::default() };
+        (brep::build(m, &painted).unwrap(), painted)
+    };
+    let wide = plain(&m).0.tolerance;
+    let mut m = house(0.6 * wide);
+    m.set_tolerance(1e-3).unwrap();
+    let (first, painted) = plain(&m);
+    assert_eq!((first.surface_faces(), first.vertices.len(), first.edges.len()), (9, 10, 17));
+    assert!(closest(&first) < first.tolerance);
+    let (b, c) =
+        checked_by(&m, &painted, 0.5, &|b| if closest(b) > wide { Vec::new() } else { vec![blamed("vertices-coincide", vec![0], Vec::new())] });
+    assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (2, 0, brep::Ended::Clean, true));
+    assert_eq!((b.surface_faces(), b.facet_faces(), b.vertices.len(), b.edges.len()), (9, 0, 9, 16));
+    assert_eq!((b.tolerance, b.off_mesh(&m, &Watch::none()).unwrap()), (first.tolerance, vec![]));
+    assert!(judged(&close_solid(b)).valid);
+    let (b, c) = brep::build_checked(&m, &painted, &brep::Check::new(brep::CHECK_BUDGET, "8"), &Watch::none()).unwrap();
+    assert_eq!((c.rounds, c.ended, b.vertices.len()), (1, brep::Ended::Clean, 10));
+}
+
+/// A cube (body 0) and a slab (body 1) 40 long at a tolerance of 1e-3, one long edge of the slab rounded to `radius`
+/// (tangent to its top and its side). Its far end steps by `high` where the round begins, over `wide` along x: a face as
+/// narrow as that, its top edge on the round. Past it the end rises by `slope`. The round's surface lies `off` off its
+/// facets. `off`, `wide` and `high` in tolerances. The slab's nine faces are groups 6 to 14, the narrow one 13.
+fn a_slab_with_a_narrow_step(off: f64, wide: f64, high: f64, slope: f64, radius: f64) -> (Mesh, painting::Painted) {
+    let tol = 1e-3;
+    let (wide, high) = (wide * tol, high * tol);
+    let (flat, top, side) = (20.0, 5.0 + radius, 20.0 + radius);
+    let end = |x: f64| 40.0 + high + slope * (x - flat - wide);
+    let mut soup = Soup::default();
+    for (k, q) in QUADS.iter().enumerate() {
+        let [a, b, c, d] = q.map(|c| c.map(|v| 4.0 * f64::from(v) - 10.0));
+        soup.tri([a, b, c], k);
+        soup.tri([a, c, d], k);
+    }
+    let mut slab = Soup::default();
+    let mut quad = |[a, b, c, d]: [V3; 4], label: usize| {
+        slab.tri([a, b, c], label);
+        slab.tri([a, c, d], label);
+    };
+    // the round's outline from the top down to the side, its first step as wide as the narrow face
+    let mut round = vec![[flat, top], [flat + wide, 5.0 + (radius * radius - wide * wide).sqrt()]];
+    round.extend((1..=16).map(|i| (f64::from(i) * std::f64::consts::FRAC_PI_2 / 16.0).sin_cos()).map(|(s, c)| [flat + radius * s, 5.0 + radius * c]));
+    let begins = round[1];
+    quad([[0.0; 3], [flat, 0.0, 0.0], [flat, 0.0, 40.0], [0.0, 0.0, 40.0]], 6);
+    quad([[flat, 0.0, 0.0], [begins[0], 0.0, 0.0], [begins[0], 0.0, end(begins[0])], [flat, 0.0, 40.0]], 6);
+    quad([[begins[0], 0.0, 0.0], [side, 0.0, 0.0], [side, 0.0, end(side)], [begins[0], 0.0, end(begins[0])]], 6);
+    quad([[side, 0.0, 0.0], [side, 5.0, 0.0], [side, 5.0, end(side)], [side, 0.0, end(side)]], 7);
+    for p in round.windows(2) {
+        let [a, b] = [p[0], p[1]];
+        let high = |x: f64| if x == flat { 40.0 } else { end(x) };
+        quad([[b[0], b[1], 0.0], [a[0], a[1], 0.0], [a[0], a[1], high(a[0])], [b[0], b[1], high(b[0])]], 8);
+    }
+    quad([[flat, top, 0.0], [0.0, top, 0.0], [0.0, top, 40.0], [flat, top, 40.0]], 9);
+    quad([[0.0; 3], [0.0, 0.0, 40.0], [0.0, top, 40.0], [0.0, top, 0.0]], 10);
+    quad([[0.0; 3], [0.0, top, 0.0], [flat, top, 0.0], [flat, 0.0, 0.0]], 11);
+    quad([[flat, 0.0, 0.0], [flat, top, 0.0], [begins[0], begins[1], 0.0], [begins[0], 0.0, 0.0]], 11);
+    quad([[0.0, 0.0, 40.0], [flat, 0.0, 40.0], [flat, top, 40.0], [0.0, top, 40.0]], 12);
+    quad([[flat, 0.0, 40.0], [begins[0], 0.0, end(begins[0])], [begins[0], begins[1], end(begins[0])], [flat, top, 40.0]], 13);
+    // both ends under the round, each a fan from the bottom
+    let under: Vec<[f64; 2]> = round[1..].iter().copied().chain([[side, 0.0]]).collect();
+    for p in under.windows(2) {
+        let at = |[x, y]: [f64; 2], z: f64| [x, y, z];
+        slab.tri([at([begins[0], 0.0], 0.0), at(p[0], 0.0), at(p[1], 0.0)], 11);
+        slab.tri([at([begins[0], 0.0], end(begins[0])), at(p[1], end(p[1][0])), at(p[0], end(p[0][0]))], 14);
+    }
+    soup.extend(&slab.outward());
+    let mut mesh = soup.mesh();
+    mesh.set_tolerance(tol).unwrap();
+    let plane = |origin: V3, normal: V3| Some(Surface::Plane { origin, normal: normalize(normal) });
+    let mut surfaces: Vec<_> = QUADS.iter().zip(OUT).map(|(q, n)| plane(q[0].map(|v| 4.0 * f64::from(v) - 10.0), n.map(f64::from))).collect();
+    surfaces.extend([
+        plane([0.0; 3], [0.0, -1.0, 0.0]),
+        plane([side, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        Some(Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [flat, 5.0 + off * tol, 0.0], radius }),
+        plane([0.0, top, 0.0], [0.0, 1.0, 0.0]),
+        plane([0.0; 3], [-1.0, 0.0, 0.0]),
+        plane([0.0; 3], [0.0, 0.0, -1.0]),
+        plane([0.0, 0.0, 40.0], [0.0, 0.0, 1.0]),
+        plane([flat, 0.0, 40.0], [-high, 0.0, wide]),
+        plane([begins[0], 0.0, end(begins[0])], [-slope, 0.0, 1.0]),
+    ]);
+    let painted = hand(&soup.labels, &surfaces);
+    (mesh, painted)
+}
+
+/// The narrow step is an edge once its corners are joined, as no face lies between two corners. It is told as a face given
+/// up: counted with its area, of the slab's body, its place where it was. The other fourteen faces keep their surfaces, the
+/// round's own corner where the surfaces all but touch too. A budget that does not let the face go has no corner joined.
+#[test]
+fn a_face_narrower_than_the_tolerance_is_an_edge_and_told_so() {
+    for (off, wide, high, slope, radius) in [(0.0, 0.5, 0.3, 0.1, 10.0), (0.2419, 0.570, 0.473, -0.187, 20.88)] {
+        let (m, painted) = a_slab_with_a_narrow_step(off, wide, high, slope, radius);
+        let first = brep::build(&m, &painted).unwrap();
+        let tol = first.tolerance;
+        assert!((first.surface_faces(), first.demoted) == (15, 0) && closest(&first) < tol);
+        let apart = |b: &brep::Brep| if closest(b) > tol { Vec::new() } else { vec![blamed("vertices-coincide", vec![0], Vec::new())] };
+        let (b, c) = checked_by(&m, &painted, 1e-3, &apart);
+        assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (2, 1, brep::Ended::Clean, true), "{c:?}");
+        assert_eq!((b.surface_faces(), b.facet_faces(), b.demoted), (14, 0, 1));
+        let d = &b.demotions[0];
+        assert_eq!((d.body, d.faces.len(), &d.reason), (1, 0, &brep::Reason::Narrow));
+        assert!(norm(sub(d.at.unwrap(), [20.0, d.at.unwrap()[1], 40.0])) < tol, "{d:?}");
+        let narrow = (5.0 + radius) * 1e-3 * wide.hypot(high);
+        assert!((c.area / narrow - 1.0).abs() < 0.01, "{} against {narrow}", c.area);
+        assert!(step::as_facets(&b.demotions, Some(c)).contains("1 faces as edges: narrower than the solid's tolerance; 1 given up by the check"));
+        let b = close_solid(b);
+        let bodies: Vec<usize> = b.into_bodies(&m, &Watch::none()).unwrap().iter().map(|(b, _)| b.demotions.len()).collect();
+        assert_eq!(bodies, [0, 1]);
+        let (b, c) = checked_by(&m, &painted, 1e-7, &apart);
+        assert_eq!((c.given_up, c.ended, c.kept, b.surface_faces(), b.demoted), (0, brep::Ended::Budget, false, 15, 0), "{c:?}");
+    }
+}
+
+/// A strip of two flat pieces, taken for a ball's through their corners, a step narrower than the tolerance down one side of
+/// it, and a slope from there, taken for a wide tube's. Once the step's corners are joined the ball and the tube meet, and do
+/// so far from the mesh: the step is an edge, and the tube's face, of fewer facets, is given up to them, both told and
+/// counted. A budget that does not let the tube's face go has no corner joined.
+#[test]
+fn a_face_that_misses_a_corner_two_were_made_is_given_up_within_the_budget() {
+    let (step, rise, run) = (4e-4, 0.3, 4.0);
+    let top = 4.0 + step;
+    let outline = [[-4.0, 0.0], [4.0, 0.0], [4.0, top], [2.0, top + rise], [0.0, top], [0.0, 4.0], [-4.0, 2.8]];
+    let mut soup = Soup::default();
+    // the bottom, the right, the strip, the step, the slope and the left, then the two ends
+    for (k, label) in [0, 1, 2, 2, 3, 4, 5].into_iter().enumerate() {
+        let ([x, z], [u, w]) = (outline[k], outline[(k + 1) % 7]);
+        soup.tri([[u, 0.0, w], [x, 0.0, z], [x, run, z]], label);
+        soup.tri([[u, 0.0, w], [x, run, z], [u, run, w]], label);
+    }
+    for k in 2..7 {
+        let [[x, z], [u, w]] = [outline[k], outline[(k + 1) % 7]];
+        soup.tri([[4.0, 0.0, 0.0], [x, 0.0, z], [u, 0.0, w]], 6);
+        soup.tri([[4.0, run, 0.0], [u, run, w], [x, run, z]], 7);
+    }
+    let mut m = soup.mesh();
+    m.set_tolerance(1e-3).unwrap();
+    // the ball's centre as far under the strip's corners as puts those of its ridge on it as well
+    let under = (4.0 - rise * rise) / (2.0 * rise);
+    let ball = Surface::Sphere { center: [2.0, 2.0, top - under], radius: (8.0 + under * under).sqrt() };
+    // the tube's axis square to the slope's middle, as far under it
+    let (half, radius) = (0.5 * 4.0_f64.hypot(1.2), 20.0_f64);
+    let down = (radius * radius - half * half).sqrt() / (2.0 * half);
+    let tube = Surface::Cylinder { axis: [0.0, 1.0, 0.0], point: [-2.0 + 1.2 * down, 0.0, 3.4 - 4.0 * down], radius };
+    let plane = |origin: V3, normal: V3| Some(Surface::Plane { origin, normal: normalize(normal) });
+    let surfaces = [
+        plane([0.0; 3], [0.0, 0.0, -1.0]),
+        plane([4.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        Some(ball),
+        plane([0.0; 3], [-1.0, 0.0, 0.0]),
+        Some(tube),
+        plane([-4.0, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+        plane([0.0; 3], [0.0, -1.0, 0.0]),
+        plane([0.0, run, 0.0], [0.0, 1.0, 0.0]),
+    ];
+    let painted = hand(&soup.labels, &surfaces);
+    let first = brep::build(&m, &painted).unwrap();
+    let tol = first.tolerance;
+    assert!((first.surface_faces(), first.demoted) == (8, 0) && closest(&first) < tol, "{} {}", first.surface_faces(), closest(&first));
+    let apart = |b: &brep::Brep| if closest(b) > tol { Vec::new() } else { vec![blamed("vertices-coincide", vec![0], Vec::new())] };
+    let (b, c) = checked_by(&m, &painted, 0.5, &apart);
+    assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (2, 2, brep::Ended::Clean, true), "{c:?}");
+    assert_eq!((b.surface_faces(), b.facet_faces()), (6, 2));
+    let reasons: Vec<_> = b.demotions.iter().map(|d| (d.faces.len(), &d.reason)).collect();
+    assert_eq!(reasons, [(0, &brep::Reason::Narrow), (2, &brep::Reason::Missed)]);
+    let lost = (2.0 * half + step) * run;
+    assert!((c.area / lost - 1.0).abs() < 1e-6, "{} against {lost}", c.area);
+    close_solid(b);
+    let (b, c) = checked_by(&m, &painted, 0.05, &apart);
+    assert_eq!((c.given_up, c.ended, c.kept, b.surface_faces(), b.demoted), (0, brep::Ended::Budget, false, 8, 0), "{c:?}");
+}
+
+/// A cube beside a plate thinner than the tolerance, the diagonals of its top and its bottom crossing and its sides not
+/// painted. Joined at its corners the plate encloses nothing, and the solid is refused: the plate stays as it was, and the
+/// cube's face that is blamed is given up, as where no corner is close to another.
+#[test]
+fn a_solid_its_joined_corners_flatten_keeps_them_and_gives_up_the_face_blamed() {
+    for thin in [3e-4, 9e-4] {
+        let mut soup = Soup::default();
+        for (k, q) in QUADS.iter().enumerate() {
+            let [a, b, c, d] = q.map(|c| c.map(|v| 4.0 * f64::from(v)));
+            soup.tri([a, b, c], k);
+            soup.tri([a, c, d], k);
+        }
+        let [low, high] = [0.0, thin].map(|z| [[10.0, 0.0, z], [14.0, 0.0, z], [14.0, 4.0, z], [10.0, 4.0, z]]);
+        soup.tri([high[0], high[1], high[2]], 6);
+        soup.tri([high[0], high[2], high[3]], 6);
+        soup.tri([low[1], low[0], low[3]], 7);
+        soup.tri([low[1], low[3], low[2]], 7);
+        for k in 0..4 {
+            let n = (k + 1) % 4;
+            soup.tri([low[k], low[n], high[n]], usize::MAX);
+            soup.tri([low[k], high[n], high[k]], usize::MAX);
+        }
+        let mut m = soup.mesh();
+        m.set_tolerance(1e-3).unwrap();
+        let plane = |origin: V3, normal: [i32; 3]| Some(Surface::Plane { origin, normal: normal.map(f64::from) });
+        let mut surfaces: Vec<_> = QUADS.iter().zip(OUT).map(|(q, n)| plane(q[0].map(|v| 4.0 * f64::from(v)), n)).collect();
+        surfaces.extend([plane(high[0], [0, 0, 1]), plane(low[0], [0, 0, -1])]);
+        let painted = hand(&soup.labels, &surfaces);
+        let top = |b: &brep::Brep| side(b, 2, 4.0).map(|f| blamed("made", vec![f], Vec::new())).into_iter().collect();
+        let (b, c) = checked_by(&m, &painted, 0.5, &top);
+        assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (3, 1, brep::Ended::Clean, true), "{c:?}");
+        assert_eq!((b.vertices.len(), b.surface_faces(), b.demoted, &b.demotions[0].reason), (16, 7, 1, &brep::Reason::Check("made".into())));
+    }
 }
 
 /// A solid whose file the checks refuse (a strip a little wider than the tolerance, on a plane of its own: its
