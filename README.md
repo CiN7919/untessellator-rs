@@ -238,12 +238,14 @@ their body's); for a mesh that is none, its pieces joined across edges, with the
   - The mesh's vertices are welded (to 1e-6 of the diagonal).
   - A sliver, a facet whose middle vertex lies on its long edge (an STL's way of filling a T-junction), is dropped,
     and the single facet across that edge is split at the vertex.
-  - Each body is turned outward. A mesh with holes or unfilled T-junctions, facets wound inconsistently or
-    overlapping along an edge, no facets with area, or a body enclosing no volume is refused.
+  - Each body is turned outward, a mesh given inside out too. A mesh with holes or unfilled T-junctions, facets wound
+    inconsistently, no facets with area, or a body enclosing no volume is refused.
   - Bodies that touch, along an edge or face to face, are paired apart round each edge they share: each facet goes
     with the next one running the other way through its material, and two facets within the tolerance of one angle
-    lie on each other. So each body is its own solid, and each face is one body's (bodies touching at a vertex
-    share it).
+    lie on each other. Where bodies pass through each other, or lie closer than that, the facets go by the shells that
+    the other edges join, then by the order round the edge; where that tells nothing (one body in another, or the two
+    through each other), the mesh is refused. So each body is its own solid, and each face is one body's (bodies
+    touching at a vertex share it).
 - **Seams** (the core's `brep/seams.rs`). A face that winds round its closed surface (a band round a cylinder, cone, sphere or
   torus, a cap round a sphere's pole or a cone's apex) is written with a seam, as STEP's readers expect: one edge along
   the surface's closing direction, used once each way in the face's one loop. The seams are the file's, and
@@ -653,7 +655,8 @@ cargo test --release -- --nocapture
 - `tests/brep.rs`: the solids.
   - The exact test parts (tangent-fillet, ball-seat, cone-sweep, countersunk-plate, SampleBracket) become solids of
     one face per group on its surface, every edge a line or a circle.
-  - Bodies touching along an edge come apart whichever way their facets face.
+  - Bodies touching along an edge come apart whichever way their facets face, or are refused where nothing tells which
+    facets are whose.
   - A sliver filling a T-junction is absorbed.
   - An open mesh (strip-fillet-A), a mesh with no area and one with no volume are refused.
   - Each STEP written reads back (`step::read`, `step::measure`) to the same vertices, edges, faces, loops and

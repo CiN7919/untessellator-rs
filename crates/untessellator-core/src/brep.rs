@@ -22,8 +22,10 @@ mod merge;
 mod off_mesh;
 pub mod seams;
 mod split;
+mod twins;
 pub use faults::Fault;
 pub use off_mesh::{OffMesh, Stray};
+use twins::twins;
 
 /// The solid: its bodies' faces, their edges and those edges' end vertices, every curve and surface with its
 /// placement (as STEP gives them: a frame's reference direction square to its axis).
@@ -2230,80 +2232,6 @@ fn edge_map(tv: &[[u32; 3]], held: &mut Charge, watch: &Watch) -> HashMap<(u32, 
     by_edge
 }
 
-/// Each half-edge's twin (half-edge t * 3 + k runs from corner k to k + 1), for a closed mesh. Where more than two
-/// facets share an edge (bodies that touch along it), each pairs with the next facet the other way round the edge,
-/// turning through its own material (behind its outward normal), so touching bodies come apart. A facet within `tol`
-/// of another's angle round the edge where they reach (a body touching this one face to face, the two faces meshed
-/// apart) lies on it.
-fn twins(verts: &[V3], tv: &[[u32; 3]], tol: f64, watch: &Watch) -> Result<Vec<usize>, String> {
-    let mut held = watch.charge("the solid's edges");
-    let by_edge = edge_map(tv, &mut held, watch);
-    let from = |h: usize| tv[h / 3][h % 3];
-    let mut twin = vec![NONE; tv.len() * 3];
-    let mut open = 0;
-    for (&(a, b), hs) in watch.watched(&by_edge) {
-        let (fwd, back): (Vec<usize>, Vec<usize>) = hs.iter().partition(|&&h| from(h) == a);
-        if fwd.len() != back.len() {
-            if fwd.len() + back.len() == 1 {
-                open += 1;
-                continue;
-            }
-            return Err("the mesh is not manifold or not consistently oriented (an edge is used twice the same way)".into());
-        }
-        if fwd.len() == 1 {
-            twin[fwd[0]] = back[0];
-            twin[back[0]] = fwd[0];
-            continue;
-        }
-        // round the edge: each facet's angle, and which way its material lies
-        let (pa, pb) = (verts[a as usize], verts[b as usize]);
-        let e = normalize(sub(pb, pa));
-        let (x, y) = square_to(e);
-        // each facet: its half-edge, its angle round the edge, the way the angle grows there, its normal, and how far
-        // it reaches from the edge
-        let fan: Vec<(usize, f64, V3, V3, f64)> = hs
-            .iter()
-            .map(|&h| {
-                let c = verts[tv[h / 3][(h % 3 + 2) % 3] as usize];
-                let w = sub(c, pa);
-                let w = sub(w, scale(e, dot(w, e)));
-                let width = norm(w);
-                let w = normalize(w);
-                let n = normal_of(tv[h / 3].map(|i| verts[i as usize]));
-                (h, dot(w, y).atan2(dot(w, x)), cross(e, w), n, width)
-            })
-            .collect();
-        for &(h, ang, turn, n, width) in &fan {
-            // turning from this facet towards -n, through its material: the way `sense` says about e
-            let sense = -dot(n, turn).signum();
-            // a facet at this one's own angle, within the tolerance where the two reach (a body lying on it), is a
-            // whole turn away, not none
-            let into = |g: &(usize, f64, V3, V3, f64)| match ((g.1 - ang) * sense).rem_euclid(std::f64::consts::TAU) {
-                t if t <= 1e-12 || t.min(std::f64::consts::TAU - t) * width.min(g.4) <= tol => std::f64::consts::TAU,
-                t => t,
-            };
-            // the facet that ends the material faces on along the turn (a facet lying on another, of a body
-            // touching this one face to face, faces back)
-            let next = fan
-                .iter()
-                .filter(|g| g.0 != h && (from(g.0) == a) != (from(h) == a) && dot(g.3, g.2) * sense > 0.0)
-                .min_by(|p, q| into(p).total_cmp(&into(q)))
-                .map(|g| g.0);
-            match next {
-                Some(g) => twin[h] = g,
-                None => return Err("the mesh is not manifold (an edge's facets do not pair)".into()),
-            }
-        }
-        if fan.iter().any(|&(h, ..)| twin[twin[h]] != h) {
-            return Err("the mesh is not manifold (facets touching along an edge overlap)".into());
-        }
-    }
-    match open {
-        0 => Ok(twin),
-        open => Err(format!("the mesh is not closed: {open} edges have one facet (holes, or T-junctions where facets meet mid-edge)")),
-    }
-}
-
 fn normal_of([a, b, c]: [V3; 3]) -> V3 {
     normalize(cross(sub(b, a), sub(c, a)))
 }
@@ -2327,33 +2255,44 @@ struct Oriented {
 }
 
 /// Each facet's shell and body and each half-edge's twin, every body's outer shell turned outward (positive volume)
-/// and every void inward. Pairing facets round an edge that shells share needs them turned first, so they are first
-/// found and turned outward by the edges with two facets alone, each remembering which way the mesh gave it; those
-/// that are cavities ([`voids`]) are turned to face into them; then they are paired and turned again until none
-/// turns.
+/// and every void inward. Which facets pair round an edge that shells share is told by where their material is, so the
+/// facets are paired as the mesh gives them, and only the closed shells this makes are turned outward, each
+/// remembering which way the mesh gave it (the facets between shared edges alone are open, and the volume of an open
+/// surface is nobody's); those that are cavities ([`voids`]) are turned to face into them; then they are paired and
+/// turned again until none turns. Bodies given inside out were paired through the empty space round them, not through
+/// their material: they are turned over whole, cavities and all, and told from the start.
 /// Stopped by `watch`, it may fail for want of what it did not reach: the caller checks the watch first.
 fn orient(verts: &[V3], tv: &mut [[u32; 3]], tol: f64, watch: &Watch) -> Result<Oriented, String> {
     let mut held = watch.charge("the solid's edges");
-    let by_edge = edge_map(tv, &mut held, watch);
-    let mut plain = vec![NONE; tv.len() * 3];
-    for hs in watch.watched(by_edge.values()) {
-        if let [h, g] = hs[..] {
-            plain[h] = g;
-            plain[g] = h;
+    let mut again = true;
+    let outside = loop {
+        let given = twins(verts, tv, tol, watch)?;
+        held.set(vec_bytes(&given));
+        let (parts, turned) = turn_outward(verts, tv, &given, &[], watch);
+        if !watch.watched(&turned).any(|t| *t) && !watch.stopped() {
+            // every shell a body, as given
+            return Ok(bodies_of(parts, given, &[], watch));
         }
-    }
-    drop(by_edge);
-    held.set(vec_bytes(&plain));
-    let (parts, turned) = turn_outward(verts, tv, &plain, &[], watch);
-    // each void's facets: a facet of the shell just outside it (NONE: no void); empty when there is none
-    let given_out: Vec<bool> = watch.watched(&turned).map(|t| !t).collect();
-    let outside = voids(verts, tv, &parts, &given_out, tol, watch);
-    drop(parts);
-    if watch.stopped() {
-        return Err(String::from("stopped"));
-    }
+        let given_out: Vec<bool> = watch.watched(&turned).map(|t| !t).collect();
+        held.set(vec_bytes(&given) + vec_bytes(&given_out));
+        let Nested { outside, root_out } = voids(verts, tv, &parts, &given_out, tol, watch);
+        if watch.stopped() {
+            return Err(String::from("stopped"));
+        }
+        if !again || watch.watched(&root_out).all(|out| *out) {
+            held.set(vec_bytes(&given) + vec_bytes(&given_out) + vec_bytes(&outside));
+            break outside;
+        }
+        // every shell faces outward now: those given the other way from the outermost round them face inward again
+        again = false;
+        for (v, &s) in watch.watched(tv.iter_mut().zip(&parts)) {
+            if given_out[s] != root_out[s] {
+                v.swap(1, 2);
+            }
+        }
+    };
     let void: Vec<bool> = watch.watched(&outside).map(|&o| o != NONE).collect();
-    held.set(vec_bytes(&plain) + vec_bytes(&given_out) + vec_bytes(&outside) + vec_bytes(&void));
+    held.set(vec_bytes(&outside) + vec_bytes(&void));
     for (t, _) in watch.watched(void.iter().enumerate()).filter(|(_, v)| **v) {
         tv[t].swap(1, 2);
     }
@@ -2400,9 +2339,17 @@ fn bodies_of(shell: Vec<usize>, twin: Vec<usize>, outside: &[usize], watch: &Wat
     Oriented { body, twin, bodies, shell, shells }
 }
 
-/// For each facet of a void, a facet of the shell just outside it, NONE for the others: empty when no shell is a
-/// void. `part`: each facet's shell, every shell closed and turned outward; `given_out`: whether the mesh gave each
-/// facing outward. A void is told by which way it faces, nesting alone telling only where it is. The shell just
+/// How a mesh's shells lie in each other ([`voids`]).
+struct Nested {
+    /// For each facet of a void, a facet of the shell just outside it, NONE for the others: empty when no shell is a void.
+    outside: Vec<usize>,
+    /// Each shell: whether the outermost one round it, itself where there is none, was given facing outward.
+    root_out: Vec<bool>,
+}
+
+/// Which of the mesh's shells are voids, and which way the body round each was given. `part`: each facet's shell, every
+/// shell closed and turned outward; `given_out`: whether the mesh gave each facing outward. A void is told by which
+/// way it faces, nesting alone telling only where it is. The shell just
 /// outside one is the deepest of those it is inside; the outermost, at depth 0, is a body, and the way it was given
 /// is the way the mesh gives material (a mesh given wholly inside out gives all its shells the other way). Then,
 /// from the outside in: a shell given the way of the outermost one around it holds material, a body (an island in a
@@ -2413,10 +2360,11 @@ fn bodies_of(shell: Vec<usize>, twin: Vec<usize>, outside: &[usize], watch: &Wat
 /// One shell is inside another when its box is within the other's and a point of it is inside the other
 /// ([`inside::Shells::within`]). The pairs whose boxes nest are found by a sweep along the axis the boxes overlap least on, each
 /// shell weighed only against those whose span on it holds the start of its own.
-fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], given_out: &[bool], tol: f64, watch: &Watch) -> Vec<usize> {
+fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], given_out: &[bool], tol: f64, watch: &Watch) -> Nested {
     let n = watch.watched(part).max().map_or(0, |s| s + 1);
+    let none = |root_out: Vec<bool>| Nested { outside: Vec::new(), root_out };
     if n < 2 {
-        return Vec::new();
+        return none(given_out.to_vec());
     }
     let mut held = watch.charge("the solid's shells");
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -2433,7 +2381,7 @@ fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], given_out: &[bool], tol:
         })
         .collect();
     if held.set(vec_bytes(&members) + size_of_val(part) + vec_bytes(&boxes)) {
-        return Vec::new();
+        return none(Vec::new());
     }
     let holds = |a: usize, b: usize| (0..3).all(|k| boxes[b].0[k] <= boxes[a].0[k] && boxes[a].1[k] <= boxes[b].1[k]);
     // the axis the boxes overlap least on: the least sum of their spans on it over the span of them all
@@ -2482,7 +2430,7 @@ fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], given_out: &[bool], tol:
     }
     held.set(vec_bytes(&members) + vec_bytes(&boxes) + vec_bytes(&inside) + 4 * n * size_of::<usize>());
     if watch.stopped() {
-        return Vec::new();
+        return none(Vec::new());
     }
     // from the outside in: the way the outermost shell around each was given, and whether each is a void
     let mut by_depth: Vec<usize> = watch.indices(n).collect();
@@ -2497,7 +2445,7 @@ fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], given_out: &[bool], tol:
         };
     }
     if watch.stopped() || !watch.watched(&void).any(|v| *v) {
-        return Vec::new();
+        return none(root_out);
     }
     drop(asked);
     let mut outside = vec![NONE; tv.len()];
@@ -2508,7 +2456,7 @@ fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], given_out: &[bool], tol:
             outside[t] = o;
         }
     }
-    if watch.stopped() { Vec::new() } else { outside }
+    if watch.stopped() { none(Vec::new()) } else { Nested { outside, root_out } }
 }
 
 /// The point of the triangle `[a, b, c]` nearest the origin (by the region of the triangle the origin faces: a

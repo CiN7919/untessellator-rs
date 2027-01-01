@@ -324,7 +324,7 @@ fn topo<'m>(mesh: &'m Mesh, watch: &Watch, charge: &mut Charge) -> Result<Topo<'
 }
 
 /// The root of `x` in the union-find `p`, its path pointed at the root.
-fn find(p: &mut [u32], x: u32) -> u32 {
+pub(super) fn find(p: &mut [u32], x: u32) -> u32 {
     let mut r = x;
     while let Some(&up) = p.get(r as usize)
         && up != r
@@ -342,7 +342,7 @@ fn find(p: &mut [u32], x: u32) -> u32 {
 }
 
 /// `f` and `g` in one set, numbered by the lower root.
-fn join(p: &mut [u32], f: u32, g: u32) {
+pub(super) fn join(p: &mut [u32], f: u32, g: u32) {
     let (x, y) = (find(p, f), find(p, g));
     if x != y
         && let Some(slot) = p.get_mut(x.max(y) as usize)
