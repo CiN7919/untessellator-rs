@@ -388,29 +388,39 @@ fn barriers_of(mesh: &Mesh, pairs: &[(usize, usize)], watch: &Watch) -> Result<O
     painting::Barriers::new(mesh, pairs, watch).map(Some).map_err(|e| e.to_string())
 }
 
+/// Added to the flow's number: the freeform faces read as patches first. (4 was a choice since removed, which models saved
+/// by older pages may still have.)
+const PATCHES: u32 = 8;
+
+/// Added to the flow's number: the linear extrusions read first.
+const EXTRUSIONS: u32 = 16;
+
 /// What the page asks of the flow: the tolerances, each where given, and the flow by its number (1: the NG flow; 2: the same,
-/// its regions free to overlap, painting::ExplorerNg::overlap; else the classic). A solid of several bodies is painted body
-/// by body (pipeline::Options::bodies).
+/// its regions free to overlap, painting::ExplorerNg::overlap; else the classic), [`PATCHES`] added to an NG one where the
+/// freeform faces are to be read first (pipeline::Options::patches), [`EXTRUSIONS`] where the linear extrusions are
+/// (pipeline::Options::extrusions). A solid of several bodies is painted body by body (pipeline::Options::bodies).
 fn asked(tol: Option<f64>, face: Option<f64>, flow: u32) -> Options<'static> {
+    let (patches, extrusions, flow) = (flow & PATCHES != 0, flow & EXTRUSIONS != 0, flow & !(PATCHES | EXTRUSIONS));
+    let ng = matches!(flow, 1 | 2);
     let settings = painting::Settings { face_tol: face, overlap: flow == 2, ..painting::Settings::default() };
     Options {
         tol,
         settings,
         solid: false,
-        flow: if matches!(flow, 1 | 2) { Flow::Ng } else { Flow::Classic },
+        flow: if ng { Flow::Ng } else { Flow::Classic },
         barriers: None,
         bodies: true,
-        patches: false,
-        extrusions: false,
+        patches: ng && patches,
+        extrusions: ng && extrusions,
     }
 }
 
 /// Paints the input: `tol` the point tolerance (mm; 0 or less: read from the mesh's bends, then the tolerance game),
 /// `face` the face tolerance (mm; 0 or less: each chord's own sag, at least the floor read from the bends). 0 when
 /// painted (glb, report and info set), 1 on an error (info: {"error": ...}). `flow`: 1 the NG flow, 2 the same with
-/// regions that may overlap, else the classic (asked). The seams given (`seams`)
-/// are barriers to the NG flow's walks (info: `barriers`, the edges they shut). The last painting kept for its solid is
-/// let go first; this one is kept when it succeeds.
+/// regions that may overlap, else the classic; 8 added to an NG one, its freeform faces read as patches first, 16 its linear
+/// extrusions (asked). The seams given (`seams`) are barriers to the NG flow's walks (info: `barriers`, the edges they
+/// shut). The last painting kept for its solid is let go first; this one is kept when it succeeds.
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
 pub extern "C" fn paint(tol: f64, face: f64, flow: u32) -> u32 {
@@ -2161,6 +2171,18 @@ mod tests {
         assert_eq!(super::paint_body(2, 0.0, 0.0, 1), 0, "{}", info());
         assert!(super::state().step.is_empty() && super::state().kept.is_some());
         super::state().forget();
+    }
+
+    /// The flow's number: the walk, and what is read from the facets before it, with an NG flow alone.
+    #[test]
+    fn the_flow_s_number_says_what_is_asked() {
+        for flow in 0..3 {
+            for (added, patches, extrusions) in [(0, false, false), (8, true, false), (16, false, true), (24, true, true)] {
+                let (o, ng) = (super::asked(None, None, flow + added), flow > 0);
+                assert_eq!((matches!(o.flow, super::Flow::Ng), o.settings.overlap), (ng, flow == 2), "flow {flow} + {added}");
+                assert_eq!((o.patches, o.extrusions), (ng && patches, ng && extrusions), "flow {flow} + {added}");
+            }
+        }
     }
 
     /// Seams are barriers to the NG flow's walks: the bracket's largest face, cut across by a seam, is painted as groups

@@ -173,7 +173,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   a counted stage is), and the page shows the running step and the steps done, each with its time.
 - `index.html`, `app.js`, `style.css`: the page: a bar on top (the name, the build its tooltip; Open, Save, Storage), under it the workflow's
   bar (**Steps**, below: Barriers, Paint, Edit, Check, Export STEP), whose Paint opens a panel with the tolerances, the
-  pipeline (NG by default, or Classic) and one button that reads Paint, Repaint when the fields or the seams differ from the painting shown, Paint + debug in debug mode, or Cancel while it runs; STEP, the painting shown as a STEP solid, AP214, built on the
+  pipeline (NG by default, or Classic), **Patches** (with NG, off by default: the freeform faces read first, each one group on a B-spline surface, the command line's `--patches`), **Extrusions** (the same for the linear extrusions, `--extrusions`) and one button that reads Paint, Repaint when the fields or the seams differ from the painting shown, Paint + debug in debug mode, or Cancel while it runs; STEP, the painting shown as a STEP solid, AP214, built on the
   first click and downloaded, again at once on the next, its summary in the status and in Details (the Solid row: the
   command line's `solid:` line, with what the B-rep check did: "the B-rep check gave up N faces, X% of the area" where
   it repaired the file, "the check gave up N faces, X% of the area, and did not repair the file: nothing kept" where
@@ -562,7 +562,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     most)`, the events in `steps_ptr`/`steps_len` (40 bytes each), their facet lists and the clock's readings, and the
     info with the names the events are read by (codes, kinds, refusals, the hypotheses' changes).
   - **regions overlap** (a switch, NG only, painting and manual): the NG walks may take the facets other regions hold
-    (`ExplorerNg::overlap`). It goes to the module in `flow`: 0 Classic, 1 NG, 2 NG overlapping.
+    (`ExplorerNg::overlap`). It goes to the module in `flow`: 0 Classic, 1 NG, 2 NG overlapping, and
+    added to an NG one, 8 with **Patches** ticked in the Paint panel, 16 with **Extrusions**.
 
 The painting runs on one thread, as the CLI's does; WebAssembly makes it somewhat slower.
 

@@ -458,7 +458,7 @@ pub extern "C" fn restore() -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{asked, cubes_stl, run};
+    use super::super::super::{EXTRUSIONS, PATCHES, asked, cubes_stl, run};
     use super::super::{Crossed, Fitted};
     use super::*;
 
@@ -494,6 +494,24 @@ mod tests {
         let (again, _) = restored(SAMPLE, &bytes).expect("made again");
         same(&first, &again.kept);
         assert_eq!(save_kept(&again.kept, &[]), bytes, "saved again, the same bytes");
+    }
+
+    /// Patches and extrusions the flow read itself (no curve of theirs drawn) come back as they were; not asked for, there
+    /// is none.
+    #[test]
+    fn faces_the_flow_read_come_back() {
+        use untessellator_shapes::catalogue::{CHANGES, SHAPES, made};
+        for (id, added, extruded) in [("saddle", PATCHES, false), ("cam", EXTRUSIONS, true)] {
+            let i = SHAPES.iter().position(|s| s.id == id).expect("a shape");
+            let values: Vec<f64> = SHAPES[i].params.iter().chain(CHANGES).map(|p| p.default).collect();
+            let data = made(i, &values).expect("made").stl();
+            let found = |k: &Kept| k.painted.groups.iter().filter_map(|g| g.patch.as_ref()).filter(|n| n.extrusion().is_some() == extruded).count();
+            assert_eq!(found(&painted(&data)), 0, "{id}");
+            let first = run(&data, &asked(None, None, 1 + added), None, &|_: &str| {}).expect("painted").kept;
+            assert!(found(&first) > 0, "{id}");
+            let (again, _) = restored(&data, &save_kept(&first, &[])).expect("made again");
+            same(&first, &again.kept);
+        }
     }
 
     #[test]

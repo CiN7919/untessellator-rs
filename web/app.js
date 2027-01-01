@@ -454,8 +454,10 @@ async function reopen(o) {
   if (asked) {
     for (const id of ['tol', 'face']) $(id).value = asked[id] || '';
     $('flow').value = asked.flow & 3 ? '1' : '0';
+    $('patches').checked = !!(asked.flow & PATCHES);
+    $('extrusions').checked = !!(asked.flow & EXTRUSIONS);
     // (a painting kept by an older page may have 4 added, a choice since removed)
-    if (asked.flow > 1) { labShown(true); $('labOverlap').checked = (asked.flow & 3) === 2; }
+    if ((asked.flow & ~(PATCHES | EXTRUSIONS)) > 1) { labShown(true); $('labOverlap').checked = (asked.flow & 3) === 2; }
   }
   let seams = null, failed = null;
   if (o.barriers) { try { seams = await barriers.load(o.barriers); } catch (err) { seams = { error: err.message ?? String(err) }; } }
@@ -666,6 +668,8 @@ function paintButton() {
     : differs ? ['Repaint', fields ? 'The fields differ from the painting shown: paint again with them' : 'The seams changed since the painting shown: paint again to use them']
     : ['Paint', 'Paint the mesh: find its surfaces (Enter in a tolerance field too)'];
   $('paintText').textContent = text;
+  // the classic pipeline reads neither
+  $('patches').disabled = $('extrusions').disabled = $('flow').value !== '1';
   b.title = title;
   b.disabled = !S.bytes;
   const starts = S.running && !b.classList.contains('running');
@@ -698,7 +702,7 @@ for (const id of ['tol', 'face']) {
   // Enter in a tolerance field paints
   $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter' && S.bytes && !S.running) { e.preventDefault(); paintAsked(); } });
 }
-for (const id of ['flow', 'labOverlap', 'labDebug']) $(id).addEventListener('change', paintButton);
+for (const id of ['flow', 'patches', 'extrusions', 'labOverlap', 'labDebug']) $(id).addEventListener('change', paintButton);
 $('paint').addEventListener('click', () => {
   if (S.running) {
     // a painting of the whole part ran in a worker of its own: the painting shown before is still kept, and the page
@@ -2434,11 +2438,13 @@ function showLikeBorders({ info, secs, ...out }) {
 }
 
 // the pipeline asked for, as the module numbers it (web/wasm/src/lib.rs, asked): 0 the classic, 1 NG, 2 NG with regions
-// that may overlap (the experimental bar's choice, off while the bar is hidden)
+// that may overlap (the experimental bar's choice, off while the bar is hidden); with NG, PATCHES added where the
+// freeform faces are to be read as patches first, EXTRUSIONS where the linear extrusions are
+const PATCHES = 8, EXTRUSIONS = 16;
 function flowAsked() {
   const flow = Number($('flow').value), lab = !$('lab').hidden;
-  if (flow !== 1 || !lab) return flow;
-  return $('labOverlap').checked ? 2 : 1;
+  if (flow !== 1) return flow;
+  return (lab && $('labOverlap').checked ? 2 : 1) + ($('patches').checked ? PATCHES : 0) + ($('extrusions').checked ? EXTRUSIONS : 0);
 }
 
 // Manual painting (experimental): the mesh opened once in a worker of its own (its tolerances found as the flow finds
