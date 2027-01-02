@@ -99,7 +99,8 @@ def marks(c, i, types):
     start, angles, closure = i, 0, False
     while i < len(c):
         ch = c[i]
-        before = c[max(start, i - 40) : i].rstrip()
+        before = c[max(start, i - 200) : i].rstrip()
+        cast = ch == "<" and re.search(r"\bas\s+(?:\*\s*(?:const|mut)\s+)?[\w:]+$", before)  # never compared without brackets
         operand = bool(re.search(r"[\w)\]}?]$", before)) and not NO_OPERAND.search(before)
         if ch in ")]}":
             break
@@ -114,12 +115,12 @@ def marks(c, i, types):
             yield "=>", i, i + 2
             i += 2
             continue
-        if c.startswith(("->", "||"), i) or (operand and not types and not angles and c.startswith(("<<", "<="), i)):
+        if c.startswith(("->", "||"), i) or (operand and not types and not angles and not cast and c.startswith(("<<", "<="), i)):
             i += 2
             continue
         if ch == "|" and not types and (closure or not operand):
             closure = not closure
-        elif ch == "<" and (types or angles or before.endswith("::") or not operand):
+        elif ch == "<" and (types or angles or before.endswith("::") or cast or not operand):
             angles += 1
         elif ch == ">" and angles:
             angles -= 1
@@ -161,9 +162,12 @@ def block_end(c, i):
             after = re.compile(r"\s*").match(c, past).end()
             if re.compile(r"[.?]").match(c, after):
                 called = True
-            elif c[after : after + 1] in (";", ","):
+                continue
+            if c[after : after + 1] in (";", ","):
                 return after + 1
-            elif not re.compile(r"else\b|in\b|=(?![=>])|\|(?!\|)").match(c, after):
+            # a pattern's braces: what follows is still the statement's, where after a body a `|` begins the next arm
+            pattern = condition and re.search(r"\blet\b[^=]*$|^[^=]*\bfor\b(?!.*\bin\b)", outer(c[i:at]), re.S)
+            if not re.compile(r"else\b|in\b|=(?![=>])|\|(?!\|)" if pattern else r"else\b").match(c, after):
                 return past
     raise Odd("an item without an end")
 

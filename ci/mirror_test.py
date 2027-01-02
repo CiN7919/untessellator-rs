@@ -110,6 +110,16 @@ class Mirror(unittest.TestCase):
         self.left(f"struct S {{ a: fn(u8), {GATE} b: u8, c: impl D }}", "struct S { a: fn(u8), c: impl D }")
         self.left(f"struct S(fn(u8), {GATE} B, C);", "struct S(fn(u8), C);")
 
+    def test_a_cast_to_a_generic_type(self):
+        self.left(f"S {{ {GATE} a: b as P<A, B>, d: 1 }}", "S { d: 1 }")
+        self.left(f"S {{ {GATE} a: b as *const c::P<A, Q<B, C>>, d: 1 }}", "S { d: 1 }")
+        self.left(f"S {{ {GATE} a: (b as u8) < c, d: e > f }}", "S { d: e > f }")
+
+    def test_an_arm_that_begins_with_a_bar(self):
+        for body in ("{ 5 }", "{ 5 },", "if b { 5 } else { 6 }", "if let S { a } | T { a } = b { 5 } else { 6 }", "match b { _ => 5 }", "unsafe { 5 }"):
+            self.left(f"match a {{ {GATE} 1 => {body} | 2 => 6, _ => 7 }}", "match a { | 2 => 6, _ => 7 }")
+        self.left(f"{{ {GATE} for S {{ a }} | T {{ a }} in b {{ c(); }} d(); }}", "{ d(); }")
+
     def test_closures_and_arms_with_no_comma(self):
         self.left(f"S {{ {GATE} a: |x, y| x + y, b: c || d, e }}", "S { b: c || d, e }")
         self.left(f"f({GATE} move |x: M<A, B>, y| x, || c, d)", "f(|| c, d)")
