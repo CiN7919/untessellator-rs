@@ -45,6 +45,59 @@ fn a_tessellated_cylinder_is_fitted_a_cylinder_and_two_planes() {
     assert!(made.triangles.iter().copied().eq(0..triangles.len()));
 }
 
+/// A shaft, a ball's zone on it hardly thicker than the shaft, and a round down to a thinner shaft, as made of its own
+/// surfaces: every edge on the circle the mesh has it on. Ball and round meet in two circles, and the edge is on the
+/// larger; ball and shaft are within the tolerance of touching, and cross 1.02 mm from where they would.
+#[test]
+fn a_ball_between_two_shafts_keeps_its_edges() {
+    // the ball's middle and radius; the round's foot, which is on the ball, its middle circle and its size
+    let (middle, ball, shaft) = (5.240_927_f64, 15.014_895_f64, 14.98_f64);
+    let (foot, inner, size) = (14.093_365_f64, 9.088_713_f64, 3.039_f64);
+    let on_ball = |z: f64| ((z - middle) / ball).asin();
+    let (from, to) = ((shaft / ball).acos(), on_ball(foot));
+    let mut rings = vec![[0.0, shaft]];
+    rings.extend((0..=8).map(|i| from + (to - from) * f64::from(i) / 8.0).map(|a| [middle + ball * a.sin(), ball * a.cos()]));
+    rings.extend((1..=12).map(|i| std::f64::consts::FRAC_PI_2 * f64::from(i) / 12.0).map(|a| [foot + size * a.sin(), inner + size * a.cos()]));
+    rings.push([foot + size + 2.063, inner]);
+    let (positions, triangles) = turned(&rings, 96);
+    let made = the_one(reconstruct(&positions, &triangles, 0.05).unwrap());
+    assert_eq!((made.brep.surface_faces(), made.brep.facet_faces(), made.checked.ended), (6, 0, brep::Ended::Clean));
+    let mut circles: Vec<[f64; 2]> = Vec::new();
+    for e in &made.brep.edges {
+        let brep::EdgeCurve::Circle { frame, radius } = e.curve else { panic!("an edge that is no circle") };
+        circles.push([frame.origin[2], radius]);
+    }
+    circles.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let want = [rings[0], rings[1], rings[9], rings[21], rings[22]];
+    assert_eq!(circles.len(), want.len());
+    for (got, want) in circles.iter().zip(want) {
+        assert!((got[0] - want[0]).abs() < 0.02 && (got[1] - want[1]).abs() < 0.02, "{got:?}, not {want:?}");
+    }
+}
+
+/// The closed mesh of a profile turned round z: `rings` (height, radius) from the lowest up, `n` facets round, a fan on
+/// each end, outward-facing.
+fn turned(rings: &[[f64; 2]], n: u32) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+    let mut positions = Vec::new();
+    for &[z, r] in rings {
+        for i in 0..n {
+            let a = std::f64::consts::TAU * f64::from(i) / f64::from(n);
+            positions.push([r * a.cos(), r * a.sin(), z]);
+        }
+    }
+    let last = positions.len() as u32 - n;
+    positions.extend([[0.0, 0.0, rings[0][0]], [0.0, 0.0, rings[rings.len() - 1][0]]]);
+    let mut triangles = Vec::new();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        for a in (0..last).step_by(n as usize) {
+            triangles.extend([[a + i, a + j, a + n + j], [a + i, a + n + j, a + n + i]]);
+        }
+        triangles.extend([[last + n, j, i], [last + n + 1, last + i, last + j]]);
+    }
+    (positions, triangles)
+}
+
 /// The one solid of a mesh of one body.
 fn the_one(mut made: Vec<Reconstruction>) -> Reconstruction {
     assert_eq!(made.len(), 1);

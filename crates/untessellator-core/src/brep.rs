@@ -3518,13 +3518,13 @@ impl Curve {
         let (mean, extent) = spread(p, tol, watch);
         let parallel = |u: V3, v: V3| norm(cross(u, v)) * extent <= tol;
         let square = |u: V3, v: V3| dot(u, v).abs() * extent <= tol;
-        let curve = Self::revolved(a, b, mean, tol, &parallel).or_else(|| Self::extruded(a, b, mean, tol, &parallel, &square))?;
+        let curve = Self::revolved(a, b, p, mean, tol, &parallel, watch).or_else(|| Self::extruded(a, b, mean, tol, &parallel, &square))?;
         // it must be this edge: through its points
         (watch.watched(p).all(|&q| norm(sub(curve.project(q), q)) <= 100.0 * tol) && !watch.stopped()).then_some(curve)
     }
 
     /// Coaxial surfaces of revolution: a circle about the axis, where their profiles (height, radius) meet.
-    fn revolved(a: &Surface, b: &Surface, mean: V3, tol: f64, parallel: &dyn Fn(V3, V3) -> bool) -> Option<Curve> {
+    fn revolved(a: &Surface, b: &Surface, p: &[V3], mean: V3, tol: f64, parallel: &dyn Fn(V3, V3) -> bool, watch: &Watch) -> Option<Curve> {
         use Surface::*;
         // the axis: a cylinder's, cone's or torus's, else a plane's normal through a sphere's centre, or two spheres'
         let axis_of = |s: &Surface| match *s {
@@ -3563,8 +3563,15 @@ impl Curve {
             }
         };
         let (pa, pb) = (profile(a)?, profile(b)?);
-        let z = height(mean);
-        let near = [z, norm(sub(sub(mean, o), scale(ax, z)))];
+        // the edge runs at its points' mean height and distance from the axis: the distance of their mean is none for
+        // points all the way round, and the smaller of two circles then the nearer one
+        let out = |q: V3| norm(sub(sub(q, o), scale(ax, height(q))));
+        let near = [height(mean), watch.watched(p).map(|&q| out(q)).sum::<f64>() / p.len() as f64];
+        // two that touch on the axis (a plane, or another ball, at a ball's pole): what bounds them there is chords as often
+        // as the circle round it, and is read from its points. (Not where they cross there: a cone goes through its apex.)
+        if touch(pa, pb, tol).is_some_and(|[_, r]| r.abs() <= tol) {
+            return None;
+        }
         let [z, r] = meet(pa, pb, near, tol)?;
         (r > tol).then(|| Curve::Circle { centre: add(o, scale(ax, z)), axis: ax, radius: r })
     }
@@ -3642,11 +3649,54 @@ fn coincide(a: &Surface, b: &Surface) -> bool {
     }
 }
 
-/// Where two sections meet nearest `near`; where they touch, or cross within `tol` of touching (fits of tangent
-/// surfaces), the touching point.
+/// The point of the line through `p` along `d` nearest `c`, and how far it is from it.
+fn foot(p: [f64; 2], d: [f64; 2], c: [f64; 2]) -> ([f64; 2], f64) {
+    let t = (c[0] - p[0]) * d[0] + (c[1] - p[1]) * d[1];
+    let foot = [p[0] + t * d[0], p[1] + t * d[1]];
+    (foot, (c[0] - foot[0]).hypot(c[1] - foot[1]))
+}
+
+/// The point `s` from `c1` towards `c2`, which is `d` away.
+fn towards(c1: [f64; 2], c2: [f64; 2], d: f64, s: f64) -> [f64; 2] {
+    [c1[0] + s * (c2[0] - c1[0]) / d, c1[1] + s * (c2[1] - c1[1]) / d]
+}
+
+/// Where two sections touch, or come within `tol` of touching; two that cross within `tol` of it have their crossings to
+/// either side of that point.
+fn touch(a: Section, b: Section, tol: f64) -> Option<[f64; 2]> {
+    match (a, b) {
+        (Section::Line(..), Section::Line(..)) => None,
+        (Section::Line(p, d), Section::Circle(c, r)) | (Section::Circle(c, r), Section::Line(p, d)) => {
+            let (foot, h) = foot(p, d, c);
+            ((r - h).abs() <= tol).then_some(foot)
+        }
+        (Section::Circle(c1, r1), Section::Circle(c2, r2)) => {
+            let d = (c2[0] - c1[0]).hypot(c2[1] - c1[1]);
+            if d < 1e-12 {
+                return None;
+            }
+            // on the line of centres, midway between the two circles' points there (outside each other: the near sides,
+            // c1 + r1 and c2 - r2 along it; one inside the other: the far sides, both on the larger one's side), so within
+            // tol / 2 of both whatever their radii
+            let s = if (d - (r1 + r2)).abs() <= tol {
+                0.5 * (r1 + d - r2)
+            } else if (d - (r1 - r2).abs()).abs() <= tol {
+                if r1 >= r2 { 0.5 * (r1 + d + r2) } else { 0.5 * (-r1 + d - r2) }
+            } else {
+                return None;
+            };
+            Some(towards(c1, c2, d, s))
+        }
+    }
+}
+
+/// Where two sections meet nearest `near`: a crossing, or the point where they [`touch`] or come within `tol` of it.
+/// Two that cross within `tol` of touching have both, far apart, and only `near` tells which is meant: fits of tangent
+/// surfaces (a fillet's) touch, and cross somewhere in the band where they are within the tolerance of each other; a
+/// ball on a shaft hardly thinner than itself crosses it.
 fn meet(a: Section, b: Section, near: [f64; 2], tol: f64) -> Option<[f64; 2]> {
-    let dist = |p: [f64; 2]| (p[0] - near[0]).hypot(p[1] - near[1]);
-    let nearer = |p: [f64; 2], q: [f64; 2]| if dist(p) <= dist(q) { p } else { q };
+    let dist = |p: &[f64; 2]| (p[0] - near[0]).hypot(p[1] - near[1]);
+    let nearest = |of: [Option<[f64; 2]>; 3]| of.into_iter().flatten().min_by(|p, q| cmp_f64(dist(p), dist(q)));
     match (a, b) {
         (Section::Line(p, d), Section::Line(q, e)) => {
             let den = d[0] * e[1] - d[1] * e[0];
@@ -3657,14 +3707,10 @@ fn meet(a: Section, b: Section, near: [f64; 2], tol: f64) -> Option<[f64; 2]> {
             Some([p[0] + t * d[0], p[1] + t * d[1]])
         }
         (Section::Line(p, d), Section::Circle(c, r)) | (Section::Circle(c, r), Section::Line(p, d)) => {
-            let t = (c[0] - p[0]) * d[0] + (c[1] - p[1]) * d[1];
-            let foot = [p[0] + t * d[0], p[1] + t * d[1]];
-            let h = (c[0] - foot[0]).hypot(c[1] - foot[1]);
-            if h > r + tol {
-                return None;
-            }
-            let s = if r - h <= tol { 0.0 } else { (r * r - h * h).sqrt() };
-            Some(nearer([foot[0] + s * d[0], foot[1] + s * d[1]], [foot[0] - s * d[0], foot[1] - s * d[1]]))
+            let (foot, h) = foot(p, d, c);
+            let cross = (h < r).then(|| (r * r - h * h).sqrt());
+            let at = |s: f64| [foot[0] + s * d[0], foot[1] + s * d[1]];
+            nearest([touch(a, b, tol), cross.map(at), cross.map(|s| at(-s))])
         }
         (Section::Circle(c1, r1), Section::Circle(c2, r2)) => {
             let (dx, dy) = (c2[0] - c1[0], c2[1] - c1[1]);
@@ -3672,25 +3718,11 @@ fn meet(a: Section, b: Section, near: [f64; 2], tol: f64) -> Option<[f64; 2]> {
             if d < 1e-12 {
                 return None;
             }
-            let (outside, inside) = ((d - (r1 + r2)).abs() <= tol, (d - (r1 - r2).abs()).abs() <= tol);
-            if !(outside || inside) && (d > r1 + r2 || d < (r1 - r2).abs()) {
-                return None;
-            }
-            // touching: on the line of centres, midway between the two circles' points there (outside: the near
-            // sides, c1 + r1 and c2 - r2 along it; inside: the far sides, both on the larger one's side), so within
-            // tol / 2 of both whatever their radii
-            let along = |s: f64| [c1[0] + s * dx / d, c1[1] + s * dy / d];
-            if outside {
-                return Some(along(0.5 * (r1 + d - r2)));
-            }
-            if inside {
-                let s = if r1 >= r2 { 0.5 * (r1 + d + r2) } else { 0.5 * (-r1 + d - r2) };
-                return Some(along(s));
-            }
-            let a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
-            let h = (r1 * r1 - a * a).max(0.0).sqrt();
-            let m = along(a);
-            Some(nearer([m[0] - h * dy / d, m[1] + h * dx / d], [m[0] + h * dy / d, m[1] - h * dx / d]))
+            let s = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
+            let cross = (d < r1 + r2 && d > (r1 - r2).abs()).then(|| (r1 * r1 - s * s).max(0.0).sqrt());
+            let m = towards(c1, c2, d, s);
+            let at = |h: f64| [m[0] - h * dy / d, m[1] + h * dx / d];
+            nearest([touch(a, b, tol), cross.map(at), cross.map(|h| at(-h))])
         }
     }
 }
@@ -4135,8 +4167,85 @@ mod tests {
         assert!((at[0] - 100.0).abs() < 1e-6 && at[1].abs() < 1e-9, "{at:?}");
     }
 
-    /// A line and the unit circle: crossing, the crossing nearer the point given; touching, and crossing or passing
-    /// within tol of touching, the touching point; 2 x tol apart, none.
+    /// The circle the surfaces `a` and `b` of a border are known to meet in, either first, its points at `height` on a
+    /// circle of `radius` about z, all the way round and over a quarter: that circle.
+    fn known_at(a: Surface, b: Surface, height: f64, radius: f64) {
+        let round = |n: u32| (0..=n).map(|k| f64::from(k) * std::f64::consts::TAU / 48.0);
+        for n in [48, 12] {
+            let p: Vec<V3> = round(n).map(|t| [radius * t.cos(), radius * t.sin(), height]).collect();
+            for (a, b) in [(a, b), (b, a)] {
+                let Some(Curve::Circle { centre, radius: r, .. }) = Curve::meeting(&a, &b, &p, TOL, &Watch::none()) else {
+                    panic!("no circle at height {height}, {n} steps");
+                };
+                assert!((centre[2] - height).abs() < 1e-9 && (r - radius).abs() < 1e-9, "at height {height}, {n} steps: {centre:?}, {r}");
+            }
+        }
+    }
+
+    /// A ball and a ring round one axis meet in two circles: a border is on the one its points are on, and all the way
+    /// round, where their middle is on the axis, it is so too.
+    #[test]
+    fn a_border_round_a_ball_and_a_ring_is_on_its_own_circle() {
+        // in (height, radius) a circle of 5 round (0, 0) and one of 1 round (3, 4), 5 apart: they meet 4.9 along the line
+        // between their middles, and sqrt(25 - 4.9^2) to either side of it
+        let ball = Surface::Sphere { center: [0.0; 3], radius: 5.0 };
+        let ring = Surface::Torus { axis: [0.0, 0.0, 1.0], center: [0.0, 0.0, 3.0], major: 4.0, minor: 1.0 };
+        let off = (25.0f64 - 4.9 * 4.9).sqrt();
+        for side in [1.0, -1.0] {
+            known_at(ball, ring, 4.9 * 0.6 + side * off * 0.8, 4.9 * 0.8 - side * off * 0.6);
+        }
+    }
+
+    /// A ball and a cylinder thinner than it by less than the tolerance are as good as touching at the ball's middle, and
+    /// cross well to either side of it: a border on one of the crossings stays there.
+    #[test]
+    fn a_border_round_a_shaft_hardly_thinner_than_its_ball_stays_there() {
+        let (ball, shaft) = (15.0 + 0.5 * TOL, 15.0);
+        let crossing = (ball * ball - shaft * shaft).sqrt();
+        assert!(crossing > 5.0 * TOL);
+        let ball = Surface::Sphere { center: [0.0; 3], radius: ball };
+        for h in [crossing, -crossing] {
+            known_at(ball, Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: shaft }, h, shaft);
+        }
+    }
+
+    /// A cone goes on through its apex, where its profile crosses the axis: nearer the axis than the circle it meets a ball
+    /// in, and no place where the two touch. The ball round the apex of a wide one, and the ball the apex is on.
+    #[test]
+    fn a_border_round_a_cone_and_a_ball_is_their_circle_however_wide_the_cone() {
+        for (degrees, middle) in [(80.0f64, 3.0), (59.0, 5.0), (40.0, 5.0), (30.0, 3.0)] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let cone = Surface::Cone { axis: [0.0, 0.0, 1.0], apex: [0.0; 3], half_angle: degrees.to_radians() };
+            // the point of the cone's side 5 from the ball's middle, farther along it
+            let along = middle * cos + (25.0 - (middle * sin).powi(2)).sqrt();
+            known_at(cone, Surface::Sphere { center: [0.0, 0.0, middle], radius: 5.0 }, along * cos, along * sin);
+        }
+    }
+
+    /// Two balls meet in one circle, above and below the axis in their profiles and as far from it: it is known whichever
+    /// ball comes first. Where they touch, what bounds them is no circle known, as at a plane on a ball's pole.
+    #[test]
+    fn a_border_round_two_balls_is_their_circle() {
+        let ball = |middle: f64| Surface::Sphere { center: [0.0, 0.0, middle], radius: 5.0 };
+        known_at(ball(0.0), ball(6.0), 3.0, 4.0);
+        let chord = [[0.01, 0.0, 5.0], [0.0, 0.0, 5.0], [-0.01, 0.0, 5.0]];
+        assert!(Curve::meeting(&ball(0.0), &ball(10.0), &chord, TOL, &Watch::none()).is_none());
+    }
+
+    /// What bounds a flat end at a ball's pole is no circle known: with the plane as good as touching the ball there, the
+    /// small circle they cross in and chords across the pole are all within the tolerance of both.
+    #[test]
+    fn a_plane_at_a_balls_pole_is_known_to_meet_it_in_no_circle() {
+        let (ball, r) = (Surface::Sphere { center: [0.0; 3], radius: 15.0 }, (15.0f64.powi(2) - (15.0 - 0.5 * TOL).powi(2)).sqrt());
+        let plane = |off: f64| Surface::Plane { origin: [0.0, 0.0, 15.0 - off], normal: [0.0, 0.0, 1.0] };
+        let across = |r: f64, off: f64| [[r, 0.0, 15.0 - off], [0.0, 0.0, 15.0 - off], [-r, 0.0, 15.0 - off]];
+        assert!(Curve::meeting(&ball, &plane(0.5 * TOL), &across(r, 0.5 * TOL), TOL, &Watch::none()).is_none());
+        known_at(ball, plane(1.0), 14.0, 29.0f64.sqrt());
+    }
+
+    /// A line and the unit circle: crossing, the crossing nearer the point given; touching, and passing within tol of
+    /// touching, the touching point; crossing within tol of touching, that point or a crossing, whichever is nearest the
+    /// point given; 2 x tol apart, none.
     #[test]
     fn meet_a_line_and_a_circle() {
         let c = Section::Circle([0.0, 0.0], 1.0);
@@ -4149,8 +4258,14 @@ mod tests {
             }
         }
         for y in [1.0, 1.0 - 0.5 * TOL, 1.0 + 0.5 * TOL] {
-            let at = meet(line(y), c, [0.3, 1.0], TOL).unwrap();
+            let at = meet(line(y), c, [0.0, 1.0], TOL).unwrap();
             assert!(at[0].abs() < 1e-12 && (at[1] - y).abs() < 1e-12, "touching at y {y}: {at:?}");
+        }
+        let y = 1.0 - 0.5 * TOL;
+        let s = (1.0 - y * y).sqrt();
+        for (near, want) in [(0.0, 0.0), (0.4 * s, 0.0), (0.6 * s, s), (1.4 * s, s), (-0.9 * s, -s)] {
+            let at = meet(line(y), c, [near, 1.0], TOL).unwrap();
+            assert!((at[0] - want).abs() < 1e-12 && (at[1] - y).abs() < 1e-12, "near {near}: {at:?}, not {want}");
         }
         assert!(meet(line(1.0 + 2.0 * TOL), c, [0.0, 1.0], TOL).is_none());
     }
