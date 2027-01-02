@@ -50,7 +50,8 @@
 //! healing the part, slowly) from others, with nothing in the geometry to tell which.
 
 use super::super::geom::{V3, add, cross, dot, norm, normalize, scale, sub};
-use super::super::watch::Watch;
+use super::super::solid::of_brep::surface_writable;
+use super::super::watch::{Charge, Error, Watch, vec_bytes};
 use super::{Brep, EdgeCurve, FaceSurface, Frame, square_to};
 use std::f64::consts::{PI, TAU};
 
@@ -113,6 +114,8 @@ pub fn seal<'a>(brep: &'a Brep, add: bool, seamed: &[bool], watch: &'a Watch<'a>
         return s;
     }
     let mut work = Work::new(&s, brep.tolerance);
+    let mut held = watch.charge("the seams");
+    held.set(s.bytes() + vec_bytes(&work.faces_of) + watch.watched(&work.faces_of).map(vec_bytes).sum::<usize>() + vec_bytes(&work.ends));
     for (fi, f) in watch.watched(brep.faces.iter().enumerate()).filter(|(fi, _)| seamed.get(*fi) == Some(&true)) {
         let Some(round) = Round::of(&f.surface) else { continue };
         let mut outcome = s.seam_face(fi, &round, f.same_sense, &mut work);
@@ -147,6 +150,98 @@ pub fn seal<'a>(brep: &'a Brep, add: bool, seamed: &[bool], watch: &'a Watch<'a>
         }
     }
     s
+}
+
+impl Brep {
+    /// The solid with what its STEP file gives it besides: a seam on every face that winds round its surface, where one can
+    /// be laid ([`seal`]), and each sphere in the frame its face is bounded in. For a program that takes the solid as it is,
+    /// without a file, and asks of a face what a file's reader does: that its loops close in its surface's own parameters.
+    /// A circle about no axis of a sphere's frame bounds two caps, and without its seam nothing in the face tells which.
+    ///
+    /// The faces are the solid's, in their order; its vertices and edges keep their numbers, and those added come after.
+    ///
+    /// # Errors
+    /// The watch said to stop, or what the solid holds passed its quota.
+    pub fn sealed(mut self, watch: &Watch) -> Result<Brep, Error> {
+        let fits: Vec<bool> = watch.map(&self.faces, |f| surface_writable(&f.surface, watch).is_ok());
+        let s = seal(&self, true, &fits, watch);
+        let mut held = watch.charge("the solid with its seams");
+        held.set(s.bytes());
+        watch.check()?;
+        // the edges added, and those cut short or started elsewhere on their curve; the others are the solid's as they are
+        let mut edges: Vec<(usize, super::Edge)> = Vec::new();
+        for (i, e) in watch.watched(s.edges.iter().enumerate()) {
+            let Some(c) = s.curves.get(e.curve) else { continue };
+            if matches!(c, Src::Own(_)) || self.edges.get(i).is_none_or(|o| (o.start, o.end) != (e.start, e.end)) {
+                edges.push((i, super::Edge { start: e.start, end: e.end, curve: s.stretch(e, c.curve()) }));
+            }
+        }
+        // (those added come last; the list is laid anew once, with room for just them)
+        let more = s.edges.len().saturating_sub(self.edges.len());
+        let of = |n: usize| n * size_of::<super::Edge>();
+        held.set(s.bytes() + vec_bytes(&edges) + of(self.edges.len() + more));
+        watch.check()?;
+        let Sealed { vertices, loops, frames, .. } = s;
+        self.edges.reserve_exact(more);
+        self.vertices = vertices;
+        for (i, e) in watch.watched(edges) {
+            match self.edges.get_mut(i) {
+                Some(own) => *own = e,
+                None => self.edges.push(e),
+            }
+        }
+        for (f, (loops, turned)) in watch.watched(self.faces.iter_mut().zip(loops.into_iter().zip(frames))) {
+            f.loops = loops;
+            if let (FaceSurface::Sphere { frame, .. }, Some(turned)) = (&mut f.surface, turned) {
+                *frame = turned;
+            }
+        }
+        watch.check()?;
+        Ok(self)
+    }
+}
+
+impl Sealed<'_> {
+    /// What it holds.
+    pub fn bytes(&self) -> usize {
+        let of = |l: &Vec<Vec<(usize, bool)>>| vec_bytes(l) + self.watch.watched(l).map(vec_bytes).sum::<usize>();
+        let loops = vec_bytes(&self.loops) + self.watch.watched(&self.loops).map(of).sum::<usize>();
+        loops + vec_bytes(&self.vertices) + vec_bytes(&self.edges) + vec_bytes(&self.curves) + vec_bytes(&self.frames)
+    }
+
+    /// The curve of an edge added or cut short, run from the edge's start to its end as every edge's is: `c` or the stretch
+    /// of it between them.
+    fn stretch(&self, e: &Edge, c: &EdgeCurve) -> EdgeCurve {
+        let [a, b] = [e.start, e.end].map(|v| self.vertices.get(v).copied().unwrap_or_default());
+        match c {
+            EdgeCurve::Line { dir, .. } => EdgeCurve::Line { origin: a, dir: *dir, length: norm(sub(b, a)) },
+            EdgeCurve::Circle { frame, radius } => {
+                EdgeCurve::Circle { frame: Frame::new(frame.origin, frame.axis, sub(a, frame.origin)), radius: *radius }
+            }
+            EdgeCurve::BSpline { degree, control, knots } => {
+                let (control, knots) = cut_spline(knots, *degree, control, e.span).unwrap_or_else(|| (control.clone(), knots.clone()));
+                EdgeCurve::BSpline { degree: *degree, control, knots }
+            }
+        }
+    }
+}
+
+/// The stretch of a clamped B-spline over `span` of its parameter, clamped itself: its control points and knots. Each new
+/// control point is the curve's blossom (its polar form, linear in each of its arguments) at the new knots it stands
+/// between. None for a curve malformed, or a span of no length.
+fn cut_spline(knots: &[f64], p: usize, ctrl: &[V3], [from, to]: [f64; 2]) -> Option<(Vec<V3>, Vec<f64>)> {
+    if p == 0 || !(from < to) || knots.len() != ctrl.len() + p + 1 {
+        return None;
+    }
+    let ends = |u: f64| std::iter::repeat_n(u, p + 1);
+    let cut: Vec<f64> = ends(from).chain(knots.iter().copied().filter(|&k| from < k && k < to)).chain(ends(to)).collect();
+    let control = (0..cut.len() - p - 1).map(|j| {
+        let around = cut.get(j..=j + p + 1)?;
+        // a piece of the curve this point has a say in
+        let inside = around.windows(2).find(|w| w[0] < w[1])?;
+        blossom(knots, p, ctrl, 0.5 * (inside[0] + inside[1]), |r| around.get(r).copied())
+    });
+    Some((control.collect::<Option<_>>()?, cut))
 }
 
 enum Outcome {
@@ -435,7 +530,7 @@ enum End {
     Move(Meet),
 }
 
-impl Sealed<'_> {
+impl<'a> Sealed<'a> {
     /// The point at `t` (0 its start, 1 its end) along edge `e`.
     fn at(&self, e: &Edge, t: f64) -> Option<V3> {
         let (a, b) = (*self.vertices.get(e.start)?, *self.vertices.get(e.end)?);
@@ -491,9 +586,11 @@ impl Sealed<'_> {
     /// The points along loop `lp`, each use from its start to its end (each use's last point is the next one's
     /// first, so it is left out), and for each point its use; None where an edge cannot be followed. Where the angle
     /// round `round`'s axis (or tube) turns by more than an eighth of a turn between two points, more are taken
-    /// between them, down to the tolerance: an edge passing near the axis is followed round it.
-    fn loop_points(&self, lp: &[(usize, bool)], round: &Round, tol: f64) -> Option<Vec<(V3, usize)>> {
+    /// between them, down to the tolerance: an edge passing near the axis is followed round it. With them their charge, to
+    /// be held as long as they are.
+    fn loop_points(&self, lp: &[(usize, bool)], round: &Round, tol: f64) -> Option<(Vec<(V3, usize)>, Charge<'a, 'a>)> {
         let mut out = Vec::new();
+        let mut held = self.watch.charge("the points along a face's loops");
         for (k, &(ei, fw)) in self.watch.watched(lp.iter().enumerate()) {
             let e = self.edges.get(ei)?;
             let mut ts = self.ts(e);
@@ -512,8 +609,9 @@ impl Sealed<'_> {
                 }
                 prev = Some((t, p));
             }
+            held.set(vec_bytes(&out));
         }
-        Some(out)
+        Some((out, held))
     }
 
     /// The points between `a` and `b` along edge `e` that keep each step's turn round the surface's axis (and a
@@ -544,7 +642,7 @@ impl Sealed<'_> {
         if pole {
             return Wind { turns: [0; 2], pole, lost: false };
         }
-        let Some(pts) = self.loop_points(lp, round, tol) else { return lost };
+        let Some((pts, _held)) = self.loop_points(lp, round, tol) else { return lost };
         let mut turns = [0; 2];
         let mut lost = pts.is_empty();
         let ways: &[Way] = if matches!(round.kind, Kind::Torus { .. }) { &[Way::Axis, Way::Tube] } else { &[Way::Axis] };
@@ -628,7 +726,7 @@ impl Sealed<'_> {
         let watch = self.watch;
         let mut arcs = Vec::new();
         for (li, lp) in watch.watched(loops.iter().enumerate()) {
-            let pts = self.loop_points(lp, round, tol)?;
+            let (pts, _held) = self.loop_points(lp, round, tol)?;
             let pieces = self.pieces(round, way, &pts, tol);
             let ends = |p: &Piece, lo: f64, hi: f64| Arc::new(lo, hi, pad(p.r_at(lo, watch)), pad(p.r_at(hi, watch)));
             if !rims.contains(&li) {
@@ -691,6 +789,13 @@ fn de_boor(knots: &[f64], p: usize, ctrl: &[V3], u: f64) -> Option<V3> {
     if knots.len() != n + p + 1 || p >= n || !u.is_finite() {
         return None;
     }
+    blossom(knots, p, ctrl, u, |_| Some(u))
+}
+
+/// The blossom (the polar form) of the piece of a clamped B-spline round `u`, `at` giving its `p` arguments (1 to p); all of
+/// them `u`, the curve's point there. None for one malformed.
+fn blossom(knots: &[f64], p: usize, ctrl: &[V3], u: f64, at: impl Fn(usize) -> Option<f64>) -> Option<V3> {
+    let n = ctrl.len();
     let (lo, hi) = (*knots.get(p)?, *knots.get(n)?);
     // knots going down (or not numbers): no curve
     if !(lo <= hi) {
@@ -701,6 +806,7 @@ fn de_boor(knots: &[f64], p: usize, ctrl: &[V3], u: f64) -> Option<V3> {
     let k = p + knots.get(p + 1..n)?.partition_point(|&x| x <= u);
     let mut d: Vec<V3> = (0..=p).map(|j| ctrl.get(j + k - p).copied()).collect::<Option<_>>()?;
     for r in 1..=p {
+        let u = at(r)?.clamp(lo, hi);
         for j in (r..=p).rev() {
             let i = j + k - p;
             let (a0, a1) = (*knots.get(i)?, *knots.get(i + p + 1 - r)?);
@@ -826,8 +932,8 @@ impl Sealed<'_> {
         if !corners.any(|p| (1e-10 * r..=2.0 * tol).contains(&off(round, p))) {
             return None;
         }
-        let rings: Vec<Vec<(V3, usize)>> = self.watch.watched(loops).map(|lp| self.loop_points(lp, round, tol)).collect::<Option<_>>()?;
-        let points = || self.watch.watched(rings.iter().flatten()).map(|q| q.0);
+        let rings: Vec<(Vec<(V3, usize)>, Charge)> = self.watch.watched(loops).map(|lp| self.loop_points(lp, round, tol)).collect::<Option<_>>()?;
+        let points = || self.watch.watched(rings.iter().flat_map(|(ring, _)| ring)).map(|q| q.0);
         let middle = normalize(points().fold([0.0; 3], |m, p| add(m, sub(p, round.o))));
         let (x, y) = square_to(middle);
         let about = |z: V3| Round { o: round.o, z, x: middle, y: cross(z, middle), kind: round.kind };
@@ -1037,7 +1143,7 @@ impl Sealed<'_> {
         if way == Way::Axis && !matches!(round.kind, Kind::Torus { .. }) {
             // along the axis the face lies above `from` and below `to`
             let mean = |li: usize| -> Option<f64> {
-                let vs = self.loop_points(loops.get(li)?, round, tol)?;
+                let (vs, _held) = self.loop_points(loops.get(li)?, round, tol)?;
                 Some(self.watch.watched(&vs).map(|&(p, _)| round.height(p)).sum::<f64>() / vs.len().max(1) as f64)
             };
             if mean(from)? >= mean(to)? {
@@ -1134,7 +1240,7 @@ impl Sealed<'_> {
     fn cap(&mut self, fi: usize, li: usize, s: i64, round: &Round, w: &mut Work) -> Option<()> {
         let tol = w.tol;
         let loops = self.loops.get(fi)?.clone();
-        let pts = self.loop_points(loops.get(li)?, round, tol)?;
+        let (pts, _held) = self.loop_points(loops.get(li)?, round, tol)?;
         let pole = match round.kind {
             Kind::Sphere(r) => add(round.o, scale(round.z, r * s as f64)),
             Kind::Cone(apex) => {
@@ -1187,5 +1293,35 @@ impl Sealed<'_> {
         merged.push((seam, start != a));
         *self.loops.get_mut(fi)?.get_mut(li)? = merged;
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The stretch of a spline between two of its parameters is that spline there, wherever they lie: at a knot, one that
+    /// counts twice, within one piece, over several, at the curve's ends; and it is clamped, from its first control point
+    /// to its last.
+    #[test]
+    fn a_stretch_of_a_spline_is_the_spline_there() {
+        for p in 1..=4 {
+            let inner = [1.0, 2.0, 2.0, 3.5, 4.0];
+            let knots: Vec<f64> = vec![0.0; p + 1].into_iter().chain(inner).chain(vec![5.0; p + 1]).collect();
+            let n = knots.len() - p - 1;
+            let ctrl: Vec<V3> = (0..n).map(|i| [i as f64, (i * i % 7) as f64, (i * 5 % 11) as f64 - 4.0]).collect();
+            for [from, to] in [[0.0, 5.0], [0.0, 2.0], [0.3, 0.9], [1.0, 3.5], [1.7, 4.2], [2.0, 5.0], [3.9, 4.0]] {
+                let (c, k) = cut_spline(&knots, p, &ctrl, [from, to]).unwrap();
+                assert_eq!(k.len(), c.len() + p + 1, "degree {p}, {from} to {to}");
+                for i in 0..=20 {
+                    let u = from + (to - from) * f64::from(i) / 20.0;
+                    let (a, b) = (de_boor(&knots, p, &ctrl, u).unwrap(), de_boor(&k, p, &c, u).unwrap());
+                    // a curve of degree 1 may jump where a knot counts twice: either side is its point there
+                    assert!(p == 1 && u == 2.0 || norm(sub(a, b)) < 1e-12, "degree {p}, {from} to {to}: at {u} {b:?}, not {a:?}");
+                }
+                assert!(norm(sub(c[0], de_boor(&k, p, &c, from).unwrap())) < 1e-12);
+            }
+        }
+        assert!(cut_spline(&[0.0, 0.0, 1.0, 1.0], 1, &[[0.0; 3], [1.0; 3]], [0.5, 0.5]).is_none(), "no length");
     }
 }

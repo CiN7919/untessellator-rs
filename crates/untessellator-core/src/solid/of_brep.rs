@@ -104,7 +104,7 @@ impl Display for Omitted {
 
 /// Why a value cannot be written.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Unwritable {
+pub(crate) enum Unwritable {
     /// A number in it is not finite.
     NotFinite,
     /// Otherwise not what STEP takes.
@@ -139,7 +139,7 @@ fn length(x: f64) -> Result<(), Unwritable> {
     formed(x > 0.0)
 }
 
-fn surface_writable(s: &FaceSurface, watch: &Watch) -> Result<(), Unwritable> {
+pub(crate) fn surface_writable(s: &FaceSurface, watch: &Watch) -> Result<(), Unwritable> {
     match s {
         FaceSurface::Plane { frame } => placement(frame),
         FaceSurface::Cylinder { frame, radius } | FaceSurface::Sphere { frame, radius } => {
@@ -580,8 +580,7 @@ pub fn of_brep(brep: &Brep, watch: &Watch) -> Result<Made, Error> {
     let laid = lay(brep, true, watch);
     let mut held = watch.charge("a solid's model");
     let s = &laid.sealed;
-    let loops: usize = watch.watched(&s.loops).map(|l| vec_bytes(l) + watch.watched(l).map(vec_bytes).sum::<usize>()).sum();
-    let sealed = loops + vec_bytes(&s.vertices) + vec_bytes(&s.edges) + vec_bytes(&s.curves) + vec_bytes(&s.loops) + vec_bytes(&s.frames);
+    let sealed = s.bytes();
     held.set(sealed);
     watch.check()?;
     // each shell's faces written, in the solid's order

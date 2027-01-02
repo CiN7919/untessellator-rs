@@ -1970,6 +1970,71 @@ fn a_ball_corner_beside_its_spheres_pole_is_written_on_a_sphere_turned_from_it()
     assert!((v - whole).abs() <= 1e-9 * whole, "volume {v}, an eighth of the ball's {whole}");
 }
 
+/// The solid `b` with its seams in it ([`brep::Brep::sealed`]): as many as its file is given, each run once each way in one
+/// loop of its face; its faces the solid's, in order; every loop closed; every edge's curve run from its start to its end
+/// along the faces it bounds; and its file, written with nothing added, one the checks find as good as the solid's own.
+fn sealed_as_filed(b: brep::Brep) -> brep::Brep {
+    let (w, added) = (Watch::none(), step::write_with_seams(&b, "sealed").1.added);
+    let (kinds, failed) = (|b: &brep::Brep| b.faces.iter().map(|f| std::mem::discriminant(&f.surface)).collect::<Vec<_>>(), failing(&b));
+    let (faces, volume) = (kinds(&b), measured(&step::write(&b, "sealed"), "sealed", b.faces.len()));
+    let b = b.sealed(&w).unwrap();
+    assert_eq!(kinds(&b), faces);
+    let ends = |&(e, fw): &(usize, bool)| if fw { (b.edges[e].start, b.edges[e].end) } else { (b.edges[e].end, b.edges[e].start) };
+    let mut seams = 0;
+    for (i, lp) in b.faces.iter().enumerate().flat_map(|(i, f)| f.loops.iter().map(move |lp| (i, lp))) {
+        assert!((0..lp.len()).all(|k| ends(&lp[k]).1 == ends(&lp[(k + 1) % lp.len()]).0), "face {i}: a loop left open");
+        seams += lp.iter().filter(|&&(e, fw)| fw && lp.contains(&(e, false))).count();
+        for &(e, _) in lp {
+            let edge = &b.edges[e];
+            let path = edge.curve.drawn(b.vertices[edge.end], &w);
+            let off = |p: V3, v: usize| norm(sub(p, b.vertices[v]));
+            assert!(off(path[0], edge.start) <= b.tolerance && off(path[path.len() - 1], edge.end) <= b.tolerance, "edge {e} off its vertices");
+            let s = b.faces[i].fit.as_ref().unwrap();
+            assert!(path.iter().all(|&p| s.distance(p) <= 2.0 * b.tolerance), "edge {e} off face {i}");
+        }
+    }
+    assert_eq!(seams, added);
+    let again = measured(&step::write_without_seams(&b, "sealed"), "sealed", b.faces.len());
+    assert!((again - volume).abs() <= 1e-9 * volume, "volume {again}, the solid's {volume}");
+    assert_eq!(failing(&b), failed);
+    b
+}
+
+/// Two balls run into each other along a line on a slant: their rim goes round no axis of either sphere as the solid places
+/// it, and bounds two caps of each. With its seams in it the solid says which: each ball's axis along the line, its seam from the
+/// rim to the pole its face holds. So has every solid of the exact parts its seams, where a face winds round its surface.
+#[test]
+fn a_solid_with_its_seams_says_which_side_of_a_rim_a_ball_is() {
+    let (r, s, d) = (10.0f64, 7.0f64, 12.0f64);
+    let (n, m) = (24, 8);
+    // the plane of the rim, from the first ball's centre, and the angles to the rim from each
+    let x = (d * d + r * r - s * s) / (2.0 * d);
+    let (a, b) = ((x / r).asin(), ((x - d) / s).asin());
+    let arc = |c: f64, r: f64, from: f64, to: f64, k: usize| {
+        let t = from + (to - from) * k as f64 / m as f64;
+        (r * t.cos(), c + r * t.sin())
+    };
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let mut profile: Vec<(f64, f64)> = (0..=m).map(|k| arc(0.0, r, -quarter, a, k)).chain((1..=m).map(|k| arc(d, s, b, quarter, k))).collect();
+    (profile[0].0, profile[2 * m].0) = (0.0, 0.0);
+    let (x_axis, along) = (normalize([2.0, -3.0, 0.0]), normalize([3.0, 2.0, 1.0]));
+    let turned = |p: V3| add(add(scale(x_axis, p[0]), scale(cross(along, x_axis), p[1])), scale(along, p[2]));
+    let mut soup = revolve(&profile, n, false, &|k, _| usize::from(k >= m));
+    soup.p = soup.p.chunks(3).flat_map(|p| turned([p[0], p[1], p[2]])).collect();
+    let balls = [Some(Surface::Sphere { center: [0.0; 3], radius: r }), Some(Surface::Sphere { center: scale(along, d), radius: s })];
+    let solid = sealed_as_filed(built(&soup, &balls).unwrap());
+    assert_eq!((solid.faces.len(), solid.facet_faces()), (2, 0));
+    for f in &solid.faces {
+        let brep::FaceSurface::Sphere { frame, .. } = &f.surface else { panic!("a ball's face on no sphere") };
+        assert!(norm(cross(frame.axis, along)) < 1e-9, "a ball's axis {:?}", frame.axis);
+        assert!(f.loops.len() == 1 && f.loops[0].len() == 3, "its one loop: the rim, out to the pole and back");
+    }
+    for name in EXACT {
+        let (mesh, painted) = painted(name);
+        sealed_as_filed(brep::build(&mesh, &painted).unwrap());
+    }
+}
+
 /// A whole torus painted as one group is one face, the whole torus: in STEP bounded by its two seams.
 #[test]
 fn a_whole_torus_is_one_valid_face() {

@@ -31,6 +31,7 @@ use twins::twins;
 
 /// The solid: its bodies' faces, their edges and those edges' end vertices, every curve and surface with its
 /// placement (as STEP gives them: a frame's reference direction square to its axis).
+#[derive(Clone)]
 pub struct Brep {
     /// The distance within which its vertices, edges and faces meet.
     pub tolerance: f64,
@@ -213,6 +214,7 @@ impl Checked {
 }
 
 /// An edge from one vertex to another (they are the same on a closed one) along its curve.
+#[derive(Clone)]
 pub struct Edge {
     pub start: usize,
     pub end: usize,
@@ -220,6 +222,7 @@ pub struct Edge {
 }
 
 /// An edge's curve, run from its start to its end.
+#[derive(Clone)]
 pub enum EdgeCurve {
     /// From `origin` along the unit `dir`, `length` long.
     Line { origin: V3, dir: V3, length: f64 },
@@ -231,6 +234,7 @@ pub enum EdgeCurve {
 
 /// A face: its surface, whether its normal points out of the body's material (`same_sense`) or in, its boundary
 /// loops of (edge, run forward), its body and its shell.
+#[derive(Clone)]
 pub struct Face {
     pub surface: FaceSurface,
     pub same_sense: bool,
@@ -265,6 +269,7 @@ pub struct Shell {
 }
 
 /// A face's surface placed by its frame (axis: a plane's normal, a cylinder's, cone's or torus's axis).
+#[derive(Clone)]
 pub enum FaceSurface {
     Plane {
         frame: Frame,

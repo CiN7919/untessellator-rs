@@ -12,7 +12,8 @@ A workspace (see README, Crates); keep each to its part:
   (`solid::Model`) that names everything by index: whoever fills it keeps its own numbers beside it, and
   puts them where a defect (`Part`) or its note (`Said::Part`) names a part. Two fill it: the STEP reader (export), and
   `solid::of_brep` from a `Brep`, which must give the very model its file reads back as: the same seams
-  (`brep::seams`), order and rounding of each number (`filed`), so the two verdicts are one. A change to the writer or
+  (`brep::seams`), order and rounding of each number (`filed`), so the two verdicts are one. A caller that takes the
+  solid without a file gets those seams in it from `Brep::sealed`. A change to the writer or
   the reader goes into `of_brep` too; `tests/common/filed.rs` holds them together. `solid::gaps` finds the bodies not
   closed and what lies off its curve or face, `solid::judge` gives the verdict and the faces to blame. What following a curve or a surface needs is
   `solid::curves`, `solid::params` and `solid::surfaces`, which the export crate's measure uses as well.

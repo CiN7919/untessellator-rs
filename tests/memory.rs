@@ -353,9 +353,14 @@ fn the_solids_checks_are_counted() {
     for (name, m) in common::models::all() {
         solid_is_counted(&format!("{name} checked"), &|w| untessellator::solid::check(&m, None, w).map(|c| format!("{c:?}")));
     }
-    // a solid in memory judged: its seams, its model, its gaps and its checks
+    // a solid in memory judged: its seams, its model, its gaps and its checks; and given its seams itself
     for (name, b) in common::models::solids() {
         solid_is_counted(&format!("{name} judged"), &|w| untessellator::solid::judge::judge(&b, w).map(|j| j.line));
+        let (edges, spare) = (b.edges.len(), std::cell::RefCell::new(vec![b; 8]));
+        solid_is_counted(&format!("{name} sealed"), &|w| {
+            let b = spare.borrow_mut().pop().expect("one a run");
+            b.sealed(w).map(|b| format!("{} edges more", b.edges.len() - edges))
+        });
     }
 }
 

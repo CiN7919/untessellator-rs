@@ -412,6 +412,7 @@ fn the_solids_checks_stop_when_told() {
         assert!(solid::judge::judge(&b, &Watch::none()).unwrap().valid, "{name}");
         stops_at_any_ask(name, 3, &|w| solid::judge::judge(&b, w));
         stops_at_any_ask(name, 1, &|w| solid::of_brep::of_brep(&b, w).map(|made| made.seams));
+        stops_at_any_ask(name, 1, &|w| b.clone().sealed(w).map(|b| b.edges.len()));
     }
     let m = common::gridded::strips(16, 3, 0.5);
     stops_at_any_ask("a mesh through itself", 1, &|w| {
