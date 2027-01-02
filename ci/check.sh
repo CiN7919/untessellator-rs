@@ -151,6 +151,12 @@ if [[ -z $only ]]; then
 
   step "clippy, every warning an error (SolidCraft's lints: [workspace.lints] in Cargo.toml)"
   cargo clippy --release --workspace --all-targets -- -D warnings
+  # the core as an embedder takes it, without its default features, and with each alone: nothing outside a feature's
+  # modules may need them, or be there only for them
+  for features in "" seams validate; do
+    cargo clippy --release -p untessellator-core --all-targets --no-default-features --features "$features" -- -D warnings \
+      || fail "untessellator-core without its default features (features: ${features:-none})"
+  done
 
   tests "unit (every crate), fitters, validator, solids, memory, patches, freeform faces, zstd STEP, the CLI's STEP gate" 120 \
     --workspace --lib --test fits --test explore --test validate --test brep --test memory --test patch --test freeform --test gallery \

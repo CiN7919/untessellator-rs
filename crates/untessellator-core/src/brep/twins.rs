@@ -4,7 +4,7 @@
 
 use super::super::geom::*;
 use super::super::hashing::HashMap;
-use super::super::merged::{find, join};
+use super::super::union_find::{find, join};
 use super::super::watch::{Watch, map_bytes, vec_bytes};
 use super::{NONE, edge_map, square_to};
 use std::collections::{VecDeque, hash_map::Entry};

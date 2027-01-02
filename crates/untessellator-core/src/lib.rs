@@ -23,6 +23,7 @@
 )]
 
 pub mod bends;
+#[cfg(feature = "seams")]
 pub mod borders;
 pub mod brep;
 pub mod certainty;
@@ -32,6 +33,7 @@ pub mod fit_ng;
 pub mod geom;
 pub mod hashing;
 pub mod measurements;
+#[cfg(feature = "seams")]
 pub mod merged;
 pub mod mesh;
 pub mod nurbs;
@@ -45,8 +47,11 @@ pub mod similarity;
 pub mod solid;
 pub mod steps;
 pub mod surface;
+mod union_find;
+#[cfg(feature = "validate")]
 pub mod validate;
 pub mod watch;
+#[cfg(feature = "seams")]
 pub mod waves;
 
 /// What [`reconstruct`] made of one body of a mesh: a solid of faces on fitted surfaces, with their edges and

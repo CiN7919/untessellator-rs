@@ -377,27 +377,6 @@ pub fn corner_dist(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
     (0..3).map(|k| s.distance(mesh.corner(t, k)).abs()).fold(0.0, f64::max)
 }
 
-/// Meshes whose median bending edge is this steep (degrees) or more are low-poly: their facets lean further from
-/// their surface.
-const LOWPOLY_STEP: f64 = 18.0;
-
-/// The cosine of the angle a facet may lean from its surface and still face as it does (regionGrow.lowPolyDefaults):
-/// 15 degrees, on a low-poly mesh 1.5 times its median bend.
-fn face_along_cos(mesh: &Mesh) -> f64 {
-    let angle = if mesh.step_angle < LOWPOLY_STEP { 15.0 } else { (1.5 * mesh.step_angle).max(15.0) };
-    f64::to_radians(angle).cos()
-}
-
-/// Every facet of `tris` faces as `s` does there (within face_along_cos): a flat cap triangulated from its rim alone
-/// has every vertex on the cylinder, but is not part of it.
-pub(crate) fn all_face_along(tris: &[usize], mesh: &Mesh, s: &Surface, watch: &Watch) -> bool {
-    let cos_tol = face_along_cos(mesh);
-    // a span at a time (each a plain loop)
-    watch
-        .spans(tris.len())
-        .all(|span| tris[span].iter().all(|&t| mesh.degenerate[t] || dot(mesh.normals[t], s.normal(mesh.centroids[t])).abs() >= cos_tol))
-}
-
 /// The farthest corner of `tris` from the patch `n`, each from its foot on it (a corner with none: infinitely far).
 /// Stopped by `watch`, what it reached.
 pub(crate) fn patch_worst(tris: &[usize], mesh: &Mesh, n: &Nurbs, watch: &Watch) -> f64 {
@@ -432,11 +411,6 @@ pub(crate) fn worst_distance(tris: &[usize], mesh: &Mesh, s: &Surface, limit: f6
         }
     }
     worst
-}
-
-/// `s` holds `tris`: every vertex within `tol`, every facet facing along it.
-pub(crate) fn holds(tris: &[usize], mesh: &Mesh, s: &Surface, tol: f64, watch: &Watch) -> bool {
-    worst_distance(tris, mesh, s, tol, watch) <= tol && all_face_along(tris, mesh, s, watch) && !watch.stopped()
 }
 
 // ── outlines: the perimeter and turning of the boundary between groups, and a region's area and perimeter as it
@@ -664,7 +638,6 @@ mod tests {
         let mesh = mesh_of(&[[p(0.0), p(90.0), p(180.0)]]);
         assert!(corner_dist(0, &mesh, &CYLINDER) < 1e-12);
         assert!((face_angle(0, &mesh, &CYLINDER) - 90.0).abs() < 1e-6);
-        assert!(!all_face_along(&[0], &mesh, &CYLINDER, &Watch::none()));
     }
 
     #[test]

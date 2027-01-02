@@ -249,6 +249,7 @@ fn a_facet_the_mesh_has_none_of_gets_an_empty_answer() {
     assert!(mesh.corner(0, 2).iter().all(|c| c.is_finite()));
 }
 
+#[cfg(feature = "validate")]
 #[test]
 fn a_painting_of_another_mesh_is_measured_and_reported() {
     use painting::{Group, Painted};

@@ -28,6 +28,10 @@ let painted = untessellator_core::painting::painted(&mesh, &regions, &watch)?;
 let solid = untessellator_core::brep::build(&mesh, &painted)?; // and untessellator_export::step::write(&solid, name)
 ```
 
+A program that only rebuilds solids (`untessellator_core::reconstruct`) can leave out what that does not use, with
+`default-features = false`: the features `seams` (`borders.rs`, `merged.rs`, `waves.rs`) and `validate` (`validate.rs`) are
+on by default.
+
 A facet given twice (the same corners, the same way round) is left out of the mesh: `mesh.repeated` counts them, the watch
 is told a note, and `mesh.given(t)` is facet `t`'s number in `positions`.
 
@@ -423,11 +427,12 @@ Not in the studio, in the core:
 | `patch.rs`, `patch/` | faces made by hand: the space a seam or crease closes (`space`) and a B-spline surface fitted to it (`fit`), with guides (`fit_guided`; `guides.rs`, `cut.rs`, `walls.rs`, `found.rs`), or a linear extrusion (`fit_extruded`; `extruded.rs`); `fill.rs`, `pinch.rs` and `even.rs` deal with holes, pinched borders and uneven nets |
 | `brep.rs`, `brep/` | the painted part as a B-rep solid: the builder, which shells are inside which (`inside.rs`), facet vertices merged (`merge.rs`), its seams (`seams.rs`), the model checked (`faults.rs`), and measured against its mesh (`off_mesh.rs`) |
 | `solid.rs`, `solid/` | a solid as its checks see it, whatever it was made from, all by index (`solid::Model`); made from a solid in memory as its file would read back (`of_brep.rs`), its gaps (`gaps.rs`), and the verdict on it with the faces to blame (`judge.rs`); the checks (`checks.rs`: `solid::check`), a face's loops in its surface's parameters (`chart.rs`), its edges' curves and its surfaces followed (`curves.rs`, `params.rs`, `surfaces.rs`) |
-| `validate.rs` | bugs and warnings besides deviation (`untessellator-validate`) |
+| `validate.rs` | bugs and warnings besides deviation (`untessellator-validate`; the `validate` feature) |
 | `watch.rs` | stopping, progress and the memory ledger |
 | `steps.rs` | the painting's decisions recorded for the web page's debugger (the `steps` feature) |
 | `hashing.rs` | the hash maps and sets on a fixed hasher made for the core's keys (std's default one is barred by `clippy.toml`) |
-| `borders.rs`, `merged.rs`, `waves.rs` | experimental, no flow uses them: the borders a mesh shows, read before any painting; the regions between them, read by merging groups of facets; and the borders again, read by fronts spreading over the mesh with the curvature they have met |
+| `union_find.rs` | sets joined two at a time |
+| `borders.rs`, `merged.rs`, `waves.rs` | experimental, no flow uses them (the `seams` feature): the borders a mesh shows, read before any painting; the regions between them, read by merging groups of facets; and the borders again, read by fronts spreading over the mesh with the curvature they have met |
 
 Not in the studio, in untessellator-export (`crates/untessellator-export/src/`) and the root:
 
@@ -530,7 +535,8 @@ Before the groups, once, the gate checks:
 3. A build with warnings as errors.
 4. The library built for WebAssembly (`wasm32-unknown-unknown`, `wasm32-wasip1`: `rustup target add` them), with
    SampleBracket painted under Node's WASI exactly as natively (`examples/paint_summary.rs`).
-5. No panics in `untessellator-core` (its lints and an `assert` scan), and clippy with every warning an error.
+5. No panics in `untessellator-core` (its lints and an `assert` scan), and clippy with every warning an error, the core
+   without its default features too.
 6. The unit tests, and those of the fitters, exploring, the validator, the solids, the memory ledger, the CLI's STEP
    gate and the `steps` feature.
 7. The web page: its crate `web/wasm` formatted, linted (natively and for the browser) and tested; its scripts parsed;

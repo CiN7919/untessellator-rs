@@ -16,10 +16,11 @@
 //! - `likely-wrong`: a group further than DOUBT_DEV x the diagonal from its surface, or twice the tolerance when
 //!   that is more (measurements::doubt_rel).
 
-use super::measurements::holds;
-use super::measurements::{Deviation, Verdict};
+use super::geom::dot;
+use super::measurements::{Deviation, Verdict, worst_distance};
 use super::mesh::Mesh;
 use super::painting::Painted;
+use super::surface::Surface;
 use super::watch::Watch;
 use std::collections::BTreeMap;
 
@@ -147,4 +148,46 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation, watch: &Watch) -> Vec
 pub fn counts(issues: &[Issue]) -> (usize, usize) {
     let bugs = issues.iter().filter(|i| i.severity == Severity::Bug).count();
     (bugs, issues.len() - bugs)
+}
+
+/// Meshes whose median bending edge is this steep (degrees) or more are low-poly: their facets lean further from
+/// their surface.
+const LOWPOLY_STEP: f64 = 18.0;
+
+/// The cosine of the angle a facet may lean from its surface and still face as it does (regionGrow.lowPolyDefaults):
+/// 15 degrees, on a low-poly mesh 1.5 times its median bend.
+fn face_along_cos(mesh: &Mesh) -> f64 {
+    let angle = if mesh.step_angle < LOWPOLY_STEP { 15.0 } else { (1.5 * mesh.step_angle).max(15.0) };
+    f64::to_radians(angle).cos()
+}
+
+/// Every facet of `tris` faces as `s` does there (within face_along_cos): a flat cap triangulated from its rim alone
+/// has every vertex on the cylinder, but is not part of it.
+fn all_face_along(tris: &[usize], mesh: &Mesh, s: &Surface, watch: &Watch) -> bool {
+    let cos_tol = face_along_cos(mesh);
+    // a span at a time (each a plain loop)
+    watch
+        .spans(tris.len())
+        .all(|span| tris[span].iter().all(|&t| mesh.degenerate[t] || dot(mesh.normals[t], s.normal(mesh.centroids[t])).abs() >= cos_tol))
+}
+
+/// `s` holds `tris`: every vertex within `tol`, every facet facing along it.
+fn holds(tris: &[usize], mesh: &Mesh, s: &Surface, tol: f64, watch: &Watch) -> bool {
+    worst_distance(tris, mesh, s, tol, watch) <= tol && all_face_along(tris, mesh, s, watch) && !watch.stopped()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cap_with_its_corners_on_the_rim_does_not_face_along_the_cylinder() {
+        // three points of the unit circle at z = 0: every corner on the cylinder, the facet across it
+        let p = |deg: f64| [deg.to_radians().cos(), deg.to_radians().sin(), 0.0];
+        let mesh = Mesh::new([p(0.0), p(90.0), p(180.0)].concat()).unwrap();
+        let cylinder = Surface::Cylinder { point: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+        assert!(worst_distance(&[0], &mesh, &cylinder, 1.0, &Watch::none()) < 1e-12);
+        assert!(!all_face_along(&[0], &mesh, &cylinder, &Watch::none()));
+        assert!(!holds(&[0], &mesh, &cylinder, 1e-9, &Watch::none()));
+    }
 }

@@ -10,6 +10,14 @@ keywords = ["mesh", "cad", "brep", "surface-fitting", "reverse-engineering"]
 categories = ["graphics", "science", "mathematics"]
 
 [features]
+# `reconstruct` needs neither of the default ones: a program that only rebuilds solids turns them off
+# (default-features = false)
+default = ["seams", "validate"]
+# the borders and seams a mesh shows, read before any painting (borders.rs, merged.rs, waves.rs; not the solid's own
+# seams, brep/seams.rs, which are always there)
+seams = []
+# a painting checked for what is wrong besides deviation (validate.rs)
+validate = []
 # the painting's decisions recorded step by step for a debugger (steps.rs, Watch::with_steps); without it nothing
 # records and the code building the events is compiled out. Only the web page's debug build turns it on.
 steps = []

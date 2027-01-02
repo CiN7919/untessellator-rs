@@ -9,7 +9,7 @@ description = "Meshes made, not stored, for Untessellator's tests and its web pa
 publish = false
 
 [dependencies]
-untessellator-core = { path = "../untessellator-core" }
+untessellator-core = { path = "../untessellator-core", default-features = false }
 
 [lints]
 workspace = true
