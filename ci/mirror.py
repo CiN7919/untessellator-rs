@@ -19,110 +19,264 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CORE = ROOT / "crates/untessellator-core"
 EDITION = "2024"
 
-# comments, strings and characters: a bracket or a comma in them is none
-SKIP = re.compile(r'//[^\n]*|/\*.*?\*/|r(#*)".*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\[^\']+|\\\'|[^\'\\])\'', re.S)
+# comments, strings and characters: nothing in them is code
+SKIP = re.compile(r'//[^\n]*|/\*.*?\*/|b?r(#*)".*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\[^\']+|\\\'|[^\'\\])\'', re.S)
 GATE = re.compile(r'#(!?)\[(cfg|cfg_attr)\(\s*(not\(\s*)?feature\s*=\s*"[\w-]+"\s*(?(3)\)\s*)(?=[,)])')
 NAMED = re.compile(r'\bfeature\s*=\s*"')
 VISIBLE = r"(?:pub(?:\([^)]*\))?\s+)?"
 # what ends at its semicolon alone, and what ends there or with its block
-TO_SEMICOLON = re.compile(VISIBLE + r"(?:let|use|static|type|const(?!\s+(?:unsafe\s+)?fn))\b")
-TO_BLOCK = re.compile(VISIBLE + r"(?:const\s+|async\s+|unsafe\s+|extern\s+)*(?:fn|struct|enum|union|trait|impl|mod|macro_rules)\b")
+TO_SEMICOLON = re.compile(VISIBLE + r"(?:let|use|static|type|const(?!\s+(?:(?:unsafe|async|extern)\b|fn\b|\{)))\b")
+TO_BLOCK = re.compile(
+    VISIBLE + r"(?:(?:const|async|unsafe|extern(?:\s+_+)?)\s+)*(?:(?:fn|struct|enum|trait|mod)\b|impl\b|union\s+\w|macro_rules\b)"
+)
 FIELD = re.compile(VISIBLE + r"\w+\s*:(?!:)")
+# a statement (or an arm's body) that its block ends
+BLOCKY = re.compile(r"(?:'\w+\s*:\s*)?(?:\{|(?:if|match|for|while|loop|unsafe|extern)\b|[\w:]+!\s*\{)")
 MODULE = re.compile(VISIBLE + r"mod\s+(\w+)\s*;")
+NO_OPERAND = re.compile(r"\b(?:move|return|break|else|in|if|while|match|async|static)$")
 
 
 class Odd(Exception):
     """A source this does not know how to strip."""
 
 
-def closing(s, i):
-    """Past the bracket that closes the one at i."""
+def code(s):
+    """`s` with its comments blank and its strings and characters as underscores, each as long as it was."""
+    return SKIP.sub(lambda m: (" " if m[0].startswith(("//", "/*")) else "_") * len(m[0]), s)
+
+
+def closing(c, i):
+    """Past the bracket that closes the one at i, in code()'s text."""
     depth = 0
-    while i < len(s):
-        if m := SKIP.match(s, i):
-            i = m.end()
-            continue
-        depth += (s[i] in "([{") - (s[i] in ")]}")
-        i += 1
+    for m in re.compile(r"[()\[\]{}]").finditer(c, i):
+        depth += 1 if m[0] in "([{" else -1
         if depth == 0:
-            return i
+            return m.end()
     raise Odd("a bracket is never closed")
 
 
-def past_blank(s, i):
-    """Past the blanks, comments and attributes at i."""
-    while m := re.compile(r"\s+|//[^\n]*|/\*.*?\*/", re.S).match(s, i) or re.compile(r"#(?=\[)").match(s, i):
-        i = closing(s, m.end()) if m[0] == "#" else m.end()
-    return i
-
-
-def item_end(s, i):
-    """Past the item, field, arm, element or statement that begins at i (its other attributes first)."""
-    i = past_blank(s, i)
-    to_semicolon, to_block, field = (x.match(s, i) for x in (TO_SEMICOLON, TO_BLOCK, FIELD))
-    angles = 0
-    while i < len(s):
-        if m := SKIP.match(s, i):
-            i = m.end()
-            continue
-        c = s[i]
-        if c == ";" or (c == "," and not to_semicolon and not to_block and angles == 0):
-            return i + 1
-        if c in ")]}":  # the last of its list, no comma after it
+def past_blank(c, i):
+    """Past the blanks and the attributes at i."""
+    while True:
+        i = re.compile(r"\s*").match(c, i).end()
+        if not c.startswith("#[", i):
             return i
-        if field and c in "<>" and s[i - 1] not in "-=":  # a type's: no comma in them ends the field
-            angles += 1 if c == "<" else -1
-        if c not in "([{":
-            i += 1
+        i = closing(c, i + 1)
+
+
+def around(c, i):
+    """The places of the brackets open at i, the innermost last."""
+    opened = []
+    for m in re.compile(r"[()\[\]{}]").finditer(c, 0, i):
+        if m[0] in "([{":
+            opened.append(m.start())
+        elif opened:
+            opened.pop()
+    return opened
+
+
+def holds_types(c, opened):
+    """Whether the innermost of the open brackets holds types: a struct's fields, a variant's, a function's parameters."""
+    header = lambda at: re.split(r"[;{}]", c[:at])[-1]
+    if not opened:
+        return False
+    at = opened[-1]
+    if c[at] == "[":
+        return False
+    if re.search(r"\b(?:struct|union)\s+\w+", header(at)):
+        return True
+    if c[at] == "(" and re.search(r"\bfn\s+\w+\s*(?:<.*>)?\s*$", header(at), re.S):
+        return True
+    return len(opened) > 1 and c[opened[-2]] == "{" and bool(re.search(r"\benum\s+\w+", header(opened[-2])))
+
+
+def marks(c, i, types):
+    """What can end an item, from i on and outside every bracket: (mark, its place, past it), the mark one of `;`, `,`, `=>`,
+    `{` (a whole block) and `)` (the bracket around it all closes, or the text ends). In types each `<` is a bracket; elsewhere
+    only a path's is, any other being a comparison or a shift. No comma of a closure's parameters is a mark."""
+    angles, closure = 0, False
+    while i < len(c):
+        ch = c[i]
+        before = c[:i][-40:].rstrip()
+        operand = bool(re.search(r"[\w)\]}?]$", before)) and not NO_OPERAND.search(before)
+        if ch in ")]}":
+            break
+        if ch in "([{":
+            past = closing(c, i)
+            if ch == "{" and angles == 0 and not closure:
+                yield "{", i, past
+            i = past
             continue
-        i = closing(s, i)
-        if c == "{" and not to_semicolon:
-            if to_block:
-                return i
-            after = past_blank(s, i)
-            if s[after : after + 1] == ",":
+        if c.startswith("=>", i):
+            closure = False
+            yield "=>", i, i + 2
+            i += 2
+            continue
+        if c.startswith(("->", "||"), i) or (operand and not types and not angles and c.startswith(("<<", "<="), i)):
+            i += 2
+            continue
+        if ch == "|" and not types and (closure or not operand):
+            closure = not closure
+        elif ch == "<" and (types or angles or before.endswith("::") or not operand):
+            angles += 1
+        elif ch == ">" and angles:
+            angles -= 1
+        elif ch == ";" or (ch == "," and angles == 0 and not closure):
+            if angles:
+                raise Odd("a `<` is never closed")
+            yield ch, i, i + 1
+        i += 1
+    if angles:
+        raise Odd("a `<` is never closed")
+    yield ")", i, i
+
+
+def block_end(c, i, types=False):
+    """Past the statement or the arm's body at i, which a block ends: past that, with its else's, and what is called on it."""
+    called = False
+    for mark, at, past in marks(c, i, types):
+        if mark in ";,":
+            return past
+        if mark == ")":
+            return at
+        if mark == "{" and not called:
+            after = re.compile(r"\s*").match(c, past).end()
+            if re.compile(r"[.?]").match(c, after):
+                called = True
+            elif c[after : after + 1] in (";", ","):
                 return after + 1
-            if not re.match(r"else\b|[.?]", s[after:]):
-                return i
-    return i
+            elif not re.compile(r"else\b|in\b|=(?![=>])|\|(?!\|)").match(c, after):
+                return past
+    raise Odd("an item without an end")
+
+
+def item_end(c, i):
+    """Past the item, field, arm, element or statement that begins at i (its other attributes first)."""
+    opened = around(c, i)
+    i = past_blank(c, i)
+    in_braces = not opened or c[opened[-1]] == "{"
+    if TO_SEMICOLON.match(c, i):
+        while c[i : i + 1] != ";":
+            if i >= len(c) or c[i] in ")]}":
+                raise Odd("no semicolon ends an item")
+            i = closing(c, i) if c[i] in "([{" else i + 1
+        return i + 1
+    if TO_BLOCK.match(c, i):
+        for mark, at, past in marks(c, i, True):
+            if mark in ";{":
+                return past
+            if mark == ")":
+                raise Odd("an item without an end")
+    types = holds_types(c, opened)
+    if in_braces and not types and not FIELD.match(c, i):
+        for mark, at, past in marks(c, i, False):
+            if mark == "=>":  # an arm
+                body = re.compile(r"\s*").match(c, past).end()
+                if BLOCKY.match(c, body):
+                    return block_end(c, body)
+                i = body
+                break
+            if mark in ";,)":
+                break
+        else:
+            raise Odd("an item without an end")
+        if mark != "=>" and BLOCKY.match(c, i):
+            return block_end(c, i)
+    for mark, at, past in marks(c, i, types):
+        if mark in ";,":
+            return past
+        if mark == ")":
+            return at
+    raise Odd("an item without an end")
+
+
+def next_gate(s, c, i):
+    """The first gate from i on, and where what it gates begins: at the first of the attributes and comments before it."""
+    first, plain = None, True  # plain: only comments so far that document nothing
+    while i < len(s):
+        if blank := re.compile(r"\s+").match(s, i):
+            if plain and blank[0].count("\n") > 1:
+                first = None
+            i = blank.end()
+        elif (m := SKIP.match(s, i)) and m[0].startswith(("//", "/*")):
+            if m[0].startswith(("//!", "/*!")):
+                first = None
+            elif first is not None or not s[s.rfind("\n", 0, i) + 1 : i].strip():
+                plain = (first is None or plain) and not m[0].startswith(("///", "/**"))
+                first = i if first is None else first
+            i = m.end()
+        elif c[i] == "#" and (m := GATE.match(s, i)):
+            return m, i if first is None else first
+        elif c.startswith("#[", i):
+            first, plain = i if first is None else first, False
+            i = closing(c, i + 1)
+        else:
+            first, plain = None, True
+            i = m.end() if m else re.compile(r"\w+|.", re.S).match(s, i).end()
+    return None, i
+
+
+def listed(s):
+    """The parts of `s` between its outer commas."""
+    c, parts, start, i = code(s), [], 0, 0
+    while i < len(c):
+        if c[i] in "([{":
+            i = closing(c, i)
+            continue
+        if c[i] == ",":
+            parts.append(s[start:i])
+            start = i + 1
+        i += 1
+    return [p.strip() for p in [*parts, s[start:]] if p.strip()]
+
+
+def without_line(before, after):
+    """The two joined, without the line between them where nothing is left on it but a comment."""
+    if not before[before.rfind("\n") + 1 :].strip():
+        if rest := re.compile(r"[ \t]*(?://[^\n]*)?(?:\n+|$)").match(after):
+            return before[: before.rfind("\n") + 1] + after[rest.end() :]
+        return before + after.lstrip(" \t")
+    return before + after.lstrip()
 
 
 def stripped(s):
     """`s` with every feature off, and the modules (by name) whose lines went."""
-    gone = []
-    while m := GATE.search(s):
-        end = closing(s, m.start() + len(m[1]) + 1)
-        line = s.rfind("\n", 0, m.start()) + 1
+    gone, at = [], 0
+    while True:
+        c = code(s)
+        m, at = next_gate(s, c, at)
+        if not m:
+            break
+        end = closing(c, m.start() + len(m[1]) + 1)
         if m[2] == "cfg_attr":
-            kept = s[m.end() : end - 2].strip().strip(",").strip()
-            s = s[: m.start()] + (f"#{m[1]}[{kept}]" if m[3] else "") + s[end:]
+            if m[3]:
+                s = s[: m.start()] + "".join(f"#{m[1]}[{a}]" for a in listed(s[m.end() : end - 2])) + s[end:]
+            else:
+                s = without_line(s[: m.start()], s[end:])
         elif m[1]:
             raise Odd("a whole file behind a feature: gate its mod line instead")
         elif m[3]:
-            rest = s[end:].lstrip()
-            # a block there only to carry the gate: what is in it, where that is one expression
-            if rest.startswith("{") and ";" not in rest[: (past := closing(rest, 0))]:
-                rest = rest[1 : past - 1].strip() + rest[past:]
+            start = re.compile(r"\s*").match(s, end).end()
+            rest = s[start:]
+            if rest.startswith("{"):
+                # a block there only to carry the gate: what is in it, where that is the one expression its parent ends with
+                past = closing(c, start) - start
+                ends = re.compile(r"\s*\}").match(c, start + past)
+                if ends and ";" not in rest[:past] and "//" not in rest[:past]:
+                    rest = rest[1 : past - 1].strip() + rest[past:]
             s = s[: m.start()] + rest
         else:
-            last = item_end(s, end)
-            if module := MODULE.fullmatch(s, past_blank(s, end), last):
+            last, item = item_end(c, end), past_blank(c, end)
+            if module := MODULE.fullmatch(c, item, last):
+                if around(c, item):
+                    raise Odd(f"the gated module {module[1]} is inside another item")
+                if re.search(r"\bpath\s*=", c[at:item]):
+                    raise Odd(f"the gated module {module[1]} has a path of its own")
                 gone.append(module[1])
-            first = m.start()
-            if not s[line:first].strip():
-                # from the start of its line, with the comments and attributes on the lines above
-                first = line
-                while first > 0:
-                    above = s.rfind("\n", 0, first - 1) + 1
-                    if not re.match(r"\s*(?://(?!!)|#\[)", s[above:first]):
-                        break
-                    first = above
-                s = s[:first] + s[last:].lstrip("\n")
-            else:
-                s = s[:first] + s[last:].lstrip()
-    if NAMED.search(s):
-        at = s[: NAMED.search(s).start()].count("\n") + 1
-        raise Odd(f"a feature in a form this does not know (line {at} of what is left)")
+            s = without_line(s[:at], s[last:])
+    for m in NAMED.finditer(s):
+        if c[m.start()] == "f":
+            raise Odd(f"a feature in a form this does not know (line {s[: m.start()].count(chr(10)) + 1} of what is left)")
     return s, gone
 
 

@@ -46,11 +46,66 @@ class Mirror(unittest.TestCase):
 
     def test_attributes_given_by_a_feature(self):
         self.left('#![cfg_attr(\n    not(feature = "x"),\n    allow(dead_code, reason = "so")\n)]\n', '#![allow(dead_code, reason = "so")]\n')
-        self.left('#[cfg_attr(feature = "x", inline)]\nfn a() {}\n', "\nfn a() {}\n")
+        self.left('#[cfg_attr(feature = "x", inline)]\nfn a() {}\n', "fn a() {}\n")
 
     def test_a_gate_in_an_unknown_form_is_an_error(self):
         for source in ('#[cfg(any(feature = "x", test))]\nfn a() {}', '#[cfg(all(test, feature = "x"))]\nfn a() {}', 'if cfg!(feature = "x") {}',
                        '#![cfg(feature = "x")]\nfn a() {}'):
+            with self.assertRaises(Odd):
+                stripped(source)
+
+    def test_a_wrapped_attribute_goes_too(self):
+        self.left(f'#[derive(\n    Debug,\n)]\n{GATE}\nstruct B;\nstruct C;\n', "struct C;\n")
+        self.left(f'#[doc = "]"]\n{GATE}\nstruct B;\nstruct C;\n', "struct C;\n")
+
+    def test_a_gate_told_of_in_a_comment_or_a_string_is_none(self):
+        for source in (f"/// Use {GATE} to gate.\nfn a() {{}}\nfn b() {{}}\n", f"/* {GATE} */\nfn a() {{}}\n", f"let a = r#\"{GATE}\"#;\n"):
+            self.left(source, source)
+
+    def test_what_is_before_the_gated_item_stays(self):
+        self.left(f"#[inline] fn keep() {{}}\n{GATE}\nfn a() {{}}\nfn b() {{}}\n", "#[inline] fn keep() {}\nfn b() {}\n")
+        self.left(f"struct S {{\n    a: u8, // of a\n    {GATE}\n    b: u8, // of b\n    c: u8,\n}}\n", "struct S {\n    a: u8, // of a\n    c: u8,\n}\n")
+        self.left(f"//! Of the file.\n{GATE}\nmod_a!();\nfn b() {{}}\n", "//! Of the file.\nfn b() {}\n")
+        self.left(f"// a section\n\n{GATE}\nfn a() {{}}\nfn b() {{}}\n", "// a section\n\nfn b() {}\n")
+
+    def test_less_than_is_no_bracket(self):
+        self.left(f"S {{ {GATE} a: b < c, d: 1, ..e }}", "S { d: 1, ..e }")
+        self.left(f"S {{ {GATE} a: b < c, d: e > f, g }}", "S { d: e > f, g }")
+        self.left(f"S {{ {GATE} a: 1 << c, d: e >> f, g }}", "S { d: e >> f, g }")
+
+    def test_struct_patterns(self):
+        self.left(f"match a {{ {GATE} A::B {{ c }} => d, _ => g, }}", "match a { _ => g, }")
+        self.left(f"match a {{ {GATE} A {{ c }} | B {{ c }} if c {{ }} == d => {{ e }} _ => g, }}", "match a { _ => g, }")
+        self.left(f"match a {{ {GATE} A => if b {{ c }} else {{ d }}, _ => g, }}", "match a { _ => g, }")
+        self.left(f"{{ {GATE} if let S {{ a }} = b {{ c(); }} d(); }}", "{ d(); }")
+        self.left(f"{{ {GATE} for S {{ a }} in b {{ c(); }} *d = 1; }}", "{ *d = 1; }")
+        self.left(f"{{ {GATE} if a {{ b(); }} if c {{ d(); }} }}", "{ if c { d(); } }")
+
+    def test_a_turbofish(self):
+        self.left(f"{{ {GATE} foo::<A, B>(x); d(); }}", "{ d(); }")
+        self.left(f"{GATE}\nimpl A<{{ N + 1 }}> for B {{\n}}\nfn d() {{}}\n", "fn d() {}\n")
+
+    def test_closures_and_arms_with_no_comma(self):
+        self.left(f"S {{ {GATE} a: |x, y| x + y, b: c || d, e }}", "S { b: c || d, e }")
+        self.left(f"f({GATE} move |x: M<A, B>, y| x, || c, d)", "f(|| c, d)")
+        self.left(f"match a {{ {GATE} | A | B => match b {{ C => 1, _ => 2 }} D => 3, }}", "match a { D => 3, }")
+        self.left(f"match a {{ {GATE} A if b < c => S {{ d }}, D => 3, }}", "match a { D => 3, }")
+        self.left(f"{{ {GATE} match a {{ _ => b }}.c(d); e }}", "{ e }")
+
+    def test_types(self):
+        self.left(f"{GATE}\nfn a<A, B>(a: A) -> M<A, B>\nwhere\n    A: F<B, C>,\n{{\n}}\nfn d() {{}}\n", "fn d() {}\n")
+        self.left(f"fn a<A, B>({GATE} a: M<A, B>, b: B) {{}}", "fn a<A, B>(b: B) {}")
+        self.left(f"struct S({GATE} M<A, B>, C);", "struct S(C);")
+        self.left(f"enum E {{ {GATE} A = 1 << 2, B {{ {GATE} a: M<A, B>, b: u8 }}, {GATE} C(D), F }}", "enum E { B { b: u8 }, F }")
+
+    def test_a_block_before_another_statement_keeps_its_braces(self):
+        self.left(f"{{ {NOT} {{ a() }} b(); }}", "{ { a() } b(); }")
+
+    def test_several_attributes_given_by_a_feature(self):
+        self.left('#[cfg_attr(not(feature = "x"), inline, allow(a, b), doc = "c, d")]\nfn a() {}\n', '#[inline]#[allow(a, b)]#[doc = "c, d"]\nfn a() {}\n')
+
+    def test_a_module_not_at_the_top_or_with_a_path_is_an_error(self):
+        for source in (f"mod inl {{ {GATE} mod a; }}", f'{GATE}\n#[path = "b.rs"]\nmod a;', f'#[path = "b.rs"]\n{GATE}\nmod a;'):
             with self.assertRaises(Odd):
                 stripped(source)
 
