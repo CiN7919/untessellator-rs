@@ -647,11 +647,22 @@ const UNDER_THE_SHORTEST: f64 = 0.9;
 
 /// A tolerance under which every edge's two ends are two points, where the solid's own is too wide for that: a little
 /// under the least distance between them. None where its own will do, or two ends are one point. (A closed edge has
-/// one end vertex, and is not asked.)
+/// one end vertex: it is asked with the other rim of a band between two such edges, whose vertices are as near as the band
+/// is low.)
 fn finer(brep: &Brep, watch: &Watch) -> Option<f64> {
     let at = |v: usize| brep.vertices.get(v).copied();
     let apart = |e: &Edge| Some(norm(sub(at(e.start)?, at(e.end)?)));
     let least = watch.watched(&brep.edges).filter(|e| e.start != e.end).filter_map(apart).fold(f64::INFINITY, f64::min);
+    // the two rims of a band, each a closed edge
+    let rim = |l: &[(usize, bool)]| match l {
+        [(e, _)] => brep.edges.get(*e).filter(|e| e.start == e.end).and_then(|e| at(e.start)),
+        _ => None,
+    };
+    let rims = |f: &Face| match f.loops.as_slice() {
+        [a, b] => Some(norm(sub(rim(a)?, rim(b)?))),
+        _ => None,
+    };
+    let least = watch.watched(&brep.faces).filter_map(rims).fold(least, f64::min);
     (least > 0.0 && least <= brep.tolerance).then_some(UNDER_THE_SHORTEST * least)
 }
 
