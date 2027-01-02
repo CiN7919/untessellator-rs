@@ -1,18 +1,26 @@
 name: CI
 on:
   # not for documents alone: no test reads them
+  # a branch's commits are checked by its pull request, not once more as pushed
   push:
+    branches: [master]
     paths-ignore: ['**.md', 'docs/**', 'rfc/**', '.claude/**']
   pull_request:
     paths-ignore: ['**.md', 'docs/**', 'rfc/**', '.claude/**']
 permissions:
   contents: read
+# a pull request's newer commit stops the run of the one before; every commit of master is run to its end
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 jobs:
   check:
     runs-on: ubuntu-latest
     env:
       # a runner has no work reference (tests/common/work.rs: CI set already turns the work check off)
       UNTESSELLATOR_WORK: "off"
+      # as ci/check.sh builds: with other flags each script after it would build the core again
+      RUSTFLAGS: "-D warnings"
     steps:
       - uses: actions/checkout@v4
         with:

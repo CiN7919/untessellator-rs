@@ -122,12 +122,14 @@ if [[ -z $only ]]; then
   # wasm32-wasip1) and Node (node:wasi).
   for t in wasm32-unknown-unknown wasm32-wasip1; do
     rustup target list --installed 2>/dev/null | grep -qx "$t" || fail "the $t target is missing: rustup target add $t"
-    RUSTFLAGS="-D warnings" cargo build --release -p untessellator-core -p untessellator-export -p untessellator-shapes --target "$t" \
-      || fail "build for $t"
   done
+  # both at once: the core is one unit of code, so one target's build leaves the other cores idle
+  RUSTFLAGS="-D warnings" cargo build --release -p untessellator-core -p untessellator-export -p untessellator-shapes \
+    --target wasm32-unknown-unknown --target wasm32-wasip1 || fail "build for WebAssembly"
   command -v node >/dev/null || fail "node is missing (it runs the WASI build)"
   RUSTFLAGS="-D warnings" cargo build --release --example paint_summary --target wasm32-wasip1 || fail "build the WASI example"
-  native=$(ci/guard.sh 120 cargo run --release -q --example paint_summary) || fail "the example, natively"
+  # (the flags the build above had: with others the core is built again)
+  native=$(RUSTFLAGS="-D warnings" ci/guard.sh 120 cargo run --release -q --example paint_summary) || fail "the example, natively"
   echo "native: $native"
   wasi=$(ci/guard.sh 300 node --no-warnings ci/wasi-run.mjs target/wasm32-wasip1/release/examples/paint_summary.wasm) \
     || fail "the example under WASI"
@@ -205,7 +207,9 @@ if [[ -z $only ]]; then
   node --input-type=commonjs --check <web/versions/offline.js || fail "web/versions/offline.js does not parse as a script"
   node --test --test-reporter=dot web/versions/offline.test.mjs || fail "web/versions/offline.test.mjs: the site without a network"
   python3 web/versions/assemble_test.py || fail "web/versions/assemble_test.py: the site of every release"
-  tests "web page: its crate (the debug build: the steps feature)" 120 --manifest-path "$web" --features steps --
+  # built without the link-time optimisation of the module the page loads (web/build.sh): most of the time was that
+  tests "web page: its crate (the debug build: the steps feature)" 120 \
+    CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 --manifest-path "$web" --features steps --
 else
   step "build"
   RUSTFLAGS="-D warnings" cargo build --release --workspace --tests || fail "build"
