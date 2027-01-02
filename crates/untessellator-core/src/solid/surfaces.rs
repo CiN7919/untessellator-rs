@@ -96,7 +96,7 @@ pub(super) fn bend(s: &Surface, rho: f64) -> Option<f64> {
 }
 
 /// The distance of q from the segment a b.
-pub(super) fn segment_distance(q: V3, a: V3, b: V3) -> f64 {
+pub(crate) fn segment_distance(q: V3, a: V3, b: V3) -> f64 {
     let d = sub(b, a);
     let l2 = dot(d, d);
     let f = if l2 > 0.0 { (dot(sub(q, a), d) / l2).clamp(0.0, 1.0) } else { 0.0 };
