@@ -75,8 +75,8 @@ A workspace (see README, Crates); keep each to its part:
   (`at`, else `near`; doubtful first, then least mesh area; a blame at a face the round gives up already passed
   over) with `Reason::Check(kind)`, and lays out again, its welded facets, candidates and `snapped` kept. Sub-steps
   `8.1`.. are its rounds. Before any give-up, a refused solid with edges shorter than its tolerance is judged again
-  stating a finer one, under the shortest (`finer`, the two rims of a round wall asked too; its edges are followed at many
-  more points, so only where the quota leaves the memory, `Watch::if_it_fits`), and kept if valid (`Checked::kept`, nothing given up); not of
+  stating a finer one, under the shortest (`finer`, which asks the vertices of each of a face's loops against those of its
+  others too; its edges are followed at many more points, so only where the quota leaves the memory, `Watch::if_it_fits`), and kept if valid (`Checked::kept`, nothing given up); not of
   bodies built apart, put together at the widest of theirs. What is off the mesh (`brep/off_mesh.rs`) is blamed by the
   builder itself, whatever the judge says: first and alone in its round; a solid the judge finds valid that cannot be
   brought onto the mesh is kept (the first such). The caller writes the finished solid's file, reads it back

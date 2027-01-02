@@ -645,25 +645,52 @@ pub fn build_checked(mesh: &Mesh, painted: &Painted, check: &Check, watch: &Watc
 /// The share of the least distance between an edge's two ends that [`finer`] states.
 const UNDER_THE_SHORTEST: f64 = 0.9;
 
-/// A tolerance under which every edge's two ends are two points, where the solid's own is too wide for that: a little
-/// under the least distance between them. None where its own will do, or two ends are one point. (A closed edge has
-/// one end vertex: it is asked with the other rim of a band between two such edges, whose vertices are as near as the band
-/// is low.)
+/// A tolerance under which every edge's two ends are two points, and so are a vertex of one loop of a face and one of another
+/// (the two rims of a round wall, as near as it is low), where the solid's own is too wide for that: a little under the
+/// least distance between them. None where its own will do, or two of them are one point.
 fn finer(brep: &Brep, watch: &Watch) -> Option<f64> {
     let at = |v: usize| brep.vertices.get(v).copied();
     let apart = |e: &Edge| Some(norm(sub(at(e.start)?, at(e.end)?)));
-    let least = watch.watched(&brep.edges).filter(|e| e.start != e.end).filter_map(apart).fold(f64::INFINITY, f64::min);
-    // the two rims of a band, each a closed edge
-    let rim = |l: &[(usize, bool)]| match l {
-        [(e, _)] => brep.edges.get(*e).filter(|e| e.start == e.end).and_then(|e| at(e.start)),
-        _ => None,
-    };
-    let rims = |f: &Face| match f.loops.as_slice() {
-        [a, b] => Some(norm(sub(rim(a)?, rim(b)?))),
-        _ => None,
-    };
-    let least = watch.watched(&brep.faces).filter_map(rims).fold(least, f64::min);
+    let mut least = watch.watched(&brep.edges).filter(|e| e.start != e.end).filter_map(apart).fold(f64::INFINITY, f64::min);
+    for f in watch.watched(&brep.faces).filter(|f| f.loops.len() > 1) {
+        least = loops_apart(brep, f, least.min(brep.tolerance), watch).unwrap_or(least);
+    }
     (least > 0.0 && least <= brep.tolerance).then_some(UNDER_THE_SHORTEST * least)
+}
+
+/// The least distance between a vertex of one of the face's loops and a vertex of another, where that is `within` or less.
+/// (One vertex in both is no distance.)
+fn loops_apart(brep: &Brep, face: &Face, within: f64, watch: &Watch) -> Option<f64> {
+    // the vertices of each loop, by their place along the axis they spread the most on: a sweep along it
+    let mut held = watch.charge("a face's vertices by their places");
+    let mut of: Vec<(V3, usize, usize)> = Vec::new();
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for (l, run) in watch.watched(face.loops.iter().enumerate()) {
+        for &(e, along) in watch.watched(run) {
+            let Some(v) = brep.edges.get(e).map(|e| if along { e.start } else { e.end }) else { continue };
+            let Some(&p) = brep.vertices.get(v) else { continue };
+            for k in 0..3 {
+                (lo[k], hi[k]) = (lo[k].min(p[k]), hi[k].max(p[k]));
+            }
+            of.push((p, l, v));
+        }
+        if held.set(vec_bytes(&of)) {
+            return None;
+        }
+    }
+    let long = (0..3).max_by(|&i, &j| (hi[i] - lo[i]).total_cmp(&(hi[j] - lo[j])))?;
+    of.sort_by(|a, b| a.0[long].total_cmp(&b.0[long]).then(a.2.cmp(&b.2)));
+    let mut least = None;
+    for (i, a) in watch.watched(of.iter().enumerate()) {
+        let reach = least.unwrap_or(within);
+        for b in watch.watched(&of[i + 1..]).take_while(|b| b.0[long] - a.0[long] <= reach).filter(|b| b.1 != a.1 && b.2 != a.2) {
+            let d = norm(sub(a.0, b.0));
+            if d <= least.unwrap_or(within) {
+                least = Some(d);
+            }
+        }
+    }
+    least
 }
 
 /// The bytes a solid holds.
@@ -1152,7 +1179,7 @@ fn faces_of(
         let alone = watch.watched(&strays).any(left);
         let mut judged = check.judge(&brep, !alone, watch)?;
         let mut valid = judged.valid;
-        // the solid as first built refused, with edges shorter than its tolerance: the same, stating a finer one
+        // the solid as first built refused, with vertices nearer each other than its tolerance: the same, stating a finer one
         let mut refined = false;
         if !valid && (checked.given_up == 0 || fine_before) && !check.apart.get() {
             let fine = finer(&brep, watch);
@@ -1169,7 +1196,10 @@ fn faces_of(
                     checked.ended = Ended::Clean;
                     checked.kept = true;
                     round.done(|| {
-                        format!("{}; {} with its tolerance {fine:.1e}, under its shortest edge (it was {wide:.1e})", judged.line, again.line)
+                        format!(
+                            "{}; {} with its tolerance {fine:.1e}, under the least distance between its vertices (it was {wide:.1e})",
+                            judged.line, again.line
+                        )
                     });
                     return Ok((brep, checked));
                 }

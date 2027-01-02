@@ -4568,28 +4568,34 @@ fn a_solid_with_edges_shorter_than_its_tolerance_states_a_finer_one() {
     }
 }
 
-/// A round boss lower than the solid's tolerance, on a disc: its wall is a band between two whole circles, which start as near
-/// each other as the wall is high. The solid is valid stating a tolerance under that, with every face it was painted with,
-/// wherever the circles start; its volume is the mesh's own.
+/// A round boss `height` high on a disc 3 high, its radius 4 and the disc's 14, in 64 steps, its tolerance 0.05 and its top in
+/// `halves` pieces of one plane, as painted by hand; its facets given from the `from`-th on.
+fn a_low_round_boss(height: f64, halves: usize, from: usize) -> (Mesh, painting::Painted) {
+    let n = 64;
+    let profile = [(0.0, 0.0), (14.0, 0.0), (14.0, 3.0), (4.0, 3.0), (4.0, 3.0 + height), (0.0, 3.0 + height)];
+    let soup = revolve(&profile, n, false, &|k, i| if k == 4 { k + i * halves / n } else { k });
+    let mut p = soup.p;
+    let mut labels = soup.labels;
+    p.rotate_left(9 * from);
+    labels.rotate_left(from);
+    let mut m = Mesh::new(p).unwrap();
+    m.set_tolerance(0.05).unwrap();
+    let flat = |z: f64, up: f64| Some(Surface::Plane { origin: [0.0, 0.0, z], normal: [0.0, 0.0, up] });
+    let round = |radius: f64| Some(Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius });
+    let mut surfaces = vec![flat(0.0, -1.0), round(14.0), flat(3.0, 1.0), round(4.0)];
+    surfaces.resize(4 + halves, flat(3.0 + height, 1.0));
+    let painted = hand(&labels, &surfaces);
+    (m, painted)
+}
+
+/// A round boss lower than the solid's tolerance, on a disc: the two rims of its wall have a vertex each, as near each other as
+/// the wall is high where they stand at one place round it. The solid is valid stating a tolerance under that, with every
+/// face it was painted with; its volume is the mesh's own.
 #[test]
 fn a_round_boss_lower_than_the_tolerance_is_kept() {
-    let (n, tol) = (64, 0.05);
-    for height in [0.2 * tol, 0.5 * tol, 0.8 * tol] {
-        let profile = [(0.0, 0.0), (14.0, 0.0), (14.0, 3.0), (4.0, 3.0), (4.0, 3.0 + height), (0.0, 3.0 + height)];
-        let soup = revolve(&profile, n, false, &|k, _| k);
-        for from in [0, 1, n / 3] {
-            // the mesh's facets given from another one on: its circles start elsewhere
-            let facets: Vec<[f64; 9]> = soup.p.as_chunks::<9>().0.to_vec();
-            let turned = |k: usize| (k + from * 7) % facets.len();
-            let p: Vec<f64> = (0..facets.len()).flat_map(|k| facets[turned(k)]).collect();
-            let labels: Vec<usize> = (0..facets.len()).map(|k| soup.labels[turned(k)]).collect();
-            let mut m = Mesh::new(p).unwrap();
-            m.set_tolerance(tol).unwrap();
-            let axis = [0.0, 0.0, 1.0];
-            let flat = |z: f64, up: f64| Some(Surface::Plane { origin: [0.0, 0.0, z], normal: [0.0, 0.0, up] });
-            let round = |radius: f64| Some(Surface::Cylinder { axis, point: [0.0; 3], radius });
-            let surfaces = [flat(0.0, -1.0), round(14.0), flat(3.0, 1.0), round(4.0), flat(3.0 + height, 1.0)];
-            let painted = hand(&labels, &surfaces);
+    for height in [0.01, 0.025, 0.04] {
+        for from in [0, 7, 147] {
+            let (m, painted) = a_low_round_boss(height, 1, from);
             let plain = brep::build(&m, &painted).unwrap();
             assert!(!judged(&plain).valid, "{height} high, from {from}");
             let check = brep::Check::new(brep::CHECK_BUDGET, "8");
@@ -4602,6 +4608,23 @@ fn a_round_boss_lower_than_the_tolerance_is_kept() {
             assert!((volume - whole).abs() <= 1e-6 * whole, "{volume}, by hand {whole}");
         }
     }
+}
+
+/// The same boss with its top painted as two halves: its upper rim is two arcs, and either of their ends may stand over the
+/// lower rim's vertex, which goes round with the order of the facets. Whatever that is, no face is given up.
+#[test]
+fn a_low_round_boss_with_its_top_in_halves_is_kept_in_any_order() {
+    let mut refused = 0;
+    let (m, _) = a_low_round_boss(0.025, 2, 0);
+    for from in 0..m.count {
+        let (m, painted) = a_low_round_boss(0.025, 2, from);
+        refused += usize::from(!judged(&brep::build(&m, &painted).unwrap()).valid);
+        let check = brep::Check::new(brep::CHECK_BUDGET, "8");
+        let (b, c) = brep::build_checked(&m, &painted, &check, &Watch::none()).unwrap();
+        assert_eq!((c.rounds, c.given_up, c.ended), (1, 0, brep::Ended::Clean), "from {from}");
+        assert_eq!((b.surface_faces(), b.facet_faces()), (6, 0), "from {from}");
+    }
+    assert!(refused > 0, "no order has the ends over each other");
 }
 
 /// A finer tolerance that does not make the solid valid is not kept: the check goes on as without it, and the solid
