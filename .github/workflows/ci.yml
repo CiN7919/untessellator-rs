@@ -27,8 +27,23 @@ jobs:
           fetch-depth: 0 # ci/regress.sh builds the merge base
       - run: rustup component add rustfmt clippy
       - run: rustup target add wasm32-unknown-unknown wasm32-wasip1
+      # the results of the commit a pull request is compared with, as master's run of that content kept them (below): by
+      # the key of all that decides them, so never another's. Without them ci/regress.sh paints that commit here
+      - id: content
+        run: ci/regress.sh --keys >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/untessellator/regress/results/${{ steps.content.outputs.before }}
+          key: regress-${{ steps.content.outputs.before }}
       - run: ci/check.sh
       # the small parts of status/gallery.tsv and status/annotated.tsv are what the code gives
       - run: ci/status.sh
-      # the gallery's small parts, painted by the NG pipeline, no worse than the merge base's
-      - run: ci/regress.sh
+      # the gallery's small parts, painted by the NG pipeline, no worse than the merge base's; master, which has none,
+      # paints them to be compared with
+      - run: ci/regress.sh ${{ github.event_name == 'push' && '--record' || '' }}
+      # kept by master alone (a pull request's own are not to be trusted, nor of use to another)
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/untessellator/regress/results/${{ steps.content.outputs.after }}
+          key: regress-${{ steps.content.outputs.after }}

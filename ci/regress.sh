@@ -10,6 +10,9 @@
 #   ci/regress.sh --regions                the regions' scores, not the paintings (ci/region-check.sh)
 #   ci/regress.sh ... --painted            the working tree's results are those its tests just wrote (target/<set>-report.tsv):
 #                                          for ci/check.sh and ci/region-check.sh
+#   ci/regress.sh --record                 where nothing differs from the merge base (master itself): paint the working tree
+#                                          and keep its results, for the changes that will be compared with it
+#   ci/regress.sh --keys                   only print the two contents' keys (before=.., after=..), as the results are kept by
 #   ci/regress.sh --against v0.6.4         against another commit: many small losses may each pass on their own
 #   ci/regress.sh --accept "<why>"         record that the user accepts what is worse between these two contents: this
 #                                          run and later ones of the same two tell it and pass (say it in the pull request)
@@ -34,7 +37,7 @@ cd "$(dirname "$0")/.."
 root=$PWD
 fail() { printf '\n\033[31mREGRESS FAILED: %s\033[0m\n' "$*" >&2; exit 1; }
 
-groups="" against="" accept="" accept_work="" flow=ng regions=0 painted=0
+groups="" against="" accept="" accept_work="" flow=ng regions=0 painted=0 record=0 keys=0
 while [[ $# -gt 0 ]]; do
   case $1 in
     --group) groups=${2:?--group needs small, medium, large or all}; shift ;;
@@ -43,6 +46,8 @@ while [[ $# -gt 0 ]]; do
     --flow=*) flow=${1#--flow=} ;;
     --regions) regions=1 ;;
     --painted) painted=1 ;;
+    --record) record=1 ;;
+    --keys) keys=1 ;;
     --against) against=${2:?--against needs a commit}; shift ;;
     --against=*) against=${1#--against=} ;;
     --accept-work) accept_work=${2:?--accept-work needs the reason}; shift ;;
@@ -54,6 +59,8 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 [[ $flow == ng || $flow == classic ]] || { echo "--flow: $flow is not ng or classic" >&2; exit 2; }
+# --keys prints nothing else there
+exec 3>&1; if [[ $keys == 1 ]]; then exec >&2; fi
 if [[ $regions == 1 ]]; then flow=classic groups=all; fi # the regions are no flow's, and come in no groups
 suffix=""; if [[ $flow == ng ]]; then suffix=-ng; fi
 only=${GALLERY_ONLY:-}
@@ -109,17 +116,26 @@ content() { # <commit>|--tree
 # "4": the results' version
 key() { { echo 4; content "$1"; echo "$parts_at"; rustc -vV; } | sha256sum | cut -c1-24; }
 before=$(key "$base") after=$(key --tree)
+if [[ $keys == 1 ]]; then printf 'before=%s\nafter=%s\n' "$before" "$after" >&3; exit 0; fi
 echo "the $flow pipeline"
 echo "before: $(git log -1 --format='%h %s' "$base") ($before)"
 echo "after:  the working tree ($after)"
+same=0
 if [[ $before == "$after" ]]; then
   echo "nothing that decides the results differs: no part to compare"
-  exit 0
+  # what was painted anyway is kept for the changes to come
+  if [[ $record == 0 && $painted == 0 ]]; then exit 0; fi
+  same=1
 fi
 
 cache="${UNTESSELLATOR_CACHE:-$HOME/.cache/untessellator}/regress"
-# the counts hold for a CPU, and there are none where the counter is not to be had
-counter=$({ grep -m1 'model name' /proc/cpuinfo || uname -m; echo "${CI:+ci} ${UNTESSELLATOR_WORK:-}"; cat /proc/sys/kernel/perf_event_paranoid; } 2>/dev/null | sha256sum | cut -c1-12)
+# the counts hold for a CPU, and there are none where the counter is not to be had (never on a CI runner, whose CPU is
+# another each time: tests/common/work.rs)
+if [[ -n ${CI:-} || ${UNTESSELLATOR_WORK:-} == off ]]; then
+  counter=none
+else
+  counter=$({ grep -m1 'model name' /proc/cpuinfo || uname -m; echo " ${UNTESSELLATOR_WORK:-}"; cat /proc/sys/kernel/perf_event_paranoid; } 2>/dev/null | sha256sum | cut -c1-12)
+fi
 mkdir -p "$cache/results/$before" "$cache/results/$after" "$cache/src" target/regress
 # one at a time on the machine: they share the build of the other commit
 exec 9>"$cache/lock"
@@ -216,6 +232,10 @@ results() { # <before|after> <key> <dir> <build>
   done
 }
 src=$before; if [[ $overlay == 1 ]]; then src+=-scored; fi
+if [[ $same == 1 ]]; then
+  results after "$after" "$root" "${CARGO_TARGET_DIR:-$root/target}"
+  exit 0
+fi
 results before "$before" "$cache/src/$src" "$cache/build"
 results after "$after" "$root" "${CARGO_TARGET_DIR:-$root/target}"
 
