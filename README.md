@@ -203,10 +203,10 @@ solid takes such a group as a face on its surface.
 the painting's tolerance.
 
 The mesh is checked before it is painted (`brep::check`, which `reconstruct` and the command line run first): it
-must be closed, every edge's facets must pair (bodies may touch along an edge or face to face), and each body must
-enclose a volume. One that is not is refused, and the error counts what is wrong in it as given: open edges, edges
-of more than two facets, edges two facets run the same way, and facets lying on another (a surface sheet stacked
-on a solid's faces, say).
+must be closed, every edge's facets must pair (bodies may touch along an edge or face to face), no facet may lie on
+another the same way round, and each body must enclose a volume. One that is not is refused, and the error counts what
+is wrong in it as given: open edges, edges of more than two facets, edges two facets run the same way, and facets lying
+on another (a surface sheet stacked on a solid's faces, say, or a body given twice, a rounding apart).
 
 `brep::bodies` tells the mesh's separate bodies before any painting, each facet its own: for a solid, the bodies the
 solid is built with, numbered alike (bodies touching along an edge or face to face apart, a cavity's facets with
@@ -244,8 +244,8 @@ their body's); for a mesh that is none, its pieces joined across edges, with the
     with the next one running the other way through its material, and two facets within the tolerance of one angle
     lie on each other. Where bodies pass through each other, or lie closer than that, the facets go by the shells that
     the other edges join, then by the order round the edge; where that tells nothing (one body in another, or the two
-    through each other), the mesh is refused. So each body is its own solid, and each face is one body's (bodies
-    touching at a vertex share it).
+    through each other), the mesh is refused. Two such shells are joined round an edge only as a body and a cavity of
+    it. So each body is its own solid, and each face is one body's (bodies touching at a vertex share it).
 - **Seams** (the core's `brep/seams.rs`). A face that winds round its closed surface (a band round a cylinder, cone, sphere or
   torus, a cap round a sphere's pole or a cone's apex) is written with a seam, as STEP's readers expect: one edge along
   the surface's closing direction, used once each way in the face's one loop. The seams are the file's, and
@@ -655,8 +655,8 @@ cargo test --release -- --nocapture
 - `tests/brep.rs`: the solids.
   - The exact test parts (tangent-fillet, ball-seat, cone-sweep, countersunk-plate, SampleBracket) become solids of
     one face per group on its surface, every edge a line or a circle.
-  - Bodies touching along an edge come apart whichever way their facets face, or are refused where nothing tells which
-    facets are whose.
+  - Bodies touching along an edge come apart whichever way their facets face, one reaching out of another through its
+    far side too, or are refused where nothing tells which facets are whose; so is a body given twice, a rounding apart.
   - A sliver filling a T-junction is absorbed.
   - An open mesh (strip-fillet-A), a mesh with no area and one with no volume are refused.
   - Each STEP written reads back (`step::read`, `step::measure`) to the same vertices, edges, faces, loops and

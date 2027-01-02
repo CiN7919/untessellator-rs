@@ -2073,6 +2073,89 @@ fn bodies_sharing_edges_come_apart_by_their_shells() {
     }
 }
 
+/// A closed body that shares an edge with another and reaches out of it through the far side stays a body of its own
+/// whichever way round either is given: inside out, its facets follow the other's round that edge as a cavity's would,
+/// and the two were paired as one shell that crosses itself. So were an L and a wedge in its inner corner, too wide for
+/// it. Wholly inside, the one given inside out is a cavity of the other, and one skin with it.
+#[test]
+fn a_body_reaching_out_of_another_at_their_edge_is_its_own() {
+    let tetrahedron = |p: V3, q: V3| {
+        let (mut s, [a, b]) = (Soup::default(), [[0.0, 0.0, 0.0], [0.0, 0.0, 2.0]]);
+        [[a, p, b], [a, b, q], [a, q, p], [b, p, q]].into_iter().for_each(|t| s.tri(t, 0));
+        s
+    };
+    // a prism of height 2, its ends fans round the corner on the z axis, its first
+    let prism = |section: &[[f64; 2]]| {
+        let (n, mut s) = (section.len(), Soup::default());
+        let at = |i: usize, z: f64| [section[i % n][0], section[i % n][1], z];
+        for i in 0..n {
+            s.tri([at(i, 0.0), at(i + 1, 0.0), at(i + 1, 2.0)], 0);
+            s.tri([at(i, 0.0), at(i + 1, 2.0), at(i, 2.0)], 0);
+        }
+        for i in 1..n - 1 {
+            s.tri([at(0, 2.0), at(i, 2.0), at(i + 1, 2.0)], 0);
+            s.tri([at(0, 0.0), at(i + 1, 0.0), at(i, 0.0)], 0);
+        }
+        s
+    };
+    let boxed = cube_soup([0.0; 3], 2.0, 0, &[]);
+    let l = prism(&[[0.0, 0.0], [0.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0], [1.0, 0.0]]);
+    let wedge = prism(&[[0.0, 0.0], [1.4, -0.5], [1.5, 1.5], [-0.5, 1.4]]);
+    let (out, inside) = (tetrahedron([2.5, 1.0, 1.0], [1.7, 1.4, 1.0]), tetrahedron([0.5, 0.1, 1.0], [0.1, 0.42, 1.0]));
+    for (name, a, b, [va, vb], cavity) in [
+        ("through the far side", &boxed, &out, [8.0, 0.6], false),
+        ("inside", &boxed, &inside, [8.0, 0.2 / 3.0], true),
+        ("in a notch", &l, &wedge, [6.0, 5.7], false),
+    ] {
+        for turned in [[false, false], [false, true], [true, false], [true, true]] {
+            let name = format!("{name}, inside out {turned:?}");
+            let [a, b] = [a, b].map(Clone::clone);
+            let (a, b) = (if turned[0] { a.flipped() } else { a }, if turned[1] { b.flipped() } else { b });
+            let (mut soup, mut of) = (a.clone(), vec![0; a.count()]);
+            soup.extend(&b);
+            // (given one way and the other, the one inside is the other's cavity)
+            let one = cavity && turned[0] != turned[1];
+            of.extend(vec![usize::from(!one); b.count()]);
+            let told = brep::bodies(&soup.mesh());
+            assert_eq!((told.count, told.refused, told.of), (if one { 1 } else { 2 }, None, of), "{name}");
+            let (soup, surfaces) = by_planes(soup);
+            let solid = built(&soup, &surfaces).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(solid.bodies, told.count, "{name}");
+            assert_volume(&solid, if one { va - vb } else { va + vb }, 1e-9);
+        }
+    }
+}
+
+/// A body given twice, the second a rounding off the first so that no facet repeats another bit for bit, is no two
+/// bodies in one place: refused, the facets on others counted. So it is moved along any axis, or so far that half its
+/// corners are not welded to the first's; given inside out; three times; and beside another body.
+#[test]
+fn a_body_given_twice_a_rounding_apart_is_refused() {
+    let cube = |by: V3| cube_soup(by, 1.0, 0, &[]);
+    let (x, diagonal) = ([1e-9, 0.0, 0.0], [1e-9; 3]);
+    let cases = [
+        ("along x", vec![cube(x)], 12),
+        ("along y", vec![cube([0.0, 1e-9, 0.0])], 12),
+        ("along z", vec![cube([0.0, 0.0, 1e-9])], 12),
+        ("along the diagonal", vec![cube(diagonal)], 12),
+        ("half welded", vec![cube([6e-7, 0.0, 0.0])], 2),
+        ("inside out", vec![cube(x).flipped()], 12),
+        ("three times", vec![cube(x), cube(diagonal)], 24),
+        ("beside another", vec![cube([3.0, 0.0, 0.0]), cube(x)], 12),
+    ];
+    for (name, others, on) in cases {
+        let mut soup = cube([0.0; 3]);
+        others.iter().for_each(|o| soup.extend(o));
+        let refused = brep::check(&soup.mesh()).expect_err(name);
+        assert!(refused.contains("two bodies have facets in one place"), "{name}: {refused}");
+        assert!(refused.contains(&format!(" {on} facets lying on another")), "{name}: {refused}");
+    }
+    // bit for bit it is left out
+    let mut twice = cube([0.0; 3]);
+    twice.extend(&cube([0.0; 3]));
+    assert_eq!((twice.mesh().repeated, brep::check(&twice.mesh())), (12, Ok(brep::Solidity { bodies: 1 })));
+}
+
 /// Two double pyramids on one triangle share its three edges, and no edge joins a skin of either to the other of its
 /// own: only the order round an edge can tell whose each is. Laid on each other and meshed a little through, they are
 /// told apart, each its own facets; but one inside the other and the two through each other are one mesh, the same four
