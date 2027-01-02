@@ -2,6 +2,7 @@
 //! their planes, its top two facet faces. The defect names parts as the checks name them for that kind.
 
 use super::super::super::brep::{self, Blame, Brep};
+use super::super::super::geom::{norm, sub};
 use super::super::super::mesh::Mesh;
 use super::super::super::painting::{Group, Painted};
 use super::super::super::surface::Surface;
@@ -289,6 +290,27 @@ fn a_border_that_turns_back_has_a_vertex_there() {
         // through the points near each other an edge may bend, within the tolerance
         let lines = b.edges.iter().filter(|e| matches!(e.curve, brep::EdgeCurve::Line { .. })).count();
         assert!(lines >= 12 && (near_points || lines == b.edges.len()), "{turns}: {lines} lines");
+    }
+}
+
+/// A border that runs ten tolerances out from its end, back to half a tolerance beside it, and on over the same ground: one
+/// edge, as a vertex there would stand on its end. One that comes back to five has its two vertices. Both solids are valid,
+/// no vertex within the tolerance of another.
+#[test]
+fn a_border_that_turns_back_beside_its_end_is_one_edge() {
+    let (one, other) = ([[4, 8, 9], [4, 9, 6], [9, 7, 6]], [[4, 5, 8], [5, 7, 8], [8, 7, 9]]);
+    let tol = box_with_border(&[[6.0, 4.0, 10.0], [4.0, 6.0, 10.0]], &one, &other).tolerance;
+    // a point of the top by its way along the border and off it, in tolerances
+    let at = |along: f64, off: f64| [(along + off) * tol * 0.5_f64.sqrt(), (along - off) * tol * 0.5_f64.sqrt(), 10.0];
+    for (back, turns) in [(0.5, 0), (5.0, 2)] {
+        let b = box_with_border(&[at(10.0, 0.3), at(back, -0.3)], &one, &other);
+        assert!((b.tolerance - tol).abs() < 1e-9 * tol, "{} {tol}", b.tolerance);
+        assert_eq!((b.faces.len(), b.vertices.len(), b.edges.len()), (7, 8 + turns, 13 + turns), "back to {back}");
+        let j = judge(&b, &Watch::none()).expect("a verdict");
+        assert!(j.valid, "back to {back}: {}", j.line);
+        for (i, v) in b.vertices.iter().enumerate() {
+            assert!(b.vertices[..i].iter().all(|w| norm(sub(*v, *w)) > b.tolerance), "back to {back}: vertex {i} beside another");
+        }
     }
 }
 

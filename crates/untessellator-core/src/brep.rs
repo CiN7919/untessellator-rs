@@ -13,6 +13,7 @@ use super::measurements::Verdict;
 use super::mesh::Mesh;
 use super::nurbs::{MAX_DEGREE, Nurbs, basis, eval};
 use super::painting::Painted;
+use super::solid::surfaces::segment_distance;
 use super::surface::{Kind, Surface};
 use super::watch::{ASK_EVERY, Charge, Error, Stage, Watch, map_bytes, vec_bytes};
 use std::borrow::Cow;
@@ -435,21 +436,96 @@ fn strides(p: &[V3], tol: f64, watch: &Watch) -> Vec<usize> {
     at
 }
 
+/// Whether the points of `way`, one after another, lie within `tol` of the line through the points `on`, none before the one
+/// before it.
+fn runs_along(way: impl Iterator<Item = V3>, on: &[V3], tol: f64, watch: &Watch) -> bool {
+    let mut from = 0;
+    watch.watched(way).all(|x| {
+        while let Some(&[a, b]) = on.get(from..from + 2) {
+            if segment_distance(x, a, b) <= tol {
+                return true;
+            }
+            if watch.ticks(1) {
+                return false;
+            }
+            from += 1;
+        }
+        false
+    })
+}
+
+/// The way `at` through the points `p` ([`strides`]) without its folds: where it turns back, and back again beside where it
+/// turned before, or began, and then passes over the same ground. The vertices of the two turns would stand on each other, so
+/// the way runs straight on from the first: what it leaves out lies within `tol` of it. A fold of another shape stays, its
+/// vertices beside each other as the mesh has them. One at most is left out at each turn, so that no stretch is run along
+/// again and again.
+fn unfold(p: &[V3], at: &[usize], tol: f64, watch: &Watch) -> Vec<usize> {
+    let point = |i: &usize| p[*i];
+    let beside = |i: usize, j: usize| norm(sub(p[i], p[j])) <= tol;
+    let mut out: Vec<usize> = Vec::with_capacity(at.len());
+    // where in `out` the way begins, and each of its turns
+    let mut ends: Vec<usize> = Vec::new();
+    for (k, &i) in watch.watched(at.iter().enumerate()) {
+        let runs_on = at.get(k + 1).zip(out.last()).is_some_and(|(&next, &last)| !back(p[last], p[i], p[next]));
+        out.push(i);
+        if runs_on {
+            continue;
+        }
+        if let [.., a, b, c] = ends[..]
+            && beside(out[a], out[c])
+            // where the way on leaves the turn they have in common
+            && let Some(next) = watch.watched(c + 1..out.len()).find(|&n| !beside(out[a], out[n]))
+        {
+            let on: Vec<V3> = std::iter::once(p[out[a]]).chain(watch.watched(&out[next..]).map(point)).collect();
+            if runs_along(out[a..=b].iter().map(point), &on, tol, watch) && runs_along(out[b..=c].iter().rev().map(point), &on, tol, watch) {
+                out.drain(a + 1..next);
+                ends.truncate(ends.len() - 2);
+            }
+        }
+        ends.push(out.len() - 1);
+    }
+    out
+}
+
+/// The points of the way through `p` that stay where it turns back, by their places: [`strides`], without the folds
+/// ([`unfold`]), twice from either end on, as one left out may bring out another.
+fn steps(p: &[V3], tol: f64, watch: &Watch) -> Vec<usize> {
+    let mut at = strides(p, tol, watch);
+    if watch.watched(at.windows(3)).filter(|w| back(p[w[0]], p[w[1]], p[w[2]])).nth(1).is_some() {
+        for _ in 0..4 {
+            at = unfold(p, &at, tol, watch);
+            at.reverse();
+        }
+    }
+    at
+}
+
+/// Whether the way through the points `p`, `at` its steps ([`steps`]), comes round to its first point with fewer than three
+/// apart on it: a loop no more than some two steps across, or a needle as thin. By its steps it would run to a point and
+/// back along one line, or nowhere.
+fn collapses(p: &[V3], at: &[usize]) -> bool {
+    p.first() == p.last() && at.len() < 4
+}
+
 /// Whether a way turns by more than a right angle at `b`, coming from `a` and going on to `c`.
 fn back(a: V3, b: V3, c: V3) -> bool {
     dot(sub(b, a), sub(c, b)) < 0.0
 }
 
-/// Where the way through the points `p` turns back ([`back`]), taken in steps longer than `tol` ([`strides`]), by their
-/// places in `p`: none at its ends, but where it runs `round` to its first point again, which may be one (as place 0).
+/// Where the way through the points `p` turns back ([`back`]), taken in steps longer than `tol` ([`steps`]), by their
+/// places in `p`: none at its ends, but where it runs `round` to its first point again, which may be one (as place 0). None
+/// round a loop too small for its steps ([`collapses`]).
 ///
 /// Where a tube touches a cylinder, the facets along the line they touch in lie on both, and the border may step from one
 /// row of them back to the one beside it. One smooth curve through such a step turns back too, which a reader refuses:
 /// the border has a vertex there, and an edge on either side. A step back within `tol` has none, as its vertices would
-/// stand on each other: the edge runs on past it ([`steady`]).
+/// stand on each other: the edge runs on past it ([`steady`]), and past a longer one that ends beside another turn.
 fn turns(p: &[V3], round: bool, tol: f64, watch: &Watch) -> Vec<usize> {
-    let at = strides(p, tol, watch);
+    let at = steps(p, tol, watch);
     let mut out = Vec::new();
+    if collapses(p, &at) {
+        return out;
+    }
     if round
         && let [first, second, .., before, _] = at[..]
         && back(p[before], p[first], p[second])
@@ -461,14 +537,17 @@ fn turns(p: &[V3], round: bool, tol: f64, watch: &Watch) -> Vec<usize> {
 }
 
 /// The points an edge through `p` is drawn by: all of them, or where the way through them turns back those it has in
-/// steps longer than `tol` ([`strides`]). A curve through the others would turn back on itself there; each of them lies
-/// within `tol` of one that stays.
+/// steps longer than `tol` ([`steps`]). A curve through the others would turn back on itself there; each of them lies
+/// within `tol` of one that stays, or is left out with a fold. All of them, too, round a loop too small for its steps
+/// ([`collapses`]).
 fn steady<'a>(p: &'a [V3], tol: f64, watch: &Watch) -> Cow<'a, [V3]> {
     if watch.watched(p.windows(3)).any(|w| back(w[0], w[1], w[2])) {
-        Cow::Owned(strides(p, tol, watch).into_iter().filter_map(|i| p.get(i).copied()).collect())
-    } else {
-        Cow::Borrowed(p)
+        let at = steps(p, tol, watch);
+        if !collapses(p, &at) {
+            return Cow::Owned(at.into_iter().filter_map(|i| p.get(i).copied()).collect());
+        }
     }
+    Cow::Borrowed(p)
 }
 
 /// The curve two faces' surfaces are known to meet in ([`Curve::meeting`]): fitted ones only.
@@ -1394,7 +1473,12 @@ fn lay_out<'a>(
                 }
             }
             match (geo[fa], geo[fb], k) {
-                _ if one => {}
+                // on one surface the mesh's own points do, but for a step back
+                _ if one => {
+                    if let Cow::Owned(q) = steady(&p, tol, watch) {
+                        p = q;
+                    }
+                }
                 (_, _, Some(k)) => {
                     for q in watch.watched(p.get_mut(1..last).unwrap_or_default()) {
                         *q = k.project(*q);
@@ -3862,6 +3946,14 @@ mod tests {
 
     const TOL: f64 = 1e-4;
 
+    /// Numbers from 0 to 1, the same ones for a seed.
+    fn random(mut seed: u32) -> impl FnMut() -> f64 {
+        move || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            f64::from(seed >> 16 & 0x7fff) / f64::from(0x7fff)
+        }
+    }
+
     /// Fitted surfaces as the layout asks them.
     fn fitted(s: &[Surface]) -> Vec<On<'static>> {
         s.iter().map(|&s| On::Fitted(s)).collect()
@@ -4301,15 +4393,13 @@ mod tests {
 
     /// Ways that run to and fro in steps of up to 1.6 tolerances, and two that run out in short steps and come back in a long
     /// one: cut where they turn back, as the layout cuts them, each stretch is longer than the tolerance, the points that
-    /// stay in it turn back nowhere, and each one left out lies within the tolerance of one that stays.
+    /// stay in it turn back nowhere, and each one left out lies within the tolerance of one that stays, or beside the way where
+    /// a fold is. Loops of a few points, most of them within two tolerances, too: one left whole keeps three points apart, or
+    /// all it has.
     #[test]
     fn a_way_cut_at_its_turns_runs_on_without_one() {
         let none = Watch::none();
-        let mut seed = 1_u32;
-        let mut step = || {
-            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-            f64::from(seed >> 16 & 0x7fff) / f64::from(0x7fff)
-        };
+        let mut step = random(1);
         let mut ways: Vec<Vec<V3>> = [vec![0.0, 0.9, 1.8, 2.7, 3.6, 0.3], vec![9.0, 0.0, 0.9, 1.8, 2.7, 3.6, 4.5, -3.0]]
             .map(|xs| xs.iter().map(|&x: &f64| [x * TOL, 0.0, 0.0]).collect())
             .to_vec();
@@ -4322,30 +4412,52 @@ mod tests {
             }
             ways.push(way);
         }
-        let (mut cut, mut left_out) = (0, 0);
-        for p in &ways {
-            let (mut from, mut ends_at) = (0, vec![p.len() - 1]);
+        for k in 0..2000 {
+            let (points, wide) = (3 + k % 4, TOL * (0.3 + 3.0 * step()));
+            let mut way: Vec<V3> = (0..points).map(|_| [wide * step(), wide * step(), 0.1 * wide * step()]).collect();
+            way.push(way[0]);
+            ways.push(way);
+        }
+        let near = |a: V3, b: V3| norm(sub(a, b)) <= TOL;
+        let beside = |q: V3, way: &[V3]| way.windows(2).any(|w| segment_distance(q, w[0], w[1]) <= 3.0 * TOL);
+        let (mut cut, mut left_out, mut whole, mut unfolded) = (0, 0, 0, 0);
+        for mut p in ways {
+            let (mut from, mut ends_at, mut round) = (0, vec![p.len() - 1], p[0] == p[p.len() - 1]);
             while let Some(&to) = ends_at.last() {
                 let piece = &p[from..=to];
-                let cuts = turns(piece, false, TOL, &none);
+                let cuts = turns(piece, round, TOL, &none);
                 if !cuts.is_empty() {
+                    if std::mem::take(&mut round) {
+                        p.pop();
+                        p.rotate_left(cuts[0]);
+                        p.push(p[0]);
+                        continue;
+                    }
                     ends_at.extend(cuts.iter().rev().map(|i| from + i));
                     cut += cuts.len();
                     continue;
                 }
                 let stay = steady(piece, TOL, &none);
-                let long: f64 = stay.windows(2).map(|w| norm(sub(w[1], w[0]))).sum();
-                assert!(long > TOL || to - from == p.len() - 1, "{piece:?}: its ends stand on each other");
                 left_out += piece.len() - stay.len();
-                assert!(!stay.windows(3).any(|w| back(w[0], w[1], w[2])), "{stay:?} turns back");
-                for q in piece {
-                    assert!(stay.iter().any(|&k| norm(sub(k, *q)) <= TOL), "{q:?} of {piece:?} is far from {stay:?}");
+                if piece[0] == piece[piece.len() - 1] && stay.len() == piece.len() {
+                    whole += 1;
+                } else {
+                    let long: f64 = stay.windows(2).map(|w| norm(sub(w[1], w[0]))).sum();
+                    assert!(long > TOL || to - from == p.len() - 1, "{piece:?}: its ends stand on each other");
+                    assert!(!stay.windows(3).any(|w| back(w[0], w[1], w[2])), "{stay:?} turns back");
+                    assert!(stay[0] != stay[stay.len() - 1] || stay.len() > 3, "{piece:?} is a loop of {} points", stay.len() - 1);
                 }
+                let folds = steps(piece, TOL, &none).len() < strides(piece, TOL, &none).len();
+                for &q in piece {
+                    assert!(stay.iter().any(|&k| near(k, q)) || folds && beside(q, &stay), "{q:?} of {piece:?} is far from {stay:?}");
+                }
+                unfolded += usize::from(folds);
                 ends_at.pop();
                 from = to;
             }
         }
         assert!(cut > 1000 && left_out > 10_000, "{cut} turns, {left_out} points left out");
+        assert!(whole > 500 && unfolded > 100, "{whole} loops left whole, {unfolded} edges without a fold");
     }
 
     /// A step back of half the tolerance on a patch: the edge bends as its face does, held to a small share of the
@@ -4379,6 +4491,90 @@ mod tests {
         // a square corner is no turn back
         let square: Vec<V3> = [[0.0, 0.0], [9.0, 0.0], [9.0, 9.0], [0.0, 9.0], [0.0, 0.0]].map(|[x, y]| [x * TOL, y * TOL, 0.0]).to_vec();
         assert!(turns(&square, true, TOL, &Watch::none()).is_empty());
+    }
+
+    /// A way that turns back beside another turn of it, or beside an end, and passes over the same ground again: no vertex
+    /// there, nor at the turn between, and an edge that runs straight on. Of a fold that goes farther than the way on, or
+    /// beside it, the vertices stay.
+    #[test]
+    fn a_way_that_turns_beside_another_turn_runs_straight_on() {
+        let way = |x: &[f64]| -> Vec<V3> { x.iter().enumerate().map(|(k, x)| [x * TOL, 0.2 * TOL * (k % 2) as f64, 0.0]).collect() };
+        let fine: Vec<f64> = (0..=10).chain((1..10).rev()).chain([0]).chain(1..=20).map(|x| 1.5 * f64::from(x)).collect();
+        let cases: [(&[f64], &[usize]); 8] = [
+            (&[0.0, 10.0, 0.5, 20.0], &[]),
+            (&fine, &[]),
+            (&[0.0, 10.0, 0.5, 20.0, 0.3, 30.0], &[]),
+            (&[0.0, 10.0, 0.5, 20.0, 0.6, 20.5], &[]),
+            (&[0.0, 10.0, 5.0, 10.5, 3.0], &[1]),
+            (&[0.0, 10.0, 5.0, 20.0], &[1, 2]),
+            (&[0.0, 10.0, 0.5, 5.0], &[1, 2]),
+            (&[0.0, -10.0, 0.5, 20.0], &[1]),
+        ];
+        let none = Watch::none();
+        for (x, cuts) in cases {
+            let (p, n) = (way(x), x.len() - 1);
+            let back: Vec<V3> = p.iter().rev().copied().collect();
+            assert_eq!(turns(&p, false, TOL, &none), cuts, "{x:?}");
+            if x.len() != 5 {
+                assert_eq!(turns(&back, false, TOL, &none), cuts.iter().rev().map(|i| n - i).collect::<Vec<_>>(), "{x:?} from its end");
+            }
+            if cuts.is_empty() {
+                let stay = steady(&p, TOL, &none);
+                assert_eq!((stay[0], stay[stay.len() - 1]), (p[0], p[n]), "{x:?}");
+                assert!(stay.windows(2).all(|w| w[1][0] > w[0][0]), "{x:?}: {stay:?}");
+            }
+        }
+        // beside the way on, not over it
+        let p = [[0.0, 0.0], [10.0, 4.0], [0.5, 0.0], [20.0, 0.0]].map(|[x, y]| [x * TOL, y * TOL, 0.0]);
+        assert_eq!(turns(&p, false, TOL, &none), [1, 2]);
+    }
+
+    /// Ways to and fro along one line, their turns at a dozen places, so that many lie beside each other or beside an end. With
+    /// one turn between them two vertices do so only where that turn goes farther than the way before them and the way after:
+    /// there the border itself runs out and back again.
+    #[test]
+    fn a_way_to_and_fro_has_vertices_beside_each_other_only_at_a_spur() {
+        let none = Watch::none();
+        let mut step = random(7);
+        let near = |a: V3, b: V3| norm(sub(a, b)) <= TOL;
+        // how many pairs of them lie beside each other
+        let pairs = |x: &[V3]| (0..x.len()).map(|i| x[..i].iter().filter(|&&y| near(x[i], y)).count()).sum::<usize>();
+        let (mut before, mut after) = (0, 0);
+        for _ in 0..4000 {
+            let turn: [f64; 8] = std::array::from_fn(|_| (3.0 * (12.0 * step()).floor() + 0.6 * step()) * TOL);
+            let mut p = Vec::new();
+            for w in turn.windows(2) {
+                let n = ((w[1] - w[0]).abs() / TOL * (0.3 + step())).ceil().max(1.0);
+                p.extend((0..n as usize).map(|k| [w[0] + (w[1] - w[0]) * k as f64 / n, 0.3 * TOL * step(), 0.0]));
+            }
+            p.push([turn[7], 0.0, 0.0]);
+            let vertices = |cuts: &[usize]| -> Vec<V3> { [0].iter().chain(cuts).chain(&[p.len() - 1]).map(|&i| p[i]).collect() };
+            let at = strides(&p, TOL, &none);
+            let all: Vec<usize> = at.windows(3).filter(|w| back(p[w[0]], p[w[1]], p[w[2]])).map(|w| w[1]).collect();
+            let x = vertices(&turns(&p, false, TOL, &none));
+            before += pairs(&vertices(&all));
+            after += pairs(&x);
+            for (i, w) in x.windows(3).enumerate().filter(|(_, w)| near(w[0], w[2])) {
+                let out = w[1][0] - w[0][0];
+                let covers = |y: &V3| (y[0] - w[0][0]) * out.signum() >= out.abs();
+                let beside = [i.checked_sub(1).and_then(|h| x.get(h)), x.get(i + 3)];
+                assert!(!beside.into_iter().flatten().any(covers), "{turn:?}: {x:?}");
+            }
+        }
+        assert!(before > 3000 && after < before * 2 / 3, "{before} pairs of turns or ends beside each other, {after} of vertices");
+    }
+
+    /// A loop within the tolerance across, one of up to two, where two points of it alone lie apart, and a needle: none has a
+    /// cut, and its edge runs through all its points. One of three points apart has its cuts, as before.
+    #[test]
+    fn a_loop_too_small_for_its_steps_is_left_as_it_is() {
+        for round in [true, false] {
+            for (size, high, cuts) in [(0.8, 0.5, false), (1.3, 0.8, false), (10.0, 0.8, false), (1.3, 1.2, true)] {
+                let p: Vec<V3> = [[0.0, 0.0], [size, 0.0], [0.1, high], [0.0, 0.0]].map(|[x, y]| [x * TOL, y * TOL, 0.0]).to_vec();
+                assert_eq!(!turns(&p, round, TOL, &Watch::none()).is_empty(), cuts, "{size} by {high}");
+                assert_eq!(steady(&p, TOL, &Watch::none())[..], p[..], "{size} by {high}");
+            }
+        }
     }
 
     /// An arc of the unit circle made from its points runs from the first point to the last the way they go, round
