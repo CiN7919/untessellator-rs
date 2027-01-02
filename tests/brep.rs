@@ -4568,6 +4568,42 @@ fn a_solid_with_edges_shorter_than_its_tolerance_states_a_finer_one() {
     }
 }
 
+/// A round boss lower than the solid's tolerance, on a disc: its wall is a band between two whole circles, which start as near
+/// each other as the wall is high. The solid is valid stating a tolerance under that, with every face it was painted with,
+/// wherever the circles start; its volume is the mesh's own.
+#[test]
+fn a_round_boss_lower_than_the_tolerance_is_kept() {
+    let (n, tol) = (64, 0.05);
+    for height in [0.2 * tol, 0.5 * tol, 0.8 * tol] {
+        let profile = [(0.0, 0.0), (14.0, 0.0), (14.0, 3.0), (4.0, 3.0), (4.0, 3.0 + height), (0.0, 3.0 + height)];
+        let soup = revolve(&profile, n, false, &|k, _| k);
+        for from in [0, 1, n / 3] {
+            // the mesh's facets given from another one on: its circles start elsewhere
+            let facets: Vec<[f64; 9]> = soup.p.as_chunks::<9>().0.to_vec();
+            let turned = |k: usize| (k + from * 7) % facets.len();
+            let p: Vec<f64> = (0..facets.len()).flat_map(|k| facets[turned(k)]).collect();
+            let labels: Vec<usize> = (0..facets.len()).map(|k| soup.labels[turned(k)]).collect();
+            let mut m = Mesh::new(p).unwrap();
+            m.set_tolerance(tol).unwrap();
+            let axis = [0.0, 0.0, 1.0];
+            let flat = |z: f64, up: f64| Some(Surface::Plane { origin: [0.0, 0.0, z], normal: [0.0, 0.0, up] });
+            let round = |radius: f64| Some(Surface::Cylinder { axis, point: [0.0; 3], radius });
+            let surfaces = [flat(0.0, -1.0), round(14.0), flat(3.0, 1.0), round(4.0), flat(3.0 + height, 1.0)];
+            let painted = hand(&labels, &surfaces);
+            let plain = brep::build(&m, &painted).unwrap();
+            assert!(!judged(&plain).valid, "{height} high, from {from}");
+            let check = brep::Check::new(brep::CHECK_BUDGET, "8");
+            let (b, c) = brep::build_checked(&m, &painted, &check, &Watch::none()).unwrap();
+            assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (1, 0, brep::Ended::Clean, true), "{height} high, from {from}");
+            assert_eq!((b.surface_faces(), b.facet_faces()), (5, 0), "{height} high, from {from}");
+            assert!(b.tolerance < height, "{}", b.tolerance);
+            let volume = measured(&step::write(&b, "boss"), "boss", 5);
+            let whole = std::f64::consts::PI * (14.0 * 14.0 * 3.0 + 16.0 * height);
+            assert!((volume - whole).abs() <= 1e-6 * whole, "{volume}, by hand {whole}");
+        }
+    }
+}
+
 /// A finer tolerance that does not make the solid valid is not kept: the check goes on as without it, and the solid
 /// has the tolerance it was built with. One with no edge that short is judged once a round.
 #[test]

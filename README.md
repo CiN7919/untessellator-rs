@@ -318,8 +318,8 @@ kinds only noted, a volume not measured and loops not judged are said as before 
 The B-rep check (`pipeline::solid_checked`, `brep::build_checked`, step 8; the command line's default with `--solid`,
 the web page's too) builds the solid and judges it in memory, as its STEP file would read back
 (`solid::judge`: the same seams, and each number rounded as the file writes it). One refused that has edges shorter than
-its tolerance (which is the mesh's: a coarse mesh of a large part gives a wide one) is judged once more stating a
-tolerance just under the shortest, and is kept so if valid. Otherwise the check gives up to facets the faces the failing
+its tolerance (which is the mesh's: a coarse mesh of a large part gives a wide one), or a round wall lower than it, is
+judged once more stating a tolerance just under the shortest, and is kept so if valid. Otherwise the check gives up to facets the faces the failing
 defects are blamed on (`solid::judge::blame`: the faces a defect names, else those at its edges and vertices), and builds it
 again, round by round (8.1, 8.2, ...). Each round gives up, for each blame, the weakest face there: doubtful first,
 then the least mesh area. It ends when the solid is valid, when nothing blamed is left to give up, or when the next face
