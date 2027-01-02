@@ -311,6 +311,13 @@ pub fn chord_sag(s: &Surface, a: V3, b: V3, rounding: f64) -> f64 {
     r - (r * r - half * half).sqrt()
 }
 
+/// Half the angle (radians) the chord from `a` to `b` spans of the curve it sags `sag` from: its half length over the
+/// curve's radius, the radius from the sag (r = (h^2 + g^2) / 2g). No sag: 0.
+pub(crate) fn half_turn(a: V3, b: V3, sag: f64) -> f64 {
+    let half = 0.5 * norm(sub(b, a));
+    if sag > 0.0 && half > 0.0 { (half / ((half * half + sag * sag) / (2.0 * sag))).min(1.0).asin() } else { 0.0 }
+}
+
 /// Facet `t` lies along `s` by its face distance (face_distances): each of its edges' midpoints within what `face`
 /// allows it past `tol` (FaceTol: the chord's own sag, or a set distance), as a facet's midpoints lie no farther off a
 /// plane than its corners; by its chords, it also faces as the surface does at its centre, to within half the angle
@@ -329,13 +336,7 @@ pub(crate) fn lies_along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: Fac
             FaceTol::Within(f) => f.max(tol),
             FaceTol::Chord | FaceTol::ChordAtLeast(_) => {
                 let sag = chord_sag(s, a, b, mesh.rounding);
-                // half the angle the chord spans of its curve: its half length over the curve's radius, the radius
-                // from the sag (r = (h^2 + g^2) / 2g)
-                let half = 0.5 * norm(sub(b, a));
-                if sag > 0.0 && half > 0.0 {
-                    let r = (half * half + sag * sag) / (2.0 * sag);
-                    span = span.max((half / r).min(1.0).asin());
-                }
+                span = span.max(half_turn(a, b, sag));
                 let chord = tol + CHORD_SAG_MARGIN * sag;
                 if let FaceTol::ChordAtLeast(f) = face { chord.max(f) } else { chord }
             }

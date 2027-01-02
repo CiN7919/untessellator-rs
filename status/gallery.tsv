@@ -1,6 +1,6 @@
 # What `untessellator --solid` makes of the gallery's parts (those whose original faces are all analytic).
 # Written by ci/status.sh --update; the columns are explained in tests/gallery/status.rs.
-# 288 parts: 273 clean, 4 warning, 2 invalid, 4 error, 5 skipped; 10500 of 10837 original faces whole; 112 given up, in 24 parts
+# 288 parts: 274 clean, 4 warning, 2 invalid, 3 error, 5 skipped; 10523 of 10860 original faces whole; 112 given up, in 24 parts
 part	step	faces	comment
 00000022_002	clean	6/6	-
 00000034_014	clean	42/42	-
@@ -115,7 +115,7 @@ part	step	faces	comment
 00003964_001	clean	27/27	-
 00003971_006	clean	15/15	-
 00003994_029	clean	36/36	-
-00004002_001	clean	30/30	-
+00004002_001	clean	31/31	-
 00004020_016	clean	23/25	2 given up (3.11%)
 00004062_001	clean	5/6	-
 00004300_012	clean	34/36	-
@@ -140,7 +140,7 @@ part	step	faces	comment
 00004684_000	clean	30/31	1 given up (0.03%)
 00004691_005	clean	56/56	-
 00004747_000	clean	10/10	-
-00004757_003	clean	24/24	-
+00004757_003	clean	26/26	-
 00004787_033	clean	8/8	-
 00004811_057	clean	39/39	-
 00004843_089	clean	10/10	-
@@ -240,7 +240,7 @@ part	step	faces	comment
 00008313_000	clean	45/45	-
 00008335_005	invalid	5/5	loop-direction
 00008339_009	clean	6/6	-
-00008408_000	error	-	refused
+00008408_000	clean	20/20	-
 00008564_003	clean	45/45	-
 00008681_002	clean	7/7	-
 00008688_009	clean	43/45	-

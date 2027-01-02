@@ -2,7 +2,7 @@
 // Synthetic curves and meshes only, built here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { once, readMesh, regionBorders, solve, choose, harmonicCount, spectrum, wiggle, edgeBetween, HARM_TOL } from './seam.js';
+import { once, readMesh, regionBorders, solve, choose, harmonicCount, spectrum, wiggle, edgeBetween, edgeFacets, HARM_TOL } from './seam.js';
 
 // a reproducible stream of numbers in [0, 1)
 const random = (seed) => () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -49,6 +49,60 @@ test('a facet given again is left out, whichever corner it starts at; its back s
   assert.equal(again.repeated, 4);
   assert.deepEqual([...again.pos], [...plain]);
   assert.equal(once(new Float32Array(0)).repeated, 0);
+});
+test('a facet two bodies own stays, one of a body given twice does not', () => {
+  // tetrahedra on one facet, as the module's own test has them (mesh.rs, a_facet_two_bodies_own_stays)
+  const O = [0, 0, 0], X = [1, 0, 0], Y = [0, 1, 0];
+  const on = (h) => [[O, Y, X], [O, X, [0, 0, h]], [O, [0, 0, h], Y], [X, Y, [0, 0, h]]];
+  const count = (...bodies) => { const r = once(new Float32Array(bodies.flat(3))); return [r.pos.length / 9, r.repeated]; };
+  assert.deepEqual(count(on(1), on(2)), [8, 0]);
+  assert.deepEqual(count(on(1), on(2), on(3)), [12, 0]);
+  assert.deepEqual(count(on(1), on(2), on(2)), [8, 4]);
+  assert.deepEqual(count(on(1), on(1)), [4, 4]);
+  assert.deepEqual(count(on(1), on(1).slice(0, 1)), [4, 1]);
+  assert.deepEqual(count(on(1), on(1).slice(0, 3)), [4, 3]);
+  // what touches such a wall is told by itself: a body given twice along its side, and a facet beside it given again
+  const P = [0.5, -1, 0], Q = [0.5, -0.5, 1], beside = [[X, P, O], [X, O, Q], [X, Q, P], [O, P, Q]];
+  assert.deepEqual(count(on(1), on(2), beside, beside), [12, 4]);
+  for (let t = 1; t < 4; t++) assert.deepEqual(count(on(1), [on(1)[t]], on(2)), [8, 1]);
+});
+// two boxes of heights 1 and 2 on one base of n x n squares, each facet of it in the file once for either box: the corners
+// as read, and each facet's region (the sides of the two numbered apart, the base 0 and 6)
+function sharedBase(n) {
+  const pos = [], owner = [];
+  const wall = (region, at) => {
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const q = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+      for (const t of [[0, 1, 2], [0, 2, 3]]) { pos.push(...t.flatMap((k) => q[k])); owner.push(region); }
+    }
+  };
+  [1, 2].forEach((h, b) => {
+    wall(6 * b, (i, j) => [j, i, 0]);
+    wall(6 * b + 1, (i, j) => [i, j, h]);
+    wall(6 * b + 2, (i, j) => [i, 0, h * j / n]);
+    wall(6 * b + 3, (i, j) => [n - i, n, h * j / n]);
+    wall(6 * b + 4, (i, j) => [0, n - i, h * j / n]);
+    wall(6 * b + 5, (i, j) => [n, i, h * j / n]);
+  });
+  return { pos: new Float32Array(pos), owner };
+}
+test('a seam runs over a wall two bodies own as over any other', () => {
+  const n = 6, { pos, owner } = sharedBase(n), { pos: kept, repeated } = once(pos), M = readMesh(kept);
+  assert.equal(repeated, 0);
+  const vertex = (x, y) => vertexAt(M, [x, y, 0]);
+  const inside = edgeBetween(M, vertex(2, 3), vertex(3, 3)), rim = edgeBetween(M, vertex(2, 0), vertex(3, 0));
+  assert.deepEqual([M.ecount[inside], M.crease[inside], M.fold[inside]], [2, 0, 0]);
+  assert.equal(M.crease[rim], 1);
+  // the line goes on across the wall to its rim, and its edges part the facets of either body
+  const [line] = solve(M, { lines: [{ id: 1, bases: [{ e: inside }] }] });
+  assert.equal(line.edges.filter((e) => e >= 0).length, n);
+  for (const e of line.edges) assert.equal(edgeFacets(M, e).facets.length, 4);
+  // the regions' borders: each box's twelve edges, and none inside the base
+  const seg = regionBorders(M, owner, -1);
+  const within = (k) => seg[k] > 0 && seg[k] < n;
+  for (let i = 0; i < seg.length; i += 6) {
+    assert.ok(!(seg[i + 2] === 0 && seg[i + 5] === 0 && (within(i) || within(i + 3)) && (within(i + 1) || within(i + 4))), `${seg.slice(i, i + 6)}`);
+  }
 });
 test('a straight line needs no harmonics', () => {
   assert.equal(count(line), 0);
@@ -281,4 +335,9 @@ test('the regions\' borders: edges between unlike regions and a region\'s rim, e
   assert.equal(two.filter((x) => x === '1,0,0 1,1,0').length, 1);
   // the middle square alone painted: its four sides, not the unpainted facets' rim
   assert.deepEqual(at([NONE, NONE, 5, 5, NONE, NONE]), ['1,0,0 1,1,0', '1,0,0 2,0,0', '1,1,0 2,1,0', '2,0,0 2,1,0']);
+  // three facets on one edge, two running it one way: none painted, no border; all in one region, their rims alone; one
+  // of them in a region of its own, the edge too
+  const fan = readMesh(new Float32Array([[0, 1, 0], [0, -1, 0], [0, 0, 1]].flatMap((p, i) => (i ? [1, 0, 0, 0, 0, 0, ...p] : [0, 0, 0, 1, 0, 0, ...p]))));
+  const borders = (owner) => regionBorders(fan, owner, NONE).length / 6;
+  assert.deepEqual([[NONE, NONE, NONE], [0, 0, 0], [0, 0, 1]].map(borders), [0, 6, 7]);
 });

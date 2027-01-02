@@ -80,8 +80,9 @@ const DEG = 180 / Math.PI;
 
 // ── reading the mesh ────────────────────────────────────────────────────────
 // The facets `pos` (nine numbers each) without those that repeat an earlier one: the same three corners in the same turn,
-// whichever they start at. The module leaves out the same ones (untessellator-core, mesh.rs, once), so that both count
-// the facets alike. Returns { pos (the array given, where none repeats), repeated (how many were left out) }.
+// whichever they start at, unless two bodies own it (owned). The module leaves out the same ones (untessellator-core,
+// mesh.rs, once), so that both count the facets alike. Returns { pos (the array given, where none is left out), repeated
+// (how many were left out) }.
 export function once(pos) {
   const n = Math.floor(pos.length / 9);
   // the coordinates as float32 bits, -0 as 0
@@ -101,29 +102,88 @@ export function once(pos) {
   // an open-addressing table of the first facet of each turn of corners
   let size = 2;
   while (size < 2 * n) size *= 2;
-  const mask = size - 1, table = new Int32Array(size).fill(-1), from = new Uint8Array(n), kept = [];
+  const mask = size - 1, table = new Int32Array(size).fill(-1), from = new Uint8Array(n), again = [];
   for (let f = 0; f < n; f++) {
     const a = from[f] = start(f);
     let h = 0;
     for (let i = 0; i < 9; i++) { h = Math.imul(h ^ word(f, a, i), 0x9e3779b1); h ^= h >>> 15; }
     for (h &= mask; ; h = (h + 1) & mask) {
       const g = table[h];
-      if (g < 0) { table[h] = f; kept.push(f); break; }
+      if (g < 0) { table[h] = f; break; }
       let i = 0;
       while (i < 9 && word(f, a, i) === word(g, from[g], i)) i++;
-      if (i === 9) break;
+      if (i === 9) { again.push([g, f]); break; }
     }
   }
-  if (kept.length === n) return { pos, repeated: 0 };
+  const stays = again.length ? owned(again, n, (f, k) => [0, 1, 2].map((i) => word(f, from[f], 3 * k + i)).join()) : again;
+  const gone = new Set(again.filter((_, i) => !stays[i]).map((r) => r[1])), kept = [];
+  if (!gone.size) return { pos, repeated: 0 };
+  for (let f = 0; f < n; f++) if (!gone.has(f)) kept.push(f);
   const out = new Float32Array(9 * kept.length);
   kept.forEach((f, i) => { for (let k = 0; k < 9; k++) out[9 * i + k] = pos[9 * f + k]; });
   return { pos: out, repeated: n - kept.length };
 }
 
+// Of each repeat in `again` (the facet it repeats and its own number), whether it stays, as mesh.rs's owned tells it:
+// as many of the facets that stay run a side ahead as run it back, and a facet, there once at least and as often as it
+// is given at most, is held to what the others on its sides leave it; until no side tells more. What goes is told
+// before what stays, and what is still open then stays as seldom as it may (a body given twice). `named(f, k)`: what
+// tells corner k of facet f from others.
+function owned(again, n, named) {
+  const corners = new Map(), number = new Map(), firsts = new Map();
+  const at = (map, key) => { if (!map.has(key)) map.set(key, map.size); return map.get(key); };
+  for (const [f] of again) for (let k = 0; k < 3; k++) at(corners, named(f, k));
+  // a facet's sides between two of those corners: each's key, and which way the facet runs it (0: from the lower corner)
+  const sides = (f) => {
+    const c = [0, 1, 2].map((k) => corners.get(named(f, k)));
+    return [[c[0], c[1]], [c[1], c[2]], [c[2], c[0]]].filter(([a, b]) => a !== undefined && b !== undefined)
+      .map(([a, b]) => [Math.min(a, b) * 2 ** 26 + Math.max(a, b), a < b ? 0 : 1]);
+  };
+  // the facets there more than once, each told by its first: its sides by number, how often it stays at least and at most
+  const of = [], stays = [], repeats = new Uint8Array(n);
+  for (const [first, f] of again) {
+    const g = at(firsts, first);
+    if (g === of.length) { of.push(sides(first).map(([key, way]) => [at(number, key), way])); stays.push([1, 1]); }
+    stays[g][1]++;
+    repeats[f] = 1;
+  }
+  // how many facets run each of those sides either way, at least and at most
+  const run = Array.from(number, () => [[0, 0], [0, 0]]), on = Array.from(number, () => []);
+  for (let f = 0; f < n; f++) for (const [key, way] of sides(f)) {
+    if (!number.has(key)) continue;
+    const r = run[number.get(key)];
+    r[1][way]++;
+    if (!repeats[f]) r[0][way]++;
+  }
+  // the facets on each side, those there most often first; the sides to ask, for what goes, and when nothing more does, for
+  // what stays; and the room each had when last asked
+  of.map((_, g) => g).sort((a, b) => stays[b][1] - stays[a][1]).forEach((g) => { for (const [s, way] of of[g]) on[s].push([g, way, stays[g][1]]); });
+  const ask = [...run.keys()], sure = [...run.keys()], asked = run.map(() => [[Infinity, Infinity], [Infinity, Infinity]]);
+  while (ask.length || sure.length) {
+    const stay = ask.length ? 0 : 1, s = stay ? sure.pop() : ask.pop();
+    for (const way of [0, 1]) {
+      const room = Math.max(0, run[s][1][1 - way] - run[s][0][way]);
+      if (room >= asked[s][stay][way]) continue;
+      asked[s][stay][way] = room;
+      for (const [g, w, most] of on[s]) {
+        if (most - 1 <= room) break;
+        const past = stays[g][1] - stays[g][0] - room;
+        if (past <= 0 || (w === way) === (stay === 1)) continue;
+        const bound = 1 - stay, by = stay ? past : -past;
+        stays[g][bound] += by;
+        for (const [q, v] of of[g]) { run[q][bound][v] += by; ask.push(q); sure.push(q); }
+      }
+    }
+  }
+  const nth = of.map(() => 0);
+  return again.map(([first]) => { const g = firsts.get(first); return ++nth[g] < stays[g][0]; });
+}
+
 // `pos`: the facets' corners, nine numbers a facet. Returns the mesh as read: `n` facets, `V` vertices (`vx`, three
 // float64 a vertex), `corner` (each corner's vertex), `E` edges (`ea` < `eb` their vertices; `ef`, `es`: two facets an
-// edge and which side of each it is, side k running from corner k to corner k+1; -1 where none; `ecount` its facets,
-// `extra` the facets past two of an edge of more), `fedge` (each facet side's edge, -1 for a side whose two corners
+// edge and which side of each it is, side k running from corner k to corner k+1; -1 where none; `ecount` its facets, one
+// that two bodies own counted once; `extra`: each facet past those two with its side, such a one's copies last),
+// `fedge` (each facet side's edge, -1 for a side whose two corners
 // are one vertex), `fold` (degrees; -1 where not known: a facet with no normal), `crease`, `creaseV` (the vertices on a
 // crease), `vstart`/`vedge` (each vertex's edges), `meanLen`, `noise` (the coordinates' rounding), the counts, `secs`.
 export function readMesh(pos) {
@@ -188,6 +248,21 @@ export function readMesh(pos) {
     }
   }
   const ea = ea0.slice(0, E), eb = eb0.slice(0, E), ef = ef0.slice(0, 2 * E), es = es0.slice(0, 2 * E), ecount = ec0.slice(0, E);
+  // a wall two bodies own has each facet once for either, lying on each other: the surface goes on from one facet to the
+  // next there as in any wall, so an edge has the first body's, and the copies come last. Of the facets on one edge those
+  // that run it the same way to the same third corner are one
+  for (const [e, past] of extra) {
+    const firsts = [], copies = [], seen = new Set();
+    for (const [f, k] of [[ef[2 * e], es[2 * e]], [ef[2 * e + 1], es[2 * e + 1]], ...past]) {
+      const is = 2 * corner[3 * f + (k + 2) % 3] + (corner[3 * f + k] === ea[e] ? 0 : 1);
+      (seen.has(is) ? copies : firsts).push([f, k]);
+      seen.add(is);
+    }
+    if (!copies.length) continue;
+    for (let j = 0; j < 2; j++) [ef[2 * e + j], es[2 * e + j]] = firsts[j] ?? [-1, 0];
+    ecount[e] = firsts.length;
+    extra.set(e, [...firsts.slice(2), ...copies]);
+  }
 
   // the facets' normals (a facet too thin for one: none)
   const fn = new Float64Array(3 * n), fok = new Uint8Array(n);
@@ -1285,7 +1360,9 @@ export function edgeFacets(M, e) {
 }
 
 // the regions' borders on mesh `M` (readMesh's): its edges between facets of unlike `owner` (a number a facet; `none`: in
-// no region), and a region's edges of one facet, as segments (six numbers each), each edge once
+// no region), and a region's edges of one facet, as segments (six numbers each), each edge once. Of more than two facets
+// (bodies lying on each other) it is none where each region on one side of it goes on on the other, as two bodies' own
+// regions do on a wall they share; nor, as any edge, where all of them have one owner, however many run it each way
 export function regionBorders(M, owner, none) {
   const first = new Int32Array(M.E).fill(-1), on = new Uint8Array(M.E);
   for (let c = 0; c < 3 * M.n; c++) {
@@ -1293,6 +1370,13 @@ export function regionBorders(M, owner, none) {
     if (e < 0) continue;
     if (first[e] < 0) first[e] = f;
     else if (owner[f] !== owner[first[e]]) on[e] = 1;
+  }
+  for (const e of M.extra.keys()) {
+    if (!on[e]) continue;
+    const { facets, sides } = edgeFacets(M, e), by = [[], []];
+    facets.forEach((f, i) => by[M.corner[3 * f + sides[i]] === M.ea[e] ? 0 : 1].push(owner[f]));
+    const [ahead, back] = by.map((of) => of.sort((a, b) => a - b).join());
+    on[e] = ahead === back ? 0 : 1;
   }
   const seg = [];
   for (let e = 0; e < M.E; e++) {

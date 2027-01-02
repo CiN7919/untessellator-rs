@@ -4,6 +4,7 @@
 
 mod common;
 
+use common::gridded::{TWO_ON_A_BASE, two_on_a_base};
 use common::testdata;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -57,6 +58,9 @@ fn alone() -> std::sync::MutexGuard<'static, ()> {
 const PARTS: [&str; 3] = ["SampleBracket", "ball-seat", "countersunk-plate"];
 
 fn mesh(name: &str) -> Mesh {
+    if name == TWO_ON_A_BASE {
+        return two_on_a_base(40);
+    }
     Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap()
 }
 
@@ -272,7 +276,7 @@ fn the_barriers_are_counted() {
 #[test]
 fn the_border_finder_is_counted() {
     let _alone = alone();
-    for name in PARTS {
+    for name in PARTS.into_iter().chain([TWO_ON_A_BASE]) {
         let start = NOW.load(Relaxed);
         let m = mesh(name);
         PEAK.store(NOW.load(Relaxed), Relaxed);
@@ -489,7 +493,7 @@ fn checked_is_counted(what: &str, m: &Mesh, painted: &Painted, check: &brep::Che
 #[test]
 fn the_merged_regions_are_counted() {
     let _alone = alone();
-    for name in PARTS {
+    for name in PARTS.into_iter().chain([TWO_ON_A_BASE]) {
         let start = NOW.load(Relaxed);
         let m = mesh(name);
         PEAK.store(NOW.load(Relaxed), Relaxed);

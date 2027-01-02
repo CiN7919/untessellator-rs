@@ -17,7 +17,8 @@ Read before changing `crates/`. The rules that always apply are in `AGENTS.md`.
   fields, so bounds made of it are held with `geom::clamped`, not `f64::clamp` (which panics when they are no
   range), and a loop that widens by it ends when it is no length;
 - a facet given twice (the same corners in the same turn) is left out before the mesh is built (`mesh::once`, in
-  `Mesh::new`), told as a note and counted in `Mesh::repeated`. A mesh's facet numbers are therefore its own:
+  `Mesh::new`), told as a note and counted in `Mesh::repeated`; one that two bodies own, each needing it to be closed,
+  stays. A mesh's facet numbers are therefore its own:
   `Mesh::given` is the number the caller gave, and what a caller gets back by its own numbers
   (`Reconstruction::triangles`) goes through it;
 - where the code holds by construction (a list it just filled is not empty), say so with `let ... else` that skips

@@ -9,7 +9,7 @@
 use super::super::cloud::CLOUD_SMALL;
 use super::super::fit::{Fit, Rejected, fit_region_why};
 use super::super::measurements::{
-    grown_outline, holds_all_faces, holds_face, lies_along, outline_ratio, owners_perimeter, shared_edge, shrunk_outline,
+    chord_sag, grown_outline, half_turn, holds_all_faces, holds_face, lies_along, outline_ratio, owners_perimeter, shared_edge, shrunk_outline,
 };
 use super::super::steps::{CloudChange, Given};
 use super::*;
@@ -145,13 +145,13 @@ const BORDER_ROUNDS: usize = 16;
 
 /// THE BORDERS. Where two regions meet, the true edge is where their surfaces intersect: a facet on the border that
 /// its own surface does not hold within the mesh's tolerance (a region's own may be wider), and that a neighbouring
-/// region's surface holds within it (holds_face: corners, midpoints, facing), lies on the far side of the
-/// intersection: it goes to that region (of several, the one it lies closest to), where its own surface no longer
-/// holds it within its region's tolerance, or where the two outlines get more compact (Fill::compacts). Round by round, from the facets
-/// beside those moved, until none moves (at most BORDER_ROUNDS). A facet moves only onto a surface holding it within
-/// the mesh's tolerance, from one that does not, so it never moves back. The surfaces are not fitted again: each
-/// region keeps the facets its surface held, and gains facets its surface holds closer than their own did. Returns how
-/// many facets moved.
+/// region's surface holds within it (holds_face: corners, midpoints, facing; and it is no flat side across it: turned),
+/// lies on the far side of the intersection: it goes to that region (of several, the one it lies closest to), where its
+/// own surface no longer holds it within its region's tolerance, or where the two outlines get more compact
+/// (Fill::compacts). Round by round, from the facets beside those moved, until none moves (at most BORDER_ROUNDS). A
+/// facet moves only onto a surface holding it within the mesh's tolerance, from one that does not, so it never moves
+/// back. The surfaces are not fitted again: each region keeps the facets its surface held, and gains facets its surface
+/// holds closer than their own did. Returns how many facets moved.
 fn settle_borders(fill: &mut Fill, mesh: &Mesh, watch: &Watch) -> usize {
     let (exact, face_tol) = (mesh.exact(), fill.face_tol);
     let mut held = watch.charge("the borders: the facets to judge");
@@ -188,7 +188,7 @@ fn settle_borders(fill: &mut Fill, mesh: &Mesh, watch: &Watch) -> usize {
                     continue;
                 }
                 let Some(vb) = fill.regions.get(b) else { continue };
-                if !holds_face(t, mesh, &vb.surface, exact, face_tol) {
+                if !holds_face(t, mesh, &vb.surface, exact, face_tol) || fill.faces.get(b).is_some_and(|&f| turned(t, mesh, &vb.surface, f)) {
                     continue;
                 }
                 let d = corner_dist(t, mesh, &vb.surface);
@@ -494,7 +494,7 @@ fn region_bytes(v: &Region) -> usize {
 
 /// The facets [`overfill`] adds to `support`, ring by ring (the nearest ring first).
 fn overfill_rings(support: &[usize], mesh: &Mesh, s: &Surface, tol: f64, face_tol: FaceTol, watch: &Watch) -> Vec<usize> {
-    let curved = s.kind().curved();
+    let faces = facing(watch.watched(support), mesh, s);
     let mut seen: HashSet<usize> = watch.watched(support).copied().collect();
     let mut ring: Vec<usize> = support.to_vec();
     let mut out: Vec<usize> = Vec::new();
@@ -503,7 +503,7 @@ fn overfill_rings(support: &[usize], mesh: &Mesh, s: &Surface, tol: f64, face_to
         for &t in watch.watched(&ring) {
             for e in &mesh.adjacency[t] {
                 let u = e.neighbor;
-                if !seen.contains(&u) && !mesh.degenerate[u] && holds_face(u, mesh, s, tol, face_tol) && !(curved && size_crease(t, u, mesh)) {
+                if !seen.contains(&u) && !mesh.degenerate[u] && holds_face(u, mesh, s, tol, face_tol) && !creased(t, u, mesh, s, faces) {
                     seen.insert(u);
                     next.push(u);
                 }
@@ -551,6 +551,8 @@ pub struct Fill {
     queued: Vec<bool>,
     /// Each region's sparse cloud (cloud.rs), kept as it gains and loses facets (Fill::cloud_gain).
     clouds: Vec<Cloud>,
+    /// Which way each region faces from its surface ([`facing`]), as its cloud did when the surface was set.
+    faces: Vec<f64>,
 }
 
 impl Fill {
@@ -573,6 +575,18 @@ impl Fill {
             queue: Default::default(),
             queued: Vec::new(),
             clouds: Vec::new(),
+            faces: Vec::new(),
+        }
+    }
+
+    /// Region `i` lies on `surface` now: which way it faces from it told again.
+    fn set_surface(&mut self, i: usize, surface: Surface, mesh: &Mesh, watch: &Watch) {
+        let Some(v) = self.regions.get_mut(i) else { return };
+        v.surface = surface;
+        surfaced(watch, Some(i), v, mesh);
+        let faces = facing(&self.cloud(i), mesh, &surface);
+        if let Some(f) = self.faces.get_mut(i) {
+            *f = faces;
         }
     }
 
@@ -624,7 +638,7 @@ impl Fill {
     /// [`Fill::add`] without its border: the region is not grown by the fill (none of the facets beside it queued). Its
     /// cloud `cloud` (exploring's, grown over the facets it explored), else one built on its facets.
     fn add_still(&mut self, v: Region, seed: &[usize], fitted_on: usize, cloud: Option<Cloud>, mesh: &Mesh, watch: &Watch) -> usize {
-        let i = self.regions.len();
+        let (i, surface) = (self.regions.len(), v.surface);
         self.regions.push(v);
         self.outline.push((0.0, 0.0));
         let mut mine = Vec::new();
@@ -640,6 +654,7 @@ impl Fill {
             surfaced(watch, Some(i), v, mesh);
         }
         self.clouds.push(cloud.unwrap_or_else(|| Cloud::build(mesh, &mine, watch)));
+        self.faces.push(facing(&self.cloud(i), mesh, &surface));
         watch.record_step(|| Event::CloudSet { region: i, facets: self.clouds.last().map(|c| c.facets.clone()).unwrap_or_default() });
         self.members.push(mine.clone());
         self.count.push(mine.len());
@@ -683,13 +698,12 @@ impl Fill {
             watch.record_step(|| Event::CloudSet { region: i, facets: c.facets.clone() });
         }
         watch.record_coarse(|| Event::Merged { from: j, into: i, refitted: surface.map(|s| s.kind()) });
-        let from = match (surface, self.regions.get_mut(i)) {
-            (Some(s), Some(v)) => {
-                v.surface = s;
-                surfaced(watch, Some(i), v, mesh);
+        let from = match surface {
+            Some(s) => {
+                self.set_surface(i, s, mesh, watch);
                 self.facets(i, watch)
             }
-            _ => theirs.to_vec(),
+            None => theirs.to_vec(),
         };
         for &t in watch.watched(&from) {
             if mesh.adjacency[t].iter().any(|e| self.owner.get(e.neighbor) == Some(&usize::MAX)) {
@@ -820,8 +834,7 @@ impl Fill {
         if !held {
             return;
         }
-        self.regions[i].surface = fit.surface;
-        surfaced(watch, Some(i), &self.regions[i], mesh);
+        self.set_surface(i, fit.surface, mesh, watch);
         self.refitted += 1;
         for &t in watch.watched(&support) {
             if mesh.adjacency[t].iter().any(|e| self.owner.get(e.neighbor) == Some(&usize::MAX)) {
@@ -834,8 +847,7 @@ impl Fill {
     fn reach(&mut self, t: usize, mesh: &Mesh, watch: &Watch) {
         let Some(&i) = self.owner.get(t) else { return };
         let Some(v) = self.regions.get(i) else { return };
-        let Some(&outline) = self.outline.get(i) else { return };
-        let curved = v.surface.kind().curved();
+        let (Some(&outline), Some(&faces)) = (self.outline.get(i), self.faces.get(i)) else { return };
         for e in &mesh.adjacency[t] {
             let u = e.neighbor;
             // the tests in order, the first failing one the reason (recorded: steps.rs)
@@ -845,7 +857,7 @@ impl Fill {
                 _ if mesh.degenerate[u] => Some(Refused::Degenerate),
                 // how far off: measured only when recorded
                 _ if !holds_face(u, mesh, &v.surface, v.tol, self.face_tol) => Some(Refused::Off(f64::NAN)),
-                _ if curved && size_crease(t, u, mesh) => Some(Refused::Crease),
+                _ if creased(t, u, mesh, &v.surface, faces) => Some(Refused::Crease),
                 _ => None,
             };
             if let Some(why) = why {
@@ -1127,15 +1139,14 @@ impl Game {
             }
             self.fill.claim(u, i, mesh, watch);
             // and on: each neighbour of it another region has that this region's surface holds (decided as it comes up)
-            if let Some(a) = self.fill.regions.get(i) {
-                let curved = a.surface.kind().curved();
+            if let (Some(a), Some(&faces)) = (self.fill.regions.get(i), self.fill.faces.get(i)) {
                 for e in &mesh.adjacency[u] {
                     let n = e.neighbor;
                     if self.fill.owner.get(n).is_some_and(|&j| j != i && j != usize::MAX)
                         && !self.moved.contains(&n)
                         && !mesh.degenerate[n]
                         && holds_face(n, mesh, &a.surface, a.tol, self.fill.face_tol)
-                        && !(curved && size_crease(u, n, mesh))
+                        && !creased(u, n, mesh, &a.surface, faces)
                     {
                         self.claims.push_back((n, i));
                     }
@@ -1394,10 +1405,7 @@ impl Game {
                     mine.len()
                 )
             });
-            if let Some(r) = self.fill.regions.get_mut(i) {
-                r.surface = s;
-                surfaced(watch, Some(i), r, mesh);
-            }
+            self.fill.set_surface(i, s, mesh, watch);
             retyped += 1;
         }
         self.retyped += retyped;
@@ -1499,10 +1507,7 @@ impl Game {
                         unheld.len()
                     )
                 });
-                if let Some(r) = self.fill.regions.get_mut(i) {
-                    r.surface = s;
-                    surfaced(watch, Some(i), r, mesh);
-                }
+                self.fill.set_surface(i, s, mesh, watch);
                 self.retyped += 1;
                 far = unheld;
                 if far.is_empty() {
@@ -1649,8 +1654,8 @@ impl Game {
     /// every facet of the other, or two planes at a slight bend), fitted with it as one as every kind: of the fits that
     /// hold every facet of both within the mesh's tolerance (facing along), the simplest is kept, unless a more complex
     /// one is MERGE_DEVIATION_GAIN times closer (its worst corner; none tried past a fit within MERGE_NOISE of the
-    /// tolerance), and the group joins `i` on it; if none holds, the group stays. Tried again until no neighbour
-    /// merges.
+    /// tolerance), and the group joins `i` on it; if none holds, or one of the two is a flat side across it (turned), the
+    /// group stays. Tried again until no neighbour merges.
     fn merge_neighbours(&mut self, i: usize, mesh: &Mesh, watch: &Watch) {
         let tol = mesh.exact();
         let face_tol = self.fill.face_tol;
@@ -1704,6 +1709,14 @@ impl Game {
                 let strips = matches!((va.surface, vb.surface), (Surface::Plane { normal: na, .. }, Surface::Plane { normal: nb, .. })
                     if dot(na, nb) >= STRIP_BEND_MAX.to_radians().cos());
                 let near = strips || reaches(&va.surface, &cloud_j, &theirs) || reaches(&vb.surface, &cloud_i, &mine);
+                // no surface is both's where either is a flat side across it (turned)
+                let across = |s: &Surface| {
+                    let flat = |own: &[usize], other: &[usize]| {
+                        let faces = facing(own, mesh, s);
+                        watch.watched(other).any(|&u| turned(u, mesh, s, faces))
+                    };
+                    s.kind().curved() && (flat(&cloud_i, &theirs) || flat(&cloud_j, &mine))
+                };
                 // the two as one, fitted as every kind; of the fits holding every facet of both, the simplest, unless
                 // a more complex one is at least MERGE_DEVIATION_GAIN times closer (its worst corner); none: no merge
                 // this region's own surface already holding every facet of the neighbour within the mesh's tolerance
@@ -1711,6 +1724,7 @@ impl Game {
                 if near
                     && holds_all_faces(&va.surface, &cloud_j, mesh, tol, face_tol, watch)
                     && holds_all_faces(&va.surface, &theirs, mesh, tol, face_tol, watch)
+                    && !across(&va.surface)
                 {
                     tried(true, "its surface holds every facet of the other: taken on it");
                     self.fill.merge(j, i, None, &theirs, mesh, watch);
@@ -1727,10 +1741,14 @@ impl Game {
                 let on: Vec<usize> =
                     if near { self.fill.fit_set(i, &mine).into_iter().chain(self.fill.fit_set(j, &theirs)).collect() } else { Vec::new() };
                 let surface = if near { merged_fit(&on, &[mine.as_slice(), &theirs].concat(), mesh, face_tol, watch) } else { None };
-                let Some(surface) = surface else {
+                let Some(surface) = surface.filter(|s| !across(s)) else {
                     tried(
                         false,
-                        if near { "no fit of both holds every facet of both" } else { "not near one surface: neither reaches the other's facets" },
+                        if near {
+                            "no fit of both holds every facet of both on one side"
+                        } else {
+                            "not near one surface: neither reaches the other's facets"
+                        },
                     );
                     let at = self.fill.count.get(j).copied().unwrap_or(0);
                     self.unmerged.insert((i, j), (at, a));
@@ -1855,11 +1873,11 @@ fn other_edges(t: usize, u: usize, mesh: &Mesh) -> Option<[f64; 2]> {
 const OVERFILL_RINGS: usize = 2;
 
 /// The facets joined to `seed` (through each other) that `s` holds, `seed`'s held ones among them; a curved `s` across
-/// no size crease (size_crease).
+/// no crease (creased).
 fn grow_held(seed: &[usize], mesh: &Mesh, s: &Surface, tol: f64, face_tol: FaceTol, watch: &Watch) -> Vec<usize> {
-    // a curved surface stops at a size crease: a large flat facet beyond a fillet's chords can lie on a sphere through
-    // their corners
-    let curved = s.kind().curved();
+    // a curved surface stops at a crease: a large flat facet beyond a fillet's chords can lie on a sphere through their
+    // corners, and the flat side of a rod is a chord of the rod
+    let faces = facing(watch.watched(seed), mesh, s);
     let mut seen: HashSet<usize> = HashSet::default();
     let mut stack: Vec<usize> = watch.watched(seed).copied().filter(|&t| holds_face(t, mesh, s, tol, face_tol) && seen.insert(t)).collect();
     let mut out = Vec::new();
@@ -1871,7 +1889,7 @@ fn grow_held(seed: &[usize], mesh: &Mesh, s: &Surface, tol: f64, face_tol: FaceT
         out.push(t);
         for e in &mesh.adjacency[t] {
             let u = e.neighbor;
-            if !seen.contains(&u) && !mesh.degenerate[u] && holds_face(u, mesh, s, tol, face_tol) && !(curved && size_crease(t, u, mesh)) {
+            if !seen.contains(&u) && !mesh.degenerate[u] && holds_face(u, mesh, s, tol, face_tol) && !creased(t, u, mesh, s, faces) {
                 seen.insert(u);
                 stack.push(u);
             }
@@ -1901,6 +1919,66 @@ fn local_width(t: usize, mesh: &Mesh) -> f64 {
         _ if n % 2 == 1 => w[n / 2],
         _ => 0.5 * (w[n / 2 - 1] + w[n / 2]),
     }
+}
+
+/// Whether a curved `s` of facet `t` stops at the edge to its neighbour `u`, though it may hold both: a size crease
+/// (size_crease), or `u` is a flat side across `s` (turned). A plane stops at neither.
+fn creased(t: usize, u: usize, mesh: &Mesh, s: &Surface, facing: f64) -> bool {
+    turned(u, mesh, s, facing) || (s.kind().curved() && size_crease(t, u, mesh))
+}
+
+/// A chord of a curved surface wider than this (degrees), and than FLAT_STEPS of the mesh's steps, may be a flat side
+/// across it ([`turned`]): a round face meshed in fewer than eight a turn is rare.
+const FLAT_SPAN: f64 = 45.0;
+/// See [`FLAT_SPAN`].
+const FLAT_STEPS: f64 = 3.0;
+
+/// Whether `u` is a flat side across the curved `s`, on which lies a region facing `facing` ([`facing`]): it spans far
+/// more of `s` than the mesh's facets do (FLAT_SPAN), and the two face opposite ways from `s`. One face bounds its
+/// material on one side all over: a wall cut flat across a cylinder, its corners on it and no wider than a quarter turn,
+/// is a chord of it by every distance, and only its facing tells that the material lies on the other side. A facet no
+/// wider than the mesh's tolerance tells nothing: it faces as its corners' rounding turns it.
+fn turned(u: usize, mesh: &Mesh, s: &Surface, facing: f64) -> bool {
+    s.kind().curved()
+        && facing * faces(u, mesh, s) < 0.0
+        && width(u, mesh) > mesh.exact()
+        && chord_span(u, mesh, s) > FLAT_SPAN.max(FLAT_STEPS * mesh.step_angle)
+}
+
+/// Which way `facets` face from `s` together, out of it (above nothing) or into it (below): each as much as its area, so
+/// that a needle, facing as its corners' rounding turns it, tells next to nothing.
+fn facing<'a>(facets: impl IntoIterator<Item = &'a usize>, mesh: &Mesh, s: &Surface) -> f64 {
+    facets.into_iter().map(|&t| mesh.areas[t] * faces(t, mesh, s)).sum()
+}
+
+/// How far facet `t` faces out of `s` (its normal along the surface's: 1) or into it (-1).
+fn faces(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
+    dot(mesh.normals[t], s.normal(mesh.centroids[t]))
+}
+
+/// The widest angle (degrees) an edge of facet `t` spans of `s`: round its axis the one between the edge's ends, however
+/// far apart along it they lie (the longer a slanted edge runs along it, the less its own length and bend tell of its
+/// turn); of a sphere, or round a torus's tube, as a chord of it (chord_sag). An end no farther off the axis than the
+/// mesh's tolerance stands at no angle round it.
+fn chord_span(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
+    let axis = match *s {
+        Surface::Cylinder { axis, point, .. } => Some((axis, point)),
+        Surface::Cone { axis, apex, .. } => Some((axis, apex)),
+        Surface::Torus { axis, center, .. } => Some((axis, center)),
+        Surface::Plane { .. } | Surface::Sphere { .. } => None,
+    };
+    let round = |a: V3, b: V3| {
+        axis.map_or(0.0, |(axis, on)| {
+            let [u, v] = [a, b].map(|p| {
+                let w = sub(p, on);
+                sub(w, scale(axis, dot(w, axis)))
+            });
+            if norm(u).min(norm(v)) > mesh.exact() { norm(cross(u, v)).atan2(dot(u, v)) } else { 0.0 }
+        })
+    };
+    let p = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
+    let turn = |a: V3, b: V3| round(a, b).max(2.0 * half_turn(a, b, chord_sag(s, a, b, mesh.rounding)));
+    turn(p[0], p[1]).max(turn(p[1], p[2])).max(turn(p[2], p[0])).to_degrees()
 }
 
 /// Whether the edge between facets `t` and `u` (neighbours) is a size crease: one of them more than SIZE_CREASE times as
@@ -2644,6 +2722,190 @@ mod tests {
             }
         }
         Mesh::new(pos).unwrap()
+    }
+
+    /// What a facet spans of a cylinder, a cone and a torus is the angle between its corners round the axis, however it
+    /// is cut: of a flat 10 wide across a radius of 7 it is 91 degrees, whether the flat is 1 long or 100, where a chord so
+    /// long and slanted bends by 8. Of a sphere, and round a torus's tube, it is the chord's.
+    #[test]
+    fn a_facet_spans_the_angle_between_its_corners_round_the_axis() {
+        let (r, up) = (7.0, [0.0, 0.0, 1.0]);
+        let mesh_of = |facets: &[[V3; 3]]| Mesh::new(facets.concat().concat()).unwrap();
+        let half = (5.0f64 / 7.0).asin();
+        let at = |r: f64, a: f64, z: f64| [r * a.cos(), r * a.sin(), z];
+        let (point, close) = ([0.0; 3], |t: usize, m: &Mesh, s: &Surface, want: f64| assert!((chord_span(t, m, s) - want).abs() < 1e-6, "{s:?}"));
+        for long in [1.0, 100.0] {
+            let mesh = mesh_of(&[[at(r, -half, 0.0), at(r, half, 0.0), at(r, -half, long)]]);
+            close(0, &mesh, &Surface::Cylinder { axis: up, point, radius: r }, 2.0 * half.to_degrees());
+        }
+        // a cone of 45 degrees, its apex (at no angle) a corner; a torus round its axis, and round its tube
+        let mesh = mesh_of(&[[at(3.0, 0.0, 3.0), at(3.0, 1.0, 3.0), [0.0; 3]], [at(4.0, 0.0, 1.0), at(4.0, 1.0, 1.0), at(4.0, 0.0, -1.0)]]);
+        close(0, &mesh, &Surface::Cone { axis: up, apex: point, half_angle: std::f64::consts::FRAC_PI_4 }, 1f64.to_degrees());
+        let torus = Surface::Torus { axis: up, center: point, major: 3.0, minor: std::f64::consts::SQRT_2 };
+        close(1, &mesh, &torus, 90.0);
+        // on a sphere
+        let mesh = mesh_of(&[[at(r, 0.0, 0.0), at(r, 0.5, 0.0), at(r, 0.25, 0.0)]]);
+        close(0, &mesh, &Surface::Sphere { center: point, radius: r }, 0.5f64.to_degrees());
+    }
+
+    /// A prism on `section` (the corners in order, anticlockwise), the ends cut as `ends` says and the edge up from corner
+    /// i at `heights(i)`: each side's facets, side by side, from the one on the first two corners; then the ends'.
+    fn prism(section: &[[f64; 2]], ends: &[[usize; 3]], heights: &dyn Fn(usize) -> Vec<f64>) -> Mesh {
+        let n = section.len();
+        let at = |i: usize, z: f64| [section[i][0], section[i][1], z];
+        let mut facets: Vec<[V3; 3]> = Vec::new();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let (p, q) = (heights(i), heights(j));
+            let (mut a, mut b) = (0, 0);
+            while a + 1 < p.len() || b + 1 < q.len() {
+                if b + 1 == q.len() || (a + 1 < p.len() && p[a + 1] <= q[b + 1]) {
+                    facets.push([at(i, p[a]), at(j, q[b]), at(i, p[a + 1])]);
+                    a += 1;
+                } else {
+                    facets.push([at(i, p[a]), at(j, q[b]), at(j, q[b + 1])]);
+                    b += 1;
+                }
+            }
+        }
+        let top = heights(0).pop().unwrap();
+        facets.extend(ends.iter().flat_map(|&[i, j, k]| [[at(i, top), at(j, top), at(k, top)], [at(i, 0.0), at(k, 0.0), at(j, 0.0)]]));
+        Mesh::new(facets.concat().concat()).unwrap()
+    }
+
+    /// The point `turn` degrees round a circle of radius `r`.
+    fn round(r: f64, turn: f64) -> [f64; 2] {
+        let (y, x) = turn.to_radians().sin_cos();
+        [r * x, r * y]
+    }
+
+    /// What is left between a cylinder and a flat cut across it: every corner of the flat side lies on the cylinder, and
+    /// its edges are chords of it, but it faces into it. The cylinder keeps to the round side wherever a region grows, and
+    /// the flat side is a plane. Cut 77 degrees wide and in two facets, and 50 degrees wide and in facets whose corners
+    /// stand at other heights on either side: none of their edges then runs straight across, and told by their length they
+    /// would span 43.
+    #[test]
+    fn a_cylinder_leaves_the_flat_side_across_it() {
+        let steps = |by: f64, from: f64| (0..3).map(|k| by * (f64::from(k) + from)).collect::<Vec<f64>>();
+        let (left, right) = ([steps(9.6, 0.0), vec![28.8]].concat(), [vec![0.0], steps(9.6, 0.5), vec![28.8]].concat());
+        for (name, r, wide, n, rows) in [("two facets", 10.75, 77.0, 8, None), ("uneven", 10.0, 50.0, 5, Some((left, right)))] {
+            let section: Vec<[f64; 2]> = (0..=n).map(|k| round(r, wide * (k as f64 / n as f64 - 0.5))).collect();
+            let ends: Vec<[usize; 3]> = (1..n).map(|k| [0, k, k + 1]).collect();
+            let mesh = prism(&section, &ends, &|i| match &rows {
+                None => vec![0.0, 1.0],
+                Some((left, _)) if i == 0 => left.clone(),
+                Some((_, right)) if i == n => right.clone(),
+                Some(_) => vec![0.0, 28.8],
+            });
+            let flat = rows.as_ref().map_or(2, |(p, q)| p.len() + q.len() - 2);
+            let s = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: r };
+            let arc: Vec<usize> = (0..mesh.count - flat - 2 * ends.len()).collect();
+            let none = Watch::none();
+            assert!((arc.len()..arc.len() + flat).all(|t| holds_face(t, &mesh, &s, 1e-6, FaceTol::Chord)), "{name}: a chord by every distance");
+            assert_eq!(overfill_rings(&arc, &mesh, &s, 1e-6, FaceTol::Chord, &none), Vec::<usize>::new(), "{name}");
+            assert_eq!(grow_held(&arc, &mesh, &s, 1e-6, FaceTol::Chord, &none), arc, "{name}");
+            let mut sizes: Vec<(Kind, usize)> = surfaces(&mesh, &none).unwrap().iter().map(|v| (v.surface.kind(), v.support.len())).collect();
+            sizes.sort_by_key(|v| (v.0 == Kind::Cylinder, v.1));
+            let mut want = vec![(Kind::Plane, flat), (Kind::Plane, n - 1), (Kind::Plane, n - 1)];
+            want.sort_by_key(|v| v.1);
+            want.push((Kind::Cylinder, arc.len()));
+            assert_eq!(sizes, want, "{name}");
+        }
+    }
+
+    /// The same flat side where its long edges have many points and the round side is still in two halves: of more facets
+    /// than either, it asks for them rather than they for it, and is kept off them as well, and off the two as one. (One
+    /// chord of the round side is nearly as wide as the flat one, so that a cylinder fitted on both shows its widest arc
+    /// twice, and not wide enough to pass for a flat side itself.)
+    #[test]
+    fn a_flat_side_of_more_facets_than_the_cylinder_does_not_join_it() {
+        let (r, rows) = (10.75, 12);
+        let section = [-25.0, 16.0, 19.0, 22.0, 25.0].map(|turn| round(r, turn));
+        let n = section.len() - 1;
+        let ends: Vec<[usize; 3]> = (1..n).map(|k| [0, k, k + 1]).collect();
+        let many: Vec<f64> = (0..=rows).map(|k| f64::from(k) * 0.5).collect();
+        let mesh = prism(&section, &ends, &|i| if i == 0 || i == n { many.clone() } else { vec![0.0, 6.0] });
+        let (cylinder, plane) = (
+            Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: r },
+            Surface::Plane { origin: [section[0][0], 0.0, 0.0], normal: [-1.0, 0.0, 0.0] },
+        );
+        let none = Watch::none();
+        let mut game = Game::playing(&mesh, FaceTol::Chord, Settings::default().classic.explorer.explorer());
+        // the round side's two halves, and the flat side: the first facets of the prism
+        for (surface, facets) in [(cylinder, 0..15), (cylinder, 15..30), (plane, 30..54)] {
+            let v = Region { surface, support: Vec::new(), tol: mesh.exact(), kept: false, cloud: Vec::new() };
+            game.fill.add_still(v, &facets.collect::<Vec<usize>>(), 0, None, &mesh, &none);
+        }
+        game.merge_neighbours(2, &mesh, &none);
+        assert_eq!(game.fill.count, [15, 15, 24], "the flat side asked");
+        game.merge_neighbours(0, &mesh, &none);
+        assert_eq!(game.fill.count, [30, 0, 24], "the round side asked");
+    }
+
+    /// A needle faces as the rounding of its corners turns it, so it tells nothing of the side its region's material is
+    /// on. A round side whose first facets are needles that face in, beside a flat side across it: the needles draw the
+    /// flat side into the round one nowhere, and its two halves are one cylinder, though one of them has a chord wider than
+    /// that of a flat side may be, and on that chord a needle that faces in as well.
+    #[test]
+    fn a_needle_does_not_tell_which_way_a_region_faces() {
+        let (r, top, thin): (f64, f64, f64) = (10.75, 6.0, 5e-5);
+        // (the needles between the first two corners, which the rounding has put the wrong way about)
+        let turns = [-34.0, -34.0 - (thin / r).to_degrees(), -32.0, -30.0, -28.0, -26.0, 20.0, 22.0, 24.0, 26.0, 28.0];
+        let section = turns.map(|turn| round(r, turn));
+        let n = section.len() - 1;
+        let ends: Vec<[usize; 3]> = (2..n).map(|k| [1, k, k + 1]).collect();
+        let many: Vec<f64> = (0..=12).map(|k| f64::from(k) * 0.5).collect();
+        let mesh = prism(&section, &ends, &|i| match i {
+            10 => many.clone(),
+            5 => vec![0.0, thin, top],
+            _ => vec![0.0, top],
+        });
+        // the one on the wide chord: its third corner under the other two
+        let corners = mesh.positions.as_chunks::<3>().0.iter().map(|&[x, y, z]| if z == thin { [x, y, -thin] } else { [x, y, z] });
+        let mesh = Mesh::new(corners.collect::<Vec<V3>>().concat()).unwrap();
+        let s = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: r };
+        let (half, arc, flat) = (11, 33usize, 33..46);
+        let faces_in: Vec<usize> = (0..arc).filter(|&t| dot(mesh.normals[t], s.normal(mesh.centroids[t])) < 0.0).collect();
+        assert_eq!(faces_in, [0, 1, 8, half], "the needles");
+        assert!(chord_span(half, &mesh, &s) > FLAT_SPAN && FLAT_STEPS * mesh.step_angle < FLAT_SPAN);
+        let none = Watch::none();
+        let around: Vec<usize> = (0..arc).collect();
+        assert!(flat.clone().all(|t| holds_face(t, &mesh, &s, 1e-6, FaceTol::Chord)), "a chord by every distance");
+        assert_eq!(overfill_rings(&around, &mesh, &s, mesh.exact(), FaceTol::Chord, &none), Vec::<usize>::new(), "the rings past it");
+        assert_eq!(grow_held(&around, &mesh, &s, mesh.exact(), FaceTol::Chord, &none), around, "grown");
+        let ([x, y], [nx, ny]) = (section[0], round(-1.0, -3.0));
+        let plane = Surface::Plane { origin: [x, y, 0.0], normal: [nx, ny, 0.0] };
+        let mut game = Game::playing(&mesh, FaceTol::Chord, Settings::default().classic.explorer.explorer());
+        for (surface, facets) in [(s, 0..half), (s, half..arc), (plane, flat)] {
+            let v = Region { surface, support: Vec::new(), tol: mesh.exact(), kept: false, cloud: Vec::new() };
+            game.fill.add_still(v, &facets.collect::<Vec<usize>>(), 0, None, &mesh, &none);
+        }
+        game.merge_neighbours(2, &mesh, &none);
+        assert_eq!(game.fill.count, [11, 22, 13], "the flat side asked");
+        game.merge_neighbours(1, &mesh, &none);
+        assert_eq!(game.fill.count, [0, 33, 13], "the round side asked");
+    }
+
+    /// The borders' last step moves a facet its own surface does not hold onto the one beside it that does; but not a flat
+    /// side's onto the cylinder it is cut across, however far off its plane was fitted.
+    #[test]
+    fn a_facet_of_a_flat_side_does_not_move_onto_the_cylinder() {
+        let r = 10.75;
+        let section: Vec<[f64; 2]> = (0..=8).map(|k| round(r, 77.0 * (f64::from(k) / 8.0 - 0.5))).collect();
+        let ends: Vec<[usize; 3]> = (1..8).map(|k| [0, k, k + 1]).collect();
+        let mesh = prism(&section, &ends, &|_| vec![0.0, 1.0]);
+        let (tol, none) = (mesh.exact(), Watch::none());
+        let cylinder = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: r };
+        let plane = |off: f64| Surface::Plane { origin: [section[0][0] + off, 0.0, 0.0], normal: [-1.0, 0.0, 0.0] };
+        // the flat side's two facets, the last, on a plane two tolerances off them, and on their own
+        for (off, at) in [(2.0 * tol, "off"), (0.0, "on")] {
+            let mut fill = Fill::new(&mesh, FaceTol::Chord);
+            for (surface, facets) in [(cylinder, 0..16), (plane(off), 16..18)] {
+                let v = Region { surface, support: Vec::new(), tol, kept: false, cloud: Vec::new() };
+                fill.add_still(v, &facets.collect::<Vec<usize>>(), 0, None, &mesh, &none);
+            }
+            assert_eq!((settle_borders(&mut fill, &mesh, &none), &fill.count[..]), (0, &[16, 2][..]), "{at}");
+        }
     }
 
     #[test]

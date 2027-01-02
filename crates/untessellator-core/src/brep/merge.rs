@@ -670,7 +670,7 @@ mod tests {
 
     /// `tv` over `verts`, every facet a facet face, nothing merged yet: the merge of `b` into `a`, as planned.
     fn planned(verts: &[V3], tv: &[[u32; 3]], a: u32, b: u32) -> Option<Plan> {
-        let twin = twins(verts, tv, &[], 1e-9, &Watch::none()).expect("closed");
+        let twin = twins(verts, tv, &[], &|_| false, 1e-9, &Watch::none()).expect("closed");
         let around = Around::of(tv, verts.len(), &Watch::none());
         let alive = vec![true; tv.len()];
         let state = vec![0u8; verts.len()];
@@ -742,7 +742,7 @@ mod tests {
         changed.sort_unstable();
         assert_eq!(changed, vec![2, 3, 9]);
         // the sides y c and c x of the first glued to those d y and x d of the second became
-        let twin = twins(&verts, &tv, &[], 1e-9, &Watch::none()).unwrap();
+        let twin = twins(&verts, &tv, &[], &|_| false, 1e-9, &Watch::none()).unwrap();
         let mut glued: Vec<[usize; 2]> = p.glue.iter().map(|&(u, v)| [u.min(v), u.max(v)]).collect();
         glued.sort_unstable();
         let mut want = vec![[twin[1], twin[5]], [twin[2], twin[4]]];
@@ -788,7 +788,7 @@ mod border {
         // top: 0..6 (a, r_k, r_k+1); bottom: 6..12 (r_k+1, r_k, apex)
         let mut tv: Vec<[u32; 3]> = (0..6).map(|k| [0, ring(k), ring(k + 1)]).collect();
         tv.extend((0..6).map(|k| [ring(k + 1), ring(k), 7]));
-        let twin = twins(&verts, &tv, &[], 1e-9, &Watch::none()).expect("closed");
+        let twin = twins(&verts, &tv, &[], &|_| false, 1e-9, &Watch::none()).expect("closed");
         let around = Around::of(&tv, verts.len(), &Watch::none());
         let alive = vec![true; tv.len()];
         let state = vec![0u8; verts.len()];

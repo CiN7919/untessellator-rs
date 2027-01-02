@@ -462,7 +462,7 @@ export async function start(ctx) {
     if (r === 'taken') return e.d === NONE ? 'outside the facets explored' : `region ${e.d} has it`;
     if (r === 'bend') return `the edge bends ${e.x.toFixed(1)}°, past the most exploring crosses`;
     if (r === 'off') return `off the surface: its farthest corner ${e.x.toFixed(2)} × the region's tolerance`;
-    if (r === 'crease') return 'their sizes differ too much across a curve (a size crease)';
+    if (r === 'crease') return 'their sizes differ too much across a curve (a size crease), or it is a flat side across it that faces the other way';
     if (r === 'barrier') return 'the edge between them is a seam drawn (a barrier)';
     if (r === 'soft') return `a soft barrier: its far corner ${e.x.toFixed(1)} tolerances off the curve the region's bends show`;
     return r;

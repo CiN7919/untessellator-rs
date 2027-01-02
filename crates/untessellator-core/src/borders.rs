@@ -30,10 +30,11 @@
 //! tangent. A face cut in a few chords, each turning past the limit, has its rulings read as creases.
 
 use super::geom::{V3, add, cmp_f64, cross, dot, norm, scale, sub};
-use super::hashing::HashMap;
+use super::hashing::{HashMap, HashSet};
 use super::measurements::PREFLIGHT_DEV;
 use super::mesh::Mesh;
 use super::painting::BEND_MAX;
+use super::union_find::{find as root, join};
 use super::watch::{Error, Watch, map_bytes, vec_bytes};
 use std::collections::hash_map::Entry;
 
@@ -143,10 +144,48 @@ pub struct Borders {
     pub chains: Vec<Chain>,
     /// Edges of one facet: the mesh's open rim, where no two faces meet.
     pub open: usize,
-    /// Edges of more than two facets (bodies touching, or a fault): no bend across them is one surface's.
+    /// Edges of more than two facets (bodies touching, or a fault): no bend across them is one surface's. A wall two bodies
+    /// own, whose facets the mesh has once for each, has none: it is read once for each, on that body's own facets.
     pub shared: usize,
     /// Facets with no area (or whose corners weld together): they make no edges, and the edges beside them are open.
     pub degenerate: usize,
+}
+
+/// Gives each body whose facets repeat another's ([`Mesh::copies`]) corners of its own where it has them: new numbers in
+/// `idx`, each facet's three, of new points in `verts`. What tells a mesh's edges by their ends then reads every body's
+/// skin there as that of a body alone, each edge between two facets of it. A body is what the facets' neighbours join; a
+/// facet of no area has none and keeps its corners. Stopped by `watch`, it may leave some: the caller checks the watch.
+pub(super) fn part_bodies(mesh: &Mesh, idx: &mut [[u32; 3]], verts: &mut Vec<V3>, watch: &Watch) {
+    if mesh.copies.is_empty() {
+        return;
+    }
+    let mut held = watch.charge("the bodies that own a wall");
+    let mut up: Vec<u32> = (0..mesh.count as u32).collect();
+    held.set(vec_bytes(&up));
+    for (t, edges) in watch.watched(mesh.adjacency.iter().enumerate()) {
+        for e in edges {
+            join(&mut up, t as u32, e.neighbor as u32);
+        }
+    }
+    let (mut bodies, mut shared): (HashSet<u32>, HashSet<u32>) = (HashSet::default(), HashSet::default());
+    for &t in watch.watched(&mesh.copies).filter(|&&t| !mesh.edges(t).is_empty()) {
+        bodies.insert(root(&mut up, t as u32));
+        shared.extend(idx[t]);
+    }
+    let mut own: HashMap<(u32, u32), u32> = HashMap::default();
+    for (t, corners) in watch.watched(idx.iter_mut().enumerate()) {
+        held.at(t, || vec_bytes(&up) + (bodies.capacity() + shared.capacity()) * size_of::<u32>() + map_bytes(&own));
+        let body = root(&mut up, t as u32);
+        if !bodies.contains(&body) {
+            continue;
+        }
+        for c in corners.iter_mut().filter(|c| shared.contains(c)) {
+            *c = *own.entry((body, *c)).or_insert_with(|| {
+                verts.push(verts[*c as usize]);
+                (verts.len() - 1) as u32
+            });
+        }
+    }
 }
 
 /// The mesh's chains, each with its three bends and its class. Empty once `watch` stops (with its error).
@@ -154,7 +193,8 @@ pub struct Borders {
 /// # Errors
 /// [`Error::Cancelled`] or [`Error::OverQuota`] when the watch says to stop.
 pub fn find(mesh: &Mesh, watch: &Watch) -> Result<Borders, Error> {
-    let (idx, verts, _welded) = super::mesh::welded_held(mesh, watch);
+    let (mut idx, mut verts, _welded) = super::mesh::welded_held(mesh, watch);
+    part_bodies(mesh, idx.as_chunks_mut::<3>().0, &mut verts, watch);
     watch.check()?;
     let n = mesh.count.min(idx.len() / 3);
     let mut charge = watch.charge("the borders");

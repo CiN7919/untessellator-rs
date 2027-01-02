@@ -96,6 +96,27 @@ fn a_box_has_twelve_creases_and_nothing_else() {
     }
 }
 
+/// Two boxes on one base, whose facets are each in the mesh twice, once for either: of unlike heights, and leaning
+/// either way from it. Each box reads as it does alone, its base and the base's rim on its own facets, in whatever order
+/// the facets come.
+#[test]
+fn a_wall_two_bodies_own_reads_as_any_other() {
+    let (one, face) = cube(10.0, 4);
+    let lean = |by: f64| one.clone().map(|[x, y, z]| [x + by * z, y, z]);
+    let edges = |of: &Borders, k: Class| of.chains.iter().filter(|c| c.class == k).map(|c| c.edges.len()).sum::<usize>();
+    for (name, a, b) in [("high", one.clone(), one.clone().map(|[x, y, z]| [x, y, 1.7 * z])), ("leaning", lean(0.4), lean(-0.4))] {
+        let two = a.clone().and(&b);
+        assert_eq!((two.mesh().repeated, two.mesh().copies.len()), (0, 32), "{name}");
+        let found = read(&two);
+        let bad = misread(name, &found, &[face.clone(), face.iter().map(|f| f + 6).collect()].concat(), creases_and_inside);
+        assert!(bad.is_empty() && found.shared == 0, "{name}: {} shared, {bad:#?}", found.shared);
+        for class in Class::ALL {
+            let alone = edges(&read(&a), class) + edges(&read(&b), class);
+            assert!([&two, &two.clone().shuffled(7)].into_iter().all(|m| edges(&read(m), class) == alone), "{name}: {class:?}");
+        }
+    }
+}
+
 /// The facets of a plate `w` x `h` x `t` with a round hole through its middle (radius `r`, in `chords`), each plane cut
 /// from border to border (its top and bottom a ring of facets from the hole's rim to the outline, its four sides two
 /// facets each, the hole's wall one row of quads); and each facet's face: 0 top, 1 bottom, 2 to 5 the sides, 6 the hole.

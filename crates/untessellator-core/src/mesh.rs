@@ -1,8 +1,11 @@
 //! Facets, adjacency and curvature of a triangle soup (js/meshCore.js, js/bodies.js pairEdges, js/curvature.js).
 
+use super::brep::NONE;
+use super::brep::twins::{Left, Side, pair_left, wedges};
 use super::geom::*;
 use super::hashing::{Fixed, HashMap};
 use super::watch::{Error, Holder, Watch, map_bytes, vec_bytes};
+use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
 use std::hash::BuildHasher;
 
@@ -45,6 +48,9 @@ pub struct Mesh {
     pub on_rel: f64,
     /// How many of the facets given repeated another and were left out ([`once`]).
     pub repeated: usize,
+    /// The facets that repeat one before them and stayed, as another body owns each (see [`Once::copies`]); of a part of
+    /// another mesh, none.
+    pub copies: Vec<usize>,
     /// Each facet's number among those given, ascending; empty where none was left out ([`Mesh::given`]).
     given: Vec<usize>,
     /// The bytes its own tables hold (bytes, without the fits), counted once as it is built.
@@ -80,19 +86,19 @@ impl Mesh {
         Mesh::of(once, watch)
     }
 
-    /// The mesh of some facets of another, `positions` their corners: that one has each facet once, and so has this.
+    /// The mesh of some facets of another, `positions` their corners: none is left out, as that one has none to leave out.
     pub(super) fn part(positions: Vec<f64>, watch: &Watch) -> Result<Mesh, Error> {
-        Mesh::of(Once { positions, given: Vec::new(), repeated: 0 }, watch)
+        Mesh::of(Once { positions, given: Vec::new(), repeated: 0, copies: Vec::new() }, watch)
     }
 
-    /// The mesh of facets that are each there once.
+    /// The mesh of facets none of which is to be left out.
     fn of(once: Once, watch: &Watch) -> Result<Mesh, Error> {
-        let Once { positions, given, repeated } = once;
+        let Once { positions, given, repeated, copies } = once;
         let count = positions.len() / 9;
         let per_facet = 9 * size_of::<f64>() + 2 * size_of::<V3>() + 2 * size_of::<f64>() + 2 * size_of::<bool>() + size_of::<Vec<Edge>>();
         // its tables, in the ledger before they are made (the neighbours' lists are charged as they fill)
         let mut held = watch.charge("the mesh");
-        if held.set(count.saturating_mul(per_facet) + vec_bytes(&given)) {
+        if held.set(count.saturating_mul(per_facet) + vec_bytes(&given) + vec_bytes(&copies)) {
             watch.check()?;
         }
         let mut centroids = vec![[0.0; 3]; count];
@@ -140,6 +146,7 @@ impl Mesh {
             fits: Default::default(),
             on_rel: super::measurements::PREFLIGHT_DEV,
             repeated,
+            copies,
             given,
             tables: 0,
         };
@@ -149,7 +156,7 @@ impl Mesh {
         mesh.curvature = facet_curvature(&mesh, watch);
         watch.check()?;
         let edges: usize = watch.watched(&mesh.adjacency).map(|a| a.capacity() * size_of::<Edge>()).sum();
-        mesh.tables = count * per_facet + edges + vec_bytes(&mesh.given);
+        mesh.tables = count * per_facet + edges + vec_bytes(&mesh.given) + vec_bytes(&mesh.copies);
         // held from here as the mesh, which painting holds again with its fits
         drop(held);
         watch.hold(Holder::Mesh, mesh.bytes())?;
@@ -259,7 +266,7 @@ impl Mesh {
     }
 }
 
-/// Facets each there once ([`once`]).
+/// Facets each there once, or once for each body that owns it ([`once`]).
 pub struct Once {
     /// Nine coordinates a facet, in the order given.
     pub positions: Vec<f64>,
@@ -267,12 +274,15 @@ pub struct Once {
     pub given: Vec<usize>,
     /// How many were left out.
     pub repeated: usize,
+    /// The facets here that repeat one before them, each of them another body's ([`owned`]), ascending.
+    pub copies: Vec<usize>,
 }
 
 /// The facets of `positions` (nine coordinates each) without those that repeat an earlier one: the same three corners in
 /// the same turn, whichever they start at. A facet twice on one place bounds nothing the first does not, but every side
 /// of it then has three facets or more, of which no two are told to lie next to each other for certain. The same corners
-/// the other way round are another facet, the back of a sheet with no thickness: it stays.
+/// the other way round are another facet, the back of a sheet with no thickness: it stays. So does a repeat that two
+/// bodies own, one each ([`owned`]): left out, it would leave a hole in one of them.
 ///
 /// # Errors
 /// [`Error::Cancelled`] when the watch said to stop; [`Error::Refused`] for coordinates that are not whole facets.
@@ -287,7 +297,8 @@ pub fn once(positions: Vec<f64>, watch: &Watch) -> Result<Once, Error> {
     if held.set(map_bytes(&first)) {
         watch.check()?;
     }
-    let mut again: Vec<usize> = Vec::new();
+    // each repeat: the facet it repeats and its own number
+    let mut again: Vec<[usize; 2]> = Vec::new();
     for (t, f) in watch.watched(facets.iter().enumerate()) {
         let corners = turn(f);
         let mut at = Fixed::default().hash_one(corners);
@@ -298,7 +309,7 @@ pub fn once(positions: Vec<f64>, watch: &Watch) -> Result<Once, Error> {
                     break;
                 }
                 Entry::Occupied(there) if facets.get(*there.get()).is_some_and(|o| turn(o) == corners) => {
-                    again.push(t);
+                    again.push([*there.get(), t]);
                     held.at(again.len(), || map_bytes(&first) + vec_bytes(&again));
                     break;
                 }
@@ -310,18 +321,25 @@ pub fn once(positions: Vec<f64>, watch: &Watch) -> Result<Once, Error> {
         }
     }
     watch.check()?;
-    let repeated = again.len();
-    if repeated == 0 {
-        return Ok(Once { positions, given: Vec::new(), repeated });
-    }
     drop(first);
+    let stays = if again.is_empty() { Vec::new() } else { owned(facets, &again, watch)? };
+    // those left out, and the numbers of those that stay among the facets then left
+    let (mut out, mut copies): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+    for (&[_, t], stays) in watch.watched(again.iter().zip(stays)) {
+        if stays { copies.push(t - out.len()) } else { out.push(t) }
+    }
+    drop(again);
+    let repeated = out.len();
+    if repeated == 0 {
+        return Ok(Once { positions, given: Vec::new(), repeated, copies });
+    }
     let left = facets.len() - repeated;
-    if held.set(vec_bytes(&again) + left.saturating_mul(size_of::<[f64; 9]>() + size_of::<usize>())) {
+    if held.set(vec_bytes(&out) + vec_bytes(&copies) + left.saturating_mul(size_of::<[f64; 9]>() + size_of::<usize>())) {
         watch.check()?;
     }
     let mut kept = Vec::with_capacity(9 * left);
     let mut given = Vec::with_capacity(left);
-    let mut next = again.iter().copied().peekable();
+    let mut next = out.iter().copied().peekable();
     for (t, f) in watch.watched(facets.iter().enumerate()) {
         if next.next_if_eq(&t).is_none() {
             kept.extend_from_slice(f);
@@ -329,7 +347,120 @@ pub fn once(positions: Vec<f64>, watch: &Watch) -> Result<Once, Error> {
         }
     }
     watch.check()?;
-    Ok(Once { positions: kept, given, repeated })
+    Ok(Once { positions: kept, given, repeated, copies })
+}
+
+/// Of each repeat in `again` (the facet it repeats and its own number), whether it stays. Two bodies that overlap with a
+/// wall in common, or stand in one another, may own the same facets, each the whole of its own skin: without a second
+/// copy one of the two has a hole. So how often each facet stays is told by its sides: as many of those that stay run a
+/// side ahead as run it back. Each facet stays once at least and as often as it is there at most, and where the others on
+/// one of its sides leave it less room than that, it is held to what they leave; until no side tells more. What is still
+/// open then stays as seldom as it may: nothing needs a body given twice, also where it touches such a wall.
+///
+/// What goes is told before what stays, so that a wall whose rim is not closed by it goes whole.
+fn owned(facets: &[[f64; 9]], again: &[[usize; 2]], watch: &Watch) -> Result<Vec<bool>, Error> {
+    let mut held = watch.charge("the facets two bodies own");
+    // a facet's sides, each from its lower end, and which way the facet runs it (0: from there)
+    let sides = |t: usize| {
+        let c = facets.get(t).map_or([[0; 3]; 3], turn);
+        [(c[0], c[1]), (c[1], c[2]), (c[2], c[0])].map(|(a, b)| ([a.min(b), a.max(b)], usize::from(a >= b)))
+    };
+    // the facets there more than once, each told by its first: its sides by number, how often it stays at least and at
+    // most; and which of them each repeat is of
+    let (mut firsts, mut number): (HashMap<usize, usize>, HashMap<[[u64; 3]; 2], usize>) = (HashMap::default(), HashMap::default());
+    let mut of: Vec<[(usize, usize); 3]> = Vec::new();
+    let mut stays: Vec<[i64; 2]> = Vec::new();
+    let mut repeats: Vec<usize> = Vec::with_capacity(again.len());
+    for (i, &[first, _]) in watch.watched(again.iter().enumerate()) {
+        let g = *firsts.entry(first).or_insert(of.len());
+        if g == of.len() {
+            of.push(sides(first).map(|(side, way)| {
+                let next = number.len();
+                (*number.entry(side).or_insert(next), way)
+            }));
+            stays.push([1, 1]);
+        }
+        stays[g][1] += 1;
+        repeats.push(g);
+        held.at(i, || map_bytes(&firsts) + map_bytes(&number) + vec_bytes(&of) + vec_bytes(&stays) + vec_bytes(&repeats));
+    }
+    drop(firsts);
+    // how many facets run each of those sides either way, at least and at most
+    let mut run = vec![[[0i64; 2]; 2]; number.len()];
+    let mut next = again.iter().map(|r| r[1]).peekable();
+    for t in watch.indices(facets.len()) {
+        let least = i64::from(next.next_if_eq(&t).is_none());
+        for (side, way) in sides(t) {
+            if let Some(&s) = number.get(&side) {
+                run[s][0][way] += least;
+                run[s][1][way] += 1;
+            }
+        }
+    }
+    drop(number);
+    // the facets on each side, those there most often first, and where a side's begin
+    let mut on: Vec<(usize, Reverse<i64>, usize, usize)> = Vec::with_capacity(3 * of.len());
+    for (g, sides) in watch.watched(of.iter().enumerate()) {
+        on.extend(sides.map(|(s, way)| (s, Reverse(stays[g][1]), g, way)));
+    }
+    on.sort_unstable();
+    let mut begin = vec![0; run.len()];
+    for (i, o) in watch.watched(on.iter().enumerate().rev()) {
+        begin[o.0] = i;
+    }
+    // the sides to ask, for what goes, and when nothing more does, for what stays; and the room each had when last asked.
+    // A facet is looked at again on a side only where that has come below what it was there for, so once for each time
+    // it is there at most
+    let mut ask: Vec<usize> = (0..run.len()).rev().collect();
+    let mut sure = ask.clone();
+    let mut asked = vec![[[i64::MAX; 2]; 2]; run.len()];
+    held.set(
+        vec_bytes(&of)
+            + vec_bytes(&stays)
+            + vec_bytes(&repeats)
+            + vec_bytes(&run)
+            + vec_bytes(&on)
+            + vec_bytes(&begin)
+            + vec_bytes(&asked)
+            + 2 * (ask.len() + 3 * again.len()) * size_of::<usize>(),
+    );
+    while let Some((s, stay)) = ask.pop().map(|s| (s, false)).or_else(|| sure.pop().map(|s| (s, true))) {
+        if watch.ticks(1) {
+            break;
+        }
+        for way in [0, 1] {
+            // between the least that run it this way and the most that run it back: no facet of either may vary by more
+            let room = (run[s][1][1 - way] - run[s][0][way]).max(0);
+            if room >= asked[s][usize::from(stay)][way] {
+                continue;
+            }
+            asked[s][usize::from(stay)][way] = room;
+            for &(_, _, g, w) in watch.watched(on[begin[s]..].iter().take_while(|o| o.0 == s && o.1.0 - 1 > room)) {
+                let past = stays[g][1] - stays[g][0] - room;
+                if past <= 0 || (w == way) == stay {
+                    continue;
+                }
+                // those that run it this way stay no oftener, those that run it back no seldomer
+                let (bound, by) = if stay { (0, past) } else { (1, -past) };
+                stays[g][bound] += by;
+                for (q, v) in of[g] {
+                    run[q][bound][v] += by;
+                    ask.push(q);
+                    sure.push(q);
+                }
+            }
+        }
+    }
+    watch.check()?;
+    // the first of a facet's copies stay
+    let mut nth = vec![0; of.len()];
+    Ok(repeats
+        .into_iter()
+        .map(|g| {
+            nth[g] += 1;
+            nth[g] < stays[g][0]
+        })
+        .collect())
 }
 
 /// Facet `f`'s three corners by their bits (-0 as 0), from the least on in its own turn: the same for two facets of the
@@ -393,7 +524,7 @@ fn build_adjacency(mesh: &Mesh, watch: &Watch) -> Vec<Vec<Edge>> {
     let n = mesh.count;
     // the vertices' charge held while their edges are paired
     let (idx, verts, _held) = welded_held(mesh, watch);
-    let across = pair_edges(&idx, &verts, watch);
+    let across = pair_edges(&idx, &verts, mesh.exact(), watch);
     let mut adjacency = vec![Vec::new(); n];
     // stopped: across may be short
     if watch.stopped() {
@@ -418,24 +549,25 @@ fn build_adjacency(mesh: &Mesh, watch: &Watch) -> Vec<Vec<Edge>> {
     adjacency
 }
 
-/// The triangle across edge k (corner k to k + 1) of each triangle; -1 if none (bodies.pairEdges).
-/// Stopped by `watch`, it pairs what it reached.
-pub fn pair_edges(idx: &[u32], v: &[V3], watch: &Watch) -> Vec<i64> {
-    let nt = idx.len() / 3;
-    let mut across = vec![-1i64; nt * 3];
+/// The triangle across edge k (corner k to k + 1) of each triangle; -1 if none (bodies.pairEdges). Of more than two
+/// facets on an edge, those that bound one wedge of material pair ([`wedges`]). Where as many begin material as end it
+/// and the wedges do not tell which belong together (two bodies own the facets on either side of it, say), the shells
+/// do, as for the solid and by its tolerance ([`pair_left`]; `tol`: what a wedge is no thinner than), so that what is two
+/// bodies there is not painted as one. Left unpaired, such a wall would be painted facet by facet.
+pub fn pair_edges(idx: &[u32], v: &[V3], tol: f64, watch: &Watch) -> Vec<i64> {
+    let tv = idx.as_chunks::<3>().0;
+    let mut twin = vec![NONE; tv.len() * 3];
     let mut edges: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
     let mut order: Vec<(u32, u32)> = Vec::new();
     let mut held = watch.charge("the mesh's edges");
-    for t in watch.indices(nt) {
+    for (t, &[a, b, c]) in watch.watched(tv.iter().enumerate()) {
         // each edge's list of one or two corners as well
-        held.at(t, || vec_bytes(&across) + map_bytes(&edges) + vec_bytes(&order) + edges.len() * 2 * size_of::<usize>());
-        let (a, b, c) = (idx[t * 3], idx[t * 3 + 1], idx[t * 3 + 2]);
+        held.at(t, || vec_bytes(&twin) + map_bytes(&edges) + vec_bytes(&order) + edges.len() * 2 * size_of::<usize>());
         if a == b || b == c || a == c {
             continue;
         }
-        for k in 0..3 {
-            let (u, w) = (idx[t * 3 + k], idx[t * 3 + (k + 1) % 3]);
-            let key = if u < w { (u, w) } else { (w, u) };
+        for (k, (u, w)) in [(a, b), (b, c), (c, a)].into_iter().enumerate() {
+            let key = (u.min(w), u.max(w));
             edges
                 .entry(key)
                 .or_insert_with(|| {
@@ -445,49 +577,38 @@ pub fn pair_edges(idx: &[u32], v: &[V3], watch: &Watch) -> Vec<i64> {
                 .push(t * 3 + k);
         }
     }
+    let round = |edge: [u32; 2], hs: &[usize]| wedges(v, tv, edge, hs, tol);
+    let (mut left, mut sides): (Vec<Left>, usize) = (Vec::new(), 0);
+    let paired = vec_bytes(&twin) + map_bytes(&edges) + edges.len() * 2 * size_of::<usize>();
     for key in watch.watched(order) {
         let Some(list) = edges.get(&key) else { continue };
-        if list.len() < 2 {
-            continue;
-        }
-        if list.len() == 2 {
-            across[list[0]] = (list[1] / 3) as i64;
-            across[list[1]] = (list[0] / 3) as i64;
-            continue;
-        }
-        // more than two facets on the edge: sort them by angle round it, and pair each facet running the edge
-        // backwards with the next one running it forwards
-        let (ea, eb) = (key.0 as usize, key.1 as usize);
-        let e = normalize(sub(v[eb], v[ea]));
-        let reference = if e[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
-        let b1 = normalize(cross(e, reference));
-        let b2 = cross(e, b1);
-        let mut items: Vec<(f64, i32, usize, usize)> = watch
-            .watched(list)
-            .map(|&corner| {
-                let (t, k) = (corner / 3, corner % 3);
-                let u = idx[t * 3 + k] as usize;
-                let w = idx[t * 3 + (k + 2) % 3] as usize;
-                let r = sub(v[w], v[ea]);
-                let angle = dot(r, b2).atan2(dot(r, b1));
-                let forward = if u == ea { 1 } else { -1 };
-                (angle, forward, t, corner)
-            })
-            .collect();
-        items.sort_by(|x, y| cmp_f64(x.0, y.0).then(((x.1 != 1) as i32).cmp(&((y.1 != 1) as i32))).then(x.2.cmp(&y.2)));
-        let n = items.len();
-        for i in watch.indices(n) {
-            if items[i].1 != -1 {
-                continue;
-            }
-            let next = items[(i + 1) % n];
-            if next.1 == 1 {
-                across[items[i].3] = next.2 as i64;
-                across[next.3] = items[i].2 as i64;
+        match list[..] {
+            [] | [_] => {}
+            [h, g] => (twin[h], twin[g]) = (g, h),
+            _ => {
+                if watch.ticks(list.len()) {
+                    break;
+                }
+                let edge = [key.0, key.1];
+                let (round, clear) = round(edge, list);
+                if !clear && 2 * round.iter().filter(|s| s.begins).count() == round.len() {
+                    sides += round.capacity();
+                    left.push((edge, round));
+                    held.at(left.len(), || paired + vec_bytes(&left) + sides * size_of::<Side>());
+                    continue;
+                }
+                // each facet that begins material with the next round the edge, where that one ends it
+                for (p, q) in round.iter().zip(round.iter().cycle().skip(1)) {
+                    if p.begins && !q.begins {
+                        (twin[p.half], twin[q.half]) = (q.half, p.half);
+                    }
+                }
             }
         }
     }
-    across
+    drop((edges, held));
+    pair_left(&mut twin, left, round, watch);
+    watch.map(&twin, |&g| if g == NONE { -1 } else { (g / 3) as i64 })
 }
 
 /// Median dihedral of the edges bending 1-60 degrees (regionGrow.meshStepAngle).
@@ -597,8 +718,10 @@ fn facet_curvature(mesh: &Mesh, watch: &Watch) -> Curvature {
 
 #[cfg(test)]
 mod tests {
+    use super::super::union_find::{find, join};
     use super::*;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const A: V3 = [0.0, 0.0, 0.0];
     const B: V3 = [1.0, 0.0, 0.0];
@@ -625,6 +748,124 @@ mod tests {
         assert_eq!((mesh.count, mesh.repeated, [0, 1, 2, 3].map(|t| mesh.given(t))), (3, 4, [0, 2, 4, 3]));
         let notes = notes.into_inner().unwrap();
         assert!(matches!(&notes[..], [n] if n.starts_with("warning: 4 of the 7 facets repeat another")), "{notes:?}");
+    }
+
+    /// The facets of a tetrahedron, outward.
+    fn tetrahedron([o, x, y, z]: [V3; 4]) -> [[V3; 3]; 4] {
+        [[o, y, x], [o, x, z], [o, z, y], [x, y, z]]
+    }
+
+    /// A facet that is the skin of two bodies stays, one each, and so does one of three; a body given twice, or a
+    /// patch of its skin laid on it, does not: a tetrahedron, and others on one of its facets that reach further.
+    #[test]
+    fn a_facet_two_bodies_own_stays() {
+        let on = |h: f64| tetrahedron([A, B, C, [0.0, 0.0, h]]);
+        let count = |bodies: &[&[[V3; 3]]]| {
+            let once = once(bodies.concat().concat().concat(), &Watch::none()).unwrap();
+            (once.positions.len() / 9, once.repeated)
+        };
+        // the facet on A, B, C the same in each
+        assert_eq!(count(&[&on(1.0), &on(2.0)]), (8, 0));
+        assert_eq!(count(&[&on(1.0), &on(2.0), &on(3.0)]), (12, 0));
+        // one of the two given twice, whole, and a facet of it alone
+        assert_eq!(count(&[&on(1.0), &on(2.0), &on(2.0)]), (8, 4));
+        assert_eq!(count(&[&on(1.0), &on(1.0)]), (4, 4));
+        assert_eq!(count(&[&on(1.0), &on(1.0)[..1]]), (4, 1));
+        assert_eq!(count(&[&on(1.0), &on(1.0)[..3]]), (4, 3));
+    }
+
+    /// What touches a wall two bodies own is told by itself, not with the wall, though the repeats of both lie next to
+    /// each other: a body given twice that touches the wall's rim along one side goes once, and so does a facet beside
+    /// the wall given again; the wall stays with both.
+    #[test]
+    fn what_touches_a_wall_two_bodies_own_is_told_apart_from_it() {
+        let on = |h: f64| tetrahedron([A, B, C, [0.0, 0.0, h]]);
+        let count = |bodies: &[&[[V3; 3]]]| {
+            let once = once(bodies.concat().concat().concat(), &Watch::none()).unwrap();
+            (once.positions.len() / 9, once.repeated, once.copies)
+        };
+        let (short, tall) = (on(1.0), on(2.0));
+        assert_eq!(count(&[&short, &tall]), (8, 0, vec![4]));
+        // beside the wall A, B, C, along its side A-B
+        let beside = tetrahedron([B, A, [0.5, -1.0, 0.0], [0.5, -0.5, 1.0]]);
+        assert_eq!(count(&[&short, &tall, &beside, &beside]), (12, 4, vec![4]));
+        assert_eq!(count(&[&beside, &short, &beside, &tall]), (12, 4, vec![8]));
+        for t in 1..4 {
+            assert_eq!(count(&[&short, &short[t..=t], &tall]), (8, 1, vec![4]), "side {t} again");
+        }
+        // both bodies given twice
+        assert_eq!(count(&[&short, &tall, &short, &tall]), (8, 8, vec![4]));
+    }
+
+    /// Two layers of a wall, each facet given as often as there are bodies on it, take work in the facets there are: with
+    /// 20,000 on one side the watch is asked no more a facet than with 2,000.
+    #[test]
+    fn facets_given_again_cost_what_they_are() {
+        let asked = |n: usize| {
+            let bodies: Vec<[V3; 3]> = (0..n).flat_map(|k| tetrahedron([A, B, C, [0.0, 0.0, 1.0 + k as f64]])).collect();
+            let asks = AtomicUsize::new(0);
+            let count = || {
+                asks.fetch_add(1, Ordering::Relaxed);
+                false
+            };
+            let all = once(bodies.concat().concat(), &Watch::new(&count, &|_| {})).unwrap();
+            assert_eq!((all.repeated, all.copies.len()), (0, n - 1));
+            asks.into_inner()
+        };
+        let (few, many) = (asked(2_000), asked(20_000));
+        assert!(many <= 12 * few + 100, "{few} asks with 2,000, {many} with 20,000");
+    }
+
+    /// Two bodies on one wall of several facets, a pyramid in a taller one: round each side inside the wall lie two
+    /// facets of either, the same two. Each body keeps its own copy of the wall in one piece: every facet has its three
+    /// neighbours, and those reached from one are one body, closed. (Paired by their angles alone, a facet of each copy
+    /// is left without a neighbour at every such side, and the wall is painted in as many pieces as it has facets.)
+    #[test]
+    fn a_wall_two_bodies_own_is_one_piece_in_each() {
+        let mid = |p: V3, q: V3| scale(add(p, q), 0.5);
+        let (ab, bc, ca) = (mid(A, B), mid(B, C), mid(C, A));
+        let wall = [[A, ca, ab], [B, ab, bc], [C, bc, ca], [ab, ca, bc]];
+        let on = |h: f64| {
+            let top = [0.0, 0.0, h];
+            let sides = [[A, ab], [ab, B], [B, bc], [bc, C], [C, ca], [ca, A]].map(|[p, q]| [p, q, top]);
+            [&wall[..], &sides].concat()
+        };
+        // the facets of the two bodies in turn, so that no order tells them apart
+        let both: Vec<[V3; 3]> = on(1.0).into_iter().zip(on(2.0)).flat_map(|(a, b)| [a, b]).collect();
+        let mesh = Mesh::new(both.concat().concat()).unwrap();
+        assert_eq!((mesh.count, mesh.repeated), (20, 0));
+        assert!(mesh.adjacency.iter().all(|e| e.len() == 3), "{:?}", mesh.adjacency);
+        let mut up: Vec<u32> = (0..20).collect();
+        for (t, edges) in mesh.adjacency.iter().enumerate() {
+            edges.iter().for_each(|e| join(&mut up, t as u32, e.neighbor as u32));
+        }
+        let body: Vec<u32> = (0..20).map(|t| find(&mut up, t)).collect();
+        // the sides of the two bodies follow their walls, each body's in every second place
+        assert_ne!(body[8], body[9]);
+        for (t, of) in body.iter().enumerate().skip(8) {
+            assert_eq!(*of, body[8 + t % 2], "side {t}");
+        }
+        assert_eq!(body.iter().filter(|b| **b == body[8]).count(), 10);
+    }
+
+    /// A wall with a sheet of no thickness standing on a side of it, the sheet's back split along its other diagonal:
+    /// round that side a facet of the front and one of the back lie at one angle but for rounding. The wall goes on in
+    /// the same of the two however they are turned, and the other is nobody's neighbour there.
+    #[test]
+    fn a_wall_goes_on_in_one_side_of_a_sheet() {
+        for k in 0..60 {
+            let (u, w) = (f64::from(k) * 0.37, f64::from(k) * 0.53);
+            let x = [u.cos() * w.cos(), u.sin() * w.cos(), w.sin()];
+            let y = [-u.sin(), u.cos(), 0.0];
+            let z = cross(x, y);
+            let at = |i: f64, j: f64, h: f64| add(add(scale(x, i), scale(y, j)), scale(z, h));
+            let (p, q) = (at(0.0, 0.0, 0.0), at(0.0, 3.1, 0.0));
+            let (r, s) = (at(7.3, 3.1, 0.0), at(7.3, 0.0, 0.0));
+            let facets = [[p, r, q], [p, s, r], [p, q, s], [q, r, s], [p, q, at(0.0, 1.0, 5.7)]];
+            let mesh = Mesh::new(facets.concat().concat()).unwrap();
+            let beside: Vec<usize> = mesh.adjacency[4].iter().map(|e| e.neighbor).collect();
+            assert_eq!(beside, [0], "turned {k}");
+        }
     }
 
     /// Facets none of which repeats another are the very ones given: no copy made, no number changed, nothing told.

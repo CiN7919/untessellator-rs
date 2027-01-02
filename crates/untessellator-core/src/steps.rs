@@ -35,7 +35,8 @@ pub enum Refused {
     Bend(f64),
     /// The edge between the two is a barrier the caller gave (painting::Barriers).
     Barrier,
-    /// The two facets' sizes differ too much across a curved surface (a size crease).
+    /// The two facets' sizes differ too much across a curved surface (a size crease), or the
+    /// one reached is a flat side across it that faces the other way.
     Crease,
     /// The region's surface does not hold it: its farthest corner, in tolerances of the region.
     Off(f64),

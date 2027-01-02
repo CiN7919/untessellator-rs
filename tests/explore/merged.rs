@@ -342,6 +342,47 @@ fn the_regions_do_not_hang_on_the_facets_order_or_the_parts_turn() {
     }
 }
 
+/// Two bodies that own a wall keep their regions apart, each its own faces: two boxes on one base, and two tubes of
+/// unlike length on one base, whose walls are both's up to the shorter one's top and go on as the longer one's. The
+/// wall's facets are in the mesh once for each.
+#[test]
+fn a_wall_two_bodies_own_is_in_a_region_of_each() {
+    let tube = |up: usize| {
+        let z = 2.0 * up as f64;
+        let p = Profile::start((4.0, 0.0)).line((6.0, 0.0), 2).line((6.0, z), up).line((4.0, z), 2).line((4.0, 0.0), up);
+        let swept = p.revolve(&shapes::steps(0.0, 360.0, 24));
+        // the corners after a whole turn those of none, to the bit
+        (swept.soup.map(|p| p.map(|c| if c.abs() < 1e-9 { 0.0 } else { c })), swept.face)
+    };
+    let (one, face) = cube(10.0, 4);
+    let high = one.clone().map(|[x, y, z]| [x, y, 1.7 * z]);
+    for (name, (a, of_a), (b, of_b)) in [("boxes", (one, face.clone()), (high, face)), ("tubes", tube(4), tube(8))] {
+        let faces = 1 + of_a.iter().max().unwrap();
+        let soup = a.and(&b);
+        let face: Vec<u32> = of_a.iter().copied().chain(of_b.iter().map(|f| f + faces)).map(|f| f as u32).collect();
+        let (repeated, copies) = (soup.mesh().repeated, soup.mesh().copies.len());
+        assert!(repeated == 0 && copies > 0, "{name}: {repeated} left out, {copies} there twice");
+        // which copy of a facet is whose is nothing's to tell: each region by its facets' corners
+        let regions = |soup: &Soup, of: &[u32]| {
+            let mut all = std::collections::HashMap::<u32, Vec<Vec<[u64; 3]>>>::new();
+            for (t, facet) in soup.mesh().positions.chunks(9).enumerate() {
+                let mut corners: Vec<[u64; 3]> = facet.chunks(3).map(|p| [p[0], p[1], p[2]].map(f64::to_bits)).collect();
+                corners.sort_unstable();
+                all.entry(of[t]).or_default().push(corners);
+            }
+            let mut all: Vec<_> = all.into_values().collect();
+            all.iter_mut().for_each(|r| r.sort_unstable());
+            all.sort_unstable();
+            all
+        };
+        let wanted = regions(&soup, &face);
+        for m in [&soup, &soup.clone().shuffled(7)] {
+            let r = read(m);
+            assert!(regions(m, &r.region) == wanted, "{name}: {} regions of {}", r.count, wanted.len());
+        }
+    }
+}
+
 #[test]
 fn a_mesh_with_no_facets_has_no_regions() {
     let mesh = Mesh::new(Vec::new());

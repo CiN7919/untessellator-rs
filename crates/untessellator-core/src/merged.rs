@@ -277,17 +277,21 @@ fn topo<'m>(mesh: &'m Mesh, watch: &Watch, charge: &mut Charge) -> Result<Topo<'
             *slot = id(mesh.corner(t, k), &mut verts, &mut ids);
         }
     }
+    drop(ids);
+    borders::part_bodies(mesh, &mut vid, &mut verts, watch);
     watch.check()?;
     let mut edges: Vec<Ed> = Vec::with_capacity(found.edges.len());
     for (i, e) in watch.watched(found.edges.iter()).enumerate() {
-        charge.at(i, || base + vec_bytes(&vid) + map_bytes(&ids) + vec_bytes(&verts) + vec_bytes(&edges));
+        charge.at(i, || base + vec_bytes(&vid) + vec_bytes(&verts) + vec_bytes(&edges));
         let (f, g) = (e.facets[0], e.facets[1]);
+        // its ends as the facet on its left has them
+        let k = usize::from(e.sides[0]);
         let (af, ag) = (mesh.areas.get(f).copied().unwrap_or(0.0), mesh.areas.get(g).copied().unwrap_or(0.0));
         edges.push(Ed {
             f,
             g,
-            a: id(e.ends[0], &mut verts, &mut ids),
-            b: id(e.ends[1], &mut verts, &mut ids),
+            a: vid[f][k],
+            b: vid[f][(k + 1) % 3],
             len: e.length,
             bend: e.bend,
             rounding: e.rounding,
@@ -297,7 +301,6 @@ fn topo<'m>(mesh: &'m Mesh, watch: &Watch, charge: &mut Charge) -> Result<Topo<'
         });
     }
     watch.check()?;
-    drop(ids);
     drop(found);
     let nv = verts.len();
     let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(2 * edges.len());

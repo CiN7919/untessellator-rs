@@ -4,6 +4,7 @@
 
 mod common;
 
+use common::gridded::{TWO_ON_A_BASE, two_on_a_base};
 use common::{shared_edge, testdata};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -230,8 +231,9 @@ fn the_ng_loop_stops_when_told_and_its_progress_goes_forward() {
 /// The border finder (borders::find, experimental): stopped at any ask it is cancelled, soon; unstopped it answers the same.
 #[test]
 fn the_border_finder_stops_when_told() {
-    for name in PARTS {
-        let m = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap();
+    for name in PARTS.into_iter().chain([TWO_ON_A_BASE]) {
+        let m =
+            if name == TWO_ON_A_BASE { two_on_a_base(20) } else { Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap() };
         let asks = AtomicUsize::new(0);
         let count = || {
             asks.fetch_add(1, Ordering::Relaxed);
@@ -372,12 +374,14 @@ fn the_located_faults_stop_when_told() {
 
 /// Many bodies that share one edge, thin wedges each a little through the next, and many that share three edges and lie
 /// in each other, which nothing tells apart (brep::bodies_watched): the work grows as the facets do, however many meet
-/// at an edge (by the times it asks), and it asks all along.
+/// at an edge (by the times it asks), and it asks all along; so it does where the mesh is loaded, and there it stops.
 #[test]
 fn many_facets_round_an_edge_are_paired_in_as_many_steps() {
     for (name, many, apart) in [("wedges", shared_edge::wedges as fn(usize) -> Vec<f64>, true), ("lenses", shared_edge::lenses, false)] {
-        let asks = |n: usize| {
-            let m = Mesh::new(many(n)).unwrap();
+        let positions = many(5_000);
+        stops_at_any_ask(name, 3, &|w| Mesh::new_watched(positions.clone(), w).map(|m| m.count));
+        let asks = |n: usize, loading: bool| {
+            let positions = many(n);
             let (asks, last) = (AtomicUsize::new(0), Mutex::new((Instant::now(), Duration::ZERO)));
             let count = || {
                 asks.fetch_add(1, Ordering::Relaxed);
@@ -385,14 +389,23 @@ fn many_facets_round_an_edge_are_paired_in_as_many_steps() {
                 *last = (Instant::now(), last.1.max(last.0.elapsed()));
                 false
             };
-            let told = brep::bodies_watched(&m, &Watch::new(&count, &|_| {})).unwrap();
-            assert_eq!((told.refused.is_none(), told.count == n), (apart, apart), "{name}: {} bodies, {:?}", told.count, told.refused);
+            let w = Watch::new(&count, &|_| {});
+            if loading {
+                Mesh::new_watched(positions, &w).unwrap();
+            } else {
+                let m = Mesh::new(positions).unwrap();
+                *last.lock().unwrap() = (Instant::now(), Duration::ZERO);
+                let told = brep::bodies_watched(&m, &w).unwrap();
+                assert_eq!((told.refused.is_none(), told.count == n), (apart, apart), "{name}: {} bodies, {:?}", told.count, told.refused);
+            }
             let longest = last.lock().unwrap().1;
             assert!(longest <= STOPS_WITHIN, "{name}: {n} bodies, {longest:?} without asking");
             asks.load(Ordering::Relaxed)
         };
-        let (few, more) = (asks(5_000), asks(40_000));
-        assert!(more <= 10 * few, "{name}: {few} asks for 5000 bodies, {more} for 40000");
+        for loading in [false, true] {
+            let (few, more) = (asks(5_000, loading), asks(40_000, loading));
+            assert!(more <= 10 * few, "{name}: {few} asks for 5000 bodies, {more} for 40000 (loading: {loading})");
+        }
     }
 }
 
@@ -552,8 +565,9 @@ fn probe_longest_stretch_between_asks() {
 /// they come out the same.
 #[test]
 fn the_merged_regions_stop_when_told() {
-    for name in PARTS {
-        let m = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap();
+    for name in PARTS.into_iter().chain([TWO_ON_A_BASE]) {
+        let m =
+            if name == TWO_ON_A_BASE { two_on_a_base(20) } else { Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap() };
         let asks = AtomicUsize::new(0);
         let count = || {
             asks.fetch_add(1, Ordering::Relaxed);

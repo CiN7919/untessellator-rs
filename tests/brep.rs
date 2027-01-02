@@ -1441,6 +1441,11 @@ fn a_mesh_in_one_piece_is_told_by_its_edges() {
         assert!(!brep::in_one_piece(&two.mesh(), &Watch::none()), "{name}");
     }
     assert!(!brep::in_one_piece(&hollow_cube().0.mesh(), &Watch::none()));
+    // a cube in itself, turned an eighth about an edge: by the order round that edge alone each skin goes on in the other
+    let (mut turned, h) = (one.clone(), 0.5f64.sqrt());
+    (0..one.count()).for_each(|t| turned.tri([0, 1, 2].map(|k| one.corner(t, k)).map(|p| [h * (p[0] - p[1]), h * (p[0] + p[1]), p[2]]), 0));
+    assert_eq!(brep::bodies(&turned.mesh()).count, 2);
+    assert!(!brep::in_one_piece(&turned.mesh(), &Watch::none()));
     // slivers the solid absorbs, of no area, are no pieces of their own
     assert!(brep::in_one_piece(&sliver_chain(12).mesh(), &Watch::none()));
 }
@@ -2187,6 +2192,136 @@ fn bodies_sharing_all_their_edges_are_told_apart_or_refused() {
     }
 }
 
+/// Two bodies may own the same facets, one inside the other with a wall in common: a corner of a cube cut off as a
+/// tetrahedron and laid back in the whole cube, its three right-angled sides facets of the cube too. Each keeps its own:
+/// two bodies, valid, of their own volumes. A body given twice is one, also where it touches that wall's rim, and so is a
+/// facet beside the wall given again: what is given twice is told by itself, and the wall stays with both. Given a
+/// rounding off, it is not told, and refused.
+#[test]
+fn facets_two_bodies_own_stay_with_both() {
+    let mut soup = cube_soup([0.0; 3], 1.0, 0, &[0, 2, 4]);
+    let whole = soup.count();
+    let [o, x, y, z] = [[0; 3], [1, 0, 0], [0, 1, 0], [0, 0, 1]].map(v3);
+    for t in [[o, y, x], [o, x, z], [o, z, y], [x, y, z]] {
+        soup.tri(t, 0);
+    }
+    let told = brep::bodies(&soup.mesh());
+    assert_eq!((told.count, &told.refused), (2, &None));
+    let of = |b: usize| told.of.iter().filter(|&&o| o == b).count();
+    assert_eq!((soup.mesh().repeated, of(0), of(1)), (0, whole, 4));
+    let (mut touched, mut again) = (soup.clone(), soup.clone());
+    let (u, v) = ([1.0, 1.0, -1.0], [0.0, 0.0, -1.0]);
+    for t in [[y, x, u], [x, y, v], [u, x, v], [v, y, u]].repeat(2) {
+        touched.tri(t, 0);
+    }
+    assert_eq!((touched.mesh().repeated, brep::check(&touched.mesh())), (4, Ok(brep::Solidity { bodies: 3 })));
+    again.tri([x, y, z], 0);
+    assert_eq!((again.mesh().repeated, brep::check(&again.mesh())), (1, Ok(brep::Solidity { bodies: 2 })));
+    let mut off = cube_soup([1e-9, 0.0, 0.0], 1.0, 0, &[0, 2, 4]);
+    off.extend(&soup);
+    let refused = brep::check(&off.mesh()).expect_err("a rounding off");
+    assert!(refused.contains("two bodies have facets in one place"), "{refused}");
+    let (soup, surfaces) = by_planes(soup);
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.bodies, b.facet_faces(), b.demoted), (2, 0, 0));
+    valid(&b).unwrap();
+    assert_volume(&b, 1.0 + 1.0 / 6.0, 1e-9);
+    let mut twice = cube_soup([0.0; 3], 1.0, 0, &[]);
+    twice.extend(&cube_soup([0.0; 3], 1.0, 0, &[]));
+    assert_eq!((twice.mesh().repeated, brep::check(&twice.mesh())), (12, Ok(brep::Solidity { bodies: 1 })));
+}
+
+/// A mesh refused for a fault elsewhere is not told that a wall two bodies own is one: of the corner of a cube laid back
+/// in it and one facet loose beside them, only that facet's three edges are open, and nothing lies on anything.
+#[test]
+fn a_wall_two_bodies_own_is_told_as_no_defect() {
+    let mut soup = cube_soup([0.0; 3], 1.0, 0, &[0, 2, 4]);
+    let [o, x, y, z] = [[0; 3], [1, 0, 0], [0, 1, 0], [0, 0, 1]].map(v3);
+    for t in [[o, y, x], [o, x, z], [o, z, y], [x, y, z]] {
+        soup.tri(t, 0);
+    }
+    let located = |soup: &Soup| brep::defects_located(&soup.mesh(), &Watch::none()).unwrap();
+    assert_eq!(located(&soup), brep::Defects::default());
+    soup.tri([5, 6, 7].map(|k| [f64::from(k), f64::from(k * k), 9.0]), 0);
+    let refused = brep::check(&soup.mesh()).expect_err("a facet by itself");
+    assert!(refused.ends_with("; in the mesh as given: 3 open edges (one facet)"), "{refused}");
+    let d = located(&soup);
+    assert_eq!((d.open.len(), d.crowded.len(), d.same_way.len(), d.stacked.len()), (3, 0, 0, 0), "{d:?}");
+}
+
+/// Three bodies in one place: a bar, the slab it is half of, and a cube, one of that half's two. Round each edge of the
+/// cube lie facets of all three, those of the other two between its own. Told apart once by the shells the clear edges
+/// make, two stay one shell; that shell looked at by itself comes apart.
+#[test]
+fn three_bodies_in_one_place_come_apart() {
+    let mut soup = Soup::default();
+    for cells in [&[[0, 0, 0]][..], &[[0, 0, 0], [1, 0, 0]], &[[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0]]] {
+        for (c, k, far) in cells.iter().flat_map(|&c| (0..6).map(move |i| (c, i / 2, i32::from(i % 2 == 1)))) {
+            let mut beside = c;
+            beside[k] += 2 * far - 1;
+            if cells.contains(&beside) {
+                continue;
+            }
+            // the side square to axis k, from its corner nearest the origin round, split from there
+            let at = |x: i32, y: i32| {
+                let mut p = c;
+                (p[k], p[(k + 1) % 3], p[(k + 2) % 3]) = (c[k] + far, c[(k + 1) % 3] + x, c[(k + 2) % 3] + y);
+                v3(p)
+            };
+            for [a, b, c] in [[at(0, 0), at(1, 0), at(1, 1)], [at(0, 0), at(1, 1), at(0, 1)]] {
+                soup.tri(if far == 1 { [a, b, c] } else { [c, b, a] }, 0);
+            }
+        }
+    }
+    assert_eq!(brep::check(&soup.mesh()), Ok(brep::Solidity { bodies: 3 }));
+    let (soup, surfaces) = by_planes(soup);
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.bodies, b.demoted), (3, 0));
+    valid(&b).unwrap();
+    assert_volume(&b, 7.0, 1e-9);
+}
+
+/// Two round bars, one standing in the other on one base: the base and the wall up to the shorter one's top are facets
+/// of both, two of each at every side inside them. Either flow paints the three faces of each bar whole, and nothing of
+/// their borders is open.
+#[test]
+fn a_wall_two_bodies_own_is_painted_whole_in_each() {
+    use untessellator::{measurements::FaceTol, surface::Kind};
+    let bar = |rings: usize| {
+        let n = 48;
+        let at = |i: usize, k: usize| {
+            let turn = std::f64::consts::TAU * (i % n) as f64 / n as f64;
+            [5.0 * turn.cos(), 5.0 * turn.sin(), 2.0 * k as f64]
+        };
+        let wall = (0..n * rings).flat_map(|q| {
+            let (i, k) = (q % n, q / n);
+            let [a, b, c, d] = [at(i, k), at(i + 1, k), at(i + 1, k + 1), at(i, k + 1)];
+            [[a, b, c], [a, c, d]]
+        });
+        let ends = (1..n - 1).flat_map(|i| [[at(0, 0), at(i + 1, 0), at(i, 0)], [at(0, rings), at(i, rings), at(i + 1, rings)]]);
+        wall.chain(ends).collect::<Vec<[V3; 3]>>()
+    };
+    let (short, tall) = (bar(2), bar(5));
+    let mesh = Mesh::new([&short[..], &tall].concat().concat().concat()).unwrap();
+    assert_eq!((mesh.count, mesh.repeated), (short.len() + tall.len(), 0));
+    let w = Watch::none();
+    for ng in [false, true] {
+        let regions = if ng {
+            painting::surfaces_ng(&mesh, FaceTol::Chord, painting::ExplorerNg::default(), &w).unwrap()
+        } else {
+            painting::surfaces(&mesh, &w).unwrap()
+        };
+        let painted = painting::painted(&mesh, &regions, &w).unwrap();
+        let mut faces: Vec<(Option<Kind>, usize)> = painted.groups.iter().map(|g| (g.kind(), g.tris.len())).collect();
+        faces.sort_by_key(|f| f.1);
+        // the four ends, and the two walls
+        let (plane, round) = (Some(Kind::Plane), Some(Kind::Cylinder));
+        assert_eq!(faces, [(plane, 46), (plane, 46), (plane, 46), (plane, 46), (round, 192), (round, 480)], "ng {ng}");
+        let c = brep::conflicts(&mesh, &painted, FaceTol::Chord, &w).unwrap();
+        assert_eq!((c.corners_unclosed, c.misplaced, c.unclosed, c.mergeable_faces), (0, 0, 0, 0), "ng {ng}");
+    }
+}
+
 /// Two unit cubes sharing only an edge, joined by a bridge of three cubes above them: one body pinched along that
 /// edge, of 12 faces, valid, of volume 5: the edge's lower end two vertices, one per fan of facets round it.
 #[test]
@@ -2260,6 +2395,33 @@ fn a_chain_of_slivers_along_an_edge_is_absorbed() {
     assert_eq!((b.bodies, b.surface_faces(), b.facet_faces()), (1, 6, 0));
     valid(&b).unwrap();
     assert_volume(&b, 1.0, 1e-9);
+}
+
+/// The same side as the wall of two bodies, the cube and a box twice as deep behind it: each owns every facet of it, the
+/// slivers too, and is built as the cube is.
+#[test]
+fn slivers_in_a_wall_two_bodies_own_are_absorbed_in_both() {
+    for n in [1, 2, 9] {
+        let mut soup = sliver_chain(n);
+        let one = soup.clone();
+        for t in 0..one.count() {
+            let label = one.labels[t];
+            soup.tri([0, 1, 2].map(|k| one.corner(t, k)).map(|p| [p[0], 2.0 * p[1] - 1.0, p[2]]), if label < 6 { label + 6 } else { label });
+        }
+        // every facet kept, each with the body it came from (a sliver is told of the body at its corners, the first)
+        let (mesh, bodies) = (soup.mesh(), brep::bodies(&soup.mesh()));
+        assert_eq!((mesh.repeated, mesh.count, bodies.count), (0, 2 * one.count(), 2), "{n} slivers");
+        assert!((0..mesh.count).all(|t| soup.labels[t] == usize::MAX || bodies.of[t] == t / one.count()), "{n} slivers: {:?}", bodies.of);
+        let mut surfaces = cube_planes([0.0; 3], 1.0);
+        surfaces.extend(cube_planes([0.0; 3], 1.0).into_iter().map(|s| match s {
+            Some(Surface::Plane { origin: [x, y, z], normal }) => Some(Surface::Plane { origin: [x, 2.0 * y - 1.0, z], normal }),
+            other => other,
+        }));
+        let b = built(&soup, &surfaces).unwrap();
+        assert_eq!((b.bodies, b.surface_faces(), b.facet_faces(), b.demoted), (2, 12, 0, 0), "{n} slivers");
+        valid(&b).unwrap();
+        assert_volume(&b, 3.0, 1e-9);
+    }
 }
 
 /// A cube whose top plane is painted 5 x tolerance above its facets: the top's corners move onto it (within reach),

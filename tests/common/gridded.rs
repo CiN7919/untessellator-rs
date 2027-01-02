@@ -110,3 +110,15 @@ pub fn boxes_in_a_box(cells: usize) -> Mesh {
     }
     Mesh::new(soup).unwrap()
 }
+
+/// The name, in the tests over parts, of [`two_on_a_base`].
+pub const TWO_ON_A_BASE: &str = "two boxes on one base";
+
+/// Two boxes on one base of `cells` squares a side, the other twice as high: the base's facets are there once for each.
+pub fn two_on_a_base(cells: usize) -> Mesh {
+    let one = gridded_box([&lines(cells, &[]), &lines(cells, &[]), &lines(cells, &[])]);
+    let two = one.iter().enumerate().map(|(k, x)| if k % 3 == 2 { 2.0 * x } else { *x });
+    let mesh = Mesh::new(one.iter().copied().chain(two).collect()).unwrap();
+    assert_eq!((mesh.repeated, mesh.copies.len()), (0, 2 * cells * cells));
+    mesh
+}

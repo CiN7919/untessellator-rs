@@ -64,7 +64,7 @@ pub struct Reconstruction {
     /// The tolerance the surfaces were fitted to (mm), after the limits [`reconstruct`] states.
     pub tolerance: f64,
     /// The body's triangles, as the caller numbered them, ascending. (One of no area may be no body's; one that repeats
-    /// another, the same corners in the same turn, is left out: [`mesh::once`].)
+    /// another, the same corners in the same turn, is left out unless two bodies own it: [`mesh::once`].)
     pub triangles: Vec<usize>,
     /// What the B-rep check did ([`brep::build_checked`]): the solid is a valid one, and on its mesh, where it ended
     /// [`brep::Ended::Clean`].

@@ -32,8 +32,8 @@ A program that only rebuilds solids (`untessellator_core::reconstruct`) can leav
 `default-features = false`: the features `classic` (the classic pipeline: `painting/classic.rs`, `plane_detection.rs`),
 `seams` (`borders.rs`, `merged.rs`, `waves.rs`) and `validate` (`validate.rs`) are on by default.
 
-A facet given twice (the same corners, the same way round) is left out of the mesh: `mesh.repeated` counts them, the watch
-is told a note, and `mesh.given(t)` is facet `t`'s number in `positions`.
+A facet given twice (the same corners, the same way round) is left out of the mesh, unless two bodies own it, one each:
+`mesh.repeated` counts those left out, the watch is told a note, and `mesh.given(t)` is facet `t`'s number in `positions`.
 
 `untessellator_core::reconstruct(positions, triangles, tolerance)` does all of it for a mesh given as points and
 triangles (`reconstruct_watched` with a watch), as the command line does with `--tol`, `--bodies` and `--solid`: the NG
@@ -208,9 +208,10 @@ the painting's tolerance.
 
 The mesh is checked before it is painted (`brep::check`, which `reconstruct` and the command line run first): it
 must be closed, every edge's facets must pair (bodies may touch along an edge or face to face), no facet may lie on
-another the same way round, and each body must enclose a volume. One that is not is refused, and the error counts what
-is wrong in it as given: open edges, edges of more than two facets, edges two facets run the same way, and facets lying
-on another (a surface sheet stacked on a solid's faces, say, or a body given twice, a rounding apart).
+another the same way round but one that two bodies own, and each body must enclose a volume. One that is not is refused,
+and the error counts what is wrong in it as given: open edges, edges of more than two facets, edges two facets run the
+same way, and facets lying on another (a surface sheet stacked on a solid's faces, say, or a body given twice, a rounding
+apart).
 
 `brep::bodies` tells the mesh's separate bodies before any painting, each facet its own: for a solid, the bodies the
 solid is built with, numbered alike (bodies touching along an edge or face to face apart, a cavity's facets with
@@ -241,7 +242,7 @@ their body's); for a mesh that is none, its pieces joined across edges, with the
 - **Topology.**
   - The mesh's vertices are welded (to 1e-6 of the diagonal).
   - A sliver, a facet whose middle vertex lies on its long edge (an STL's way of filling a T-junction), is dropped,
-    and the single facet across that edge is split at the vertex.
+    and the single facet across that edge is split at the vertex; in several bodies' skins at once where they share it.
   - Each body is turned outward, a mesh given inside out too. A mesh with holes or unfilled T-junctions, facets wound
     inconsistently, no facets with area, or a body enclosing no volume is refused.
   - Bodies that touch, along an edge or face to face, are paired apart round each edge they share: each facet goes
