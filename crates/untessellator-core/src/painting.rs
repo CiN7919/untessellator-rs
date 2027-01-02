@@ -16,7 +16,7 @@ use super::surface::{Kind, Surface};
 use super::watch::{Error, Holder, Stage, Watch};
 
 mod classic;
-pub use classic::{Classic, calibrate, surfaces, surfaces_set};
+pub use classic::{Classic, Fill, PLANE_TOL_TIMES, PLANES_MIN_COVER, calibrate, surfaces, surfaces_set, surfaces_within};
 mod barrier_ng;
 mod bend_ng;
 mod claim_ng;
