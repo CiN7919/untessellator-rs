@@ -251,8 +251,8 @@ pub(super) fn turned_by_rounding(t: usize, mesh: &Mesh) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::super::geom::perp;
+    use super::*;
 
     /// A small random source (SplitMix64).
     struct Rng(u64);
