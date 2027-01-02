@@ -139,13 +139,13 @@ numbered as the CLI's log numbers them:
 
 ### The classic pipeline
 
-`pipeline::Flow::Classic` (`painting.rs`) reads the regions in the following stages:
+`pipeline::Flow::Classic` (`painting/classic.rs`) reads the regions in the following stages:
 
 1. **The planes** (4.1; `plane_detection.rs`, PD): the planes among the facets, each a region.
 2. **The game** (4.2). In its first pass the planes fill, then each facet no region holds yet, the most curved first,
    seeds a patch round it, explored along the curve its facets show. Exploring is behind a trait
    (`painting::Explorer`), picked by `Settings::explorer`, so a walk can be swapped or called alone; the classic walk is
-   `painting/explore_classic.rs` (`painting::Classic`). Each kind is fitted to the patch and grown as it doubles, and
+   `painting/classic/explore.rs` (`painting::Classic`). Each kind is fitted to the patch and grown as it doubles, and
    the simplest kind that still holds all of it at the last size any did becomes a region, its tolerance a little past
    the farthest corner of that patch, up to 2.5 times the mesh's. The passes after it reclaim, the largest region
    first: each overfills, its neighbours no larger than it are merged whole where one fit holds both (the simplest kind
@@ -420,7 +420,7 @@ Not in the studio, in the core:
 | `bends.rs` | the mesh's bends, and the tolerances read from them |
 | `plane_detection.rs` (**PD**) | the planes among a region's facets, found by the facets alone; `plane_examples.rs` its test patches |
 | `similarity.rs` | how alike two facets side by side are (`score`), how far they bend apart and how near parallel their sides are |
-| `painting.rs` | the painter: the classic regions, and the painting made of any regions (`Group`, `Painted`); `painting/explore_classic.rs` the classic walk, `painting/*_ng.rs` the NG pipeline |
+| `painting.rs` | the painter: what its two flows share, and the painting made of any regions (`Group`, `Painted`); `painting/classic.rs` the classic regions, `painting/classic/explore.rs` their walk, `painting/*_ng.rs` the NG pipeline |
 | `cloud.rs` | a region's sparse cloud: a few facets spread evenly over it, for fitting it cheaply |
 | `certainty.rs` | how likely a surface is what its facets are of, a level by kind (RFC 0003) |
 | `nurbs.rs` | a B-spline surface (`Nurbs`: clamped, non-rational): its points and derivatives, the nearest point, its lines and grid to draw; the B-spline basis |

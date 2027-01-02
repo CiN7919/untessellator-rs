@@ -1,7 +1,7 @@
 //! THE FLOW: from a mesh to its measured painting, every step in order ([`untessellate`]). Each step is one call,
 //! numbered as the step log numbers it: the watch's `progress` is told each step as it ends ([`Progress::Step`]: what
 //! it did, and how long it took by the caller's clock when the watch has one, [`Watch::with_clock`]). The painter's
-//! own stages (step 4) are numbered on inside painting.rs (`4.1` ..), each pass of its game too (`4.2.<pass>`).
+//! own stages (step 4) are numbered on inside painting/ (`4.1` ..), each pass of its game too (`4.2.<pass>`).
 //!
 //! 1. The tolerances read from the mesh's bends, each the caller did not give (bends.rs).
 //! 2. The tolerance game, unless the point tolerance was given: both widened while trial regions hold more
@@ -872,7 +872,7 @@ fn whole(mut mesh: Mesh, options: &Options, solid: bool, watch: &Watch) -> Resul
         (false, _) => "no solid asked for".to_string(),
     });
 
-    // 4. The regions: each a surface and the facets it holds (the painter's stages, 4.1 .., in painting.rs)
+    // 4. The regions: each a surface and the facets it holds (the painter's stages, 4.1 .., in painting/)
     let step = watch.begin("4", "regions");
     let mut kept = watch.charge("the faces read");
     let mut read: Vec<painting::Patched> = Vec::new();

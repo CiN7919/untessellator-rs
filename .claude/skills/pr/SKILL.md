@@ -35,7 +35,7 @@ every row that applies:
 | Solids (`brep.rs`, `brep/`) | `cargo test --release -p untessellator-core --lib brep`; `cargo test --release --test brep --test step_gate` |
 | File formats (`untessellator-export`) | `cargo test --release -p untessellator-export`; `cargo test --release --test step_gate` |
 | New loops, stages or large arrays | `cargo test --release --test watch --test memory` |
-| Painting, or anything that can change how a part is painted | `GALLERY_ONLY=<id>,<id> ci/check.sh` on the parts concerned, then `ci/check.sh --group small,medium`; `ci/region-check.sh` after `painting.rs` |
+| Painting, or anything that can change how a part is painted | `GALLERY_ONLY=<id>,<id> ci/check.sh` on the parts concerned, then `ci/check.sh --group small,medium`; `ci/region-check.sh` after `painting.rs` or `painting/classic*` |
 | The NG pipeline (`*_ng.rs`, `pipeline.rs`, what both flows share) | `ci/regress.sh --group small,medium` |
 | Painting, solids or the STEP writer and its checks: what `--solid` gives | `ci/status.sh --group all` (`--update` where a line moves as intended) |
 | A refactor or a speed-up that must change no output | `ci/equivalence.sh origin/master` (`EQUIV_ONLY=` for some parts; also `--solid` for solids) |

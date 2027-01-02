@@ -1,5 +1,5 @@
 //! Exploring, the classic walk ([`Classic`], an [`Explorer`]): from a seed facet, a region grown by the least step
-//! and fitted at checkpoints, one result kept at a time. The seed is picked by the game (painting.rs), not here.
+//! and fitted at checkpoints, one result kept at a time. The seed is picked by the game (classic.rs), not here.
 
 use super::*;
 
@@ -124,7 +124,7 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, plan
         dot(d, mesh.normals[f]).abs().max(dot(d, mesh.normals[u]).abs())
     };
     // whether neighbour `u` of `f` is alike it (EXPLORE_ALIKE): less alike, a soft barrier whatever its step
-    let alike = |f: usize, u: usize| super::super::similarity::score(mesh, f, u) >= EXPLORE_ALIKE;
+    let alike = |f: usize, u: usize| super::super::super::similarity::score(mesh, f, u) >= EXPLORE_ALIKE;
     // the walk's candidates, the least step first: (the step's bits, the facet, the one beside it in the region, the
     // edge's bend in degrees); a step is never negative, so its bits order as it does
     let mut frontier: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize, u64)>> = std::collections::BinaryHeap::new();
@@ -148,7 +148,7 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, plan
         let rejected = free.as_ref().err().copied();
         free.into_iter()
             .map(|f| f.surface)
-            .filter(|s| super::super::measurements::surface_plausible(s, mesh))
+            .filter(|s| super::super::super::measurements::surface_plausible(s, mesh))
             .map(|s| {
                 let far = watch.watched(tris).map(|&u| corner_dist(u, mesh, &s)).fold(0.0, f64::max);
                 let away = watch.watched(tris).filter(|&&u| !lies_along(u, mesh, &s, reach(kind), face_tol)).count();

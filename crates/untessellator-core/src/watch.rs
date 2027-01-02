@@ -47,7 +47,7 @@ thread_local! {
 /// What the work is doing, in the order it does it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stage {
-    /// Facets seeding regions (painting.rs), of the mesh's facets.
+    /// Facets seeding regions (painting/), of the mesh's facets.
     Painting,
     /// The regions made groups (each region's connected parts), of that one step.
     Grouping,

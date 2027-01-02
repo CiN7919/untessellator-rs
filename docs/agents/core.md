@@ -36,7 +36,7 @@ A workspace (see README, Crates); keep each to its part:
   with the guides a person would draw. The core's own tests take nothing from here: its `src/` is mirrored alone.
 - The flow is `pipeline.rs` in the core (`pipeline::untessellate`): from a mesh to its measured painting, one call
   per step, numbered as the step log numbers it (the tolerances, the tolerance game, the solid check, the regions,
-  the painting, the measurement; the painter's stages go on as `4.1`.. in `painting.rs`, each game pass `4.2.<pass>`).
+  the painting, the measurement; the painter's stages go on as `4.1`.. in `painting/`, each game pass `4.2.<pass>`).
   The CLI and the web page call it, and so does `reconstruct` (`lib.rs`), the one call a program that embeds the core
   makes: it checks its input, runs the NG flow with the caller's tolerance and `Options::bodies`, and hands back
   `pipeline::solids_checked`, a `Reconstruction` a body. It has no flow of its own. Each step is told to the watch as it begins and ends (`watch.begin(..)`:
@@ -94,7 +94,8 @@ A workspace (see README, Crates); keep each to its part:
   mesh's, and a mesh facet merged away takes the face of one beside it in `facet_face`; a vertex on one surface
   face's border may go into its neighbour along it. If the merged facets give a solid it refuses, it builds from the
   facets as welded.
-- The painter is `painting.rs` in the core, the only one: it reads surfaces straight from the facets (a patch
+- The painter is `painting.rs` in the core: what the flows share, and `painting::painted`. The classic flow is
+  `painting/classic.rs`, the NG one `painting/*_ng.rs`. The classic one reads surfaces straight from the facets (a patch
   round each facet no region holds yet, each kind fitted and grown, each region with a tolerance of its own up to 2.5x the
   mesh's, then the passes: filled, neighbours merged, facets claimed), and `painting::painted`
   makes them a painting (`Painted`): each region's connected parts a group (`Group`). The painter fits no freeform
@@ -102,7 +103,7 @@ A workspace (see README, Crates); keep each to its part:
   Besides the painting's checks, `ci/region-check.sh` (not in the gate) scores the regions themselves against every
   gallery part's STEP faces (`tests/gallery/regions.rs`: faces recalled, area partitioned right, noise, parameter
   errors) against the merge base (`ci/regress.sh --regions`), by the same rules as the other sets. Run it after
-  any change to `painting.rs`.
+  any change to `painting.rs` or `painting/classic*`.
 - the root `untessellator`: the command-line tools (argument parsing, files, progress, summaries) and the
   re-exporting library; the tests, the example and the CI scripts live here.
 
