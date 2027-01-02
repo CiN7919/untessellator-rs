@@ -60,6 +60,25 @@ fn only_edges_side_by_side_are_held_as_one_curve() {
     assert_eq!(held(0, 3), (false, false), "a chord and its half circle");
 }
 
+/// An edge that begins a little before its closed curve's start runs in two pieces of as many points each, the first a
+/// hundredth of it: its middle is halfway along it, not at the curve's start between them.
+#[test]
+fn the_middle_of_an_edge_is_halfway_along_it_however_short_its_first_piece() {
+    let corners: Vec<V3> = vec![[0.0; 3], [30.0, 0.0, 0.0], [30.0, 20.0, 0.0], [0.0, 20.0, 0.0], [0.0; 3]];
+    let curve = Curve::Polyline(corners);
+    let m = Model {
+        vertices: vec![[0.0, 0.3, 0.0], [29.7, 0.0, 0.0]],
+        edges: vec![Edge { start: 0, end: 1, curve, same_sense: true }],
+        ..Model::default()
+    };
+    let watch = Watch::none();
+    let ck = Ck::new(&m, 1e-3, 36.0, &watch).expect("the edge followed");
+    assert!((ck.len[0] - 30.0).abs() < 1e-9 && ck.pts[0].iter().filter(|p| p.joint).count() == 2, "{} long", ck.len[0]);
+    let (mid, step) = (ck.midway(0).expect("a middle"), 29.7 / SAMPLES as f64);
+    assert!((mid.p[0] - 14.7).abs() <= step && mid.p[1].abs() < 1e-9 && mid.d[0] > 0.0, "at {:?}", mid.p);
+    assert_eq!(ck.middle(0), mid.p);
+}
+
 /// Broken lines beside each other, about the tolerance apart, for a part of their length about the share that tells, some
 /// no longer than a few tolerances: whether two run along each other, how far and where is what holding every point
 /// against every step finds.

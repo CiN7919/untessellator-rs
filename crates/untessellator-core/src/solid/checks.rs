@@ -605,10 +605,22 @@ impl<'a> Ck<'a> {
         es
     }
 
+    /// The point of an edge halfway along it. (Not the middle one of its points: each piece of its run has as many, however
+    /// short it is, and one beside a vertex would be taken.)
+    fn midway(&self, e: usize) -> Option<Pt> {
+        // (a hair less, so that the sum's roundings do not put it a point farther)
+        let (ps, half) = (&self.pts[e], 0.5 * (1.0 - 1e-9) * self.len[e]);
+        let mut gone = 0.0;
+        let past = self.watch.watched(ps.windows(2)).position(|w| {
+            gone += norm(sub(w[1].p, w[0].p));
+            gone >= half
+        });
+        ps.get(past.map_or(0, |i| i + 1)).copied()
+    }
+
     /// An edge's middle point (its start vertex where it has no points).
     fn middle(&self, e: usize) -> V3 {
-        let ps = &self.pts[e];
-        ps.get(ps.len() / 2).map(|q| q.p).or_else(|| self.m.edges.get(e).and_then(|x| self.m.vertices.get(x.start).copied())).unwrap_or([0.0; 3])
+        self.midway(e).map(|q| q.p).or_else(|| self.m.edges.get(e).and_then(|x| self.m.vertices.get(x.start).copied())).unwrap_or([0.0; 3])
     }
 
     fn body(&mut self, bi: usize) {
@@ -1286,7 +1298,7 @@ impl<'a> Ck<'a> {
     /// every other two (as where two solids meet along an edge), and no two may leave it the same way.
     fn unpaired(&self, a: usize, b: usize) -> Option<String> {
         let (m, watch) = (self.m, self.watch);
-        let mid = *self.pts[a].get(self.pts[a].len() / 2)?;
+        let mid = self.midway(a)?;
         let t = normalize(mid.d);
         let near = watch.watched(&self.pts[b]).min_by(|p, q| norm(sub(p.p, mid.p)).total_cmp(&norm(sub(q.p, mid.p))))?;
         let against = dot(near.d, t) < 0.0;
