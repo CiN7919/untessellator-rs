@@ -85,6 +85,31 @@ class Mirror(unittest.TestCase):
         self.left(f"{{ {GATE} foo::<A, B>(x); d(); }}", "{ d(); }")
         self.left(f"{GATE}\nimpl A<{{ N + 1 }}> for B {{\n}}\nfn d() {{}}\n", "fn d() {}\n")
 
+    def test_a_block_in_a_condition_is_an_error(self):
+        for source in ("if let Some(v) = match y { _ => z } { b(); }", "if unsafe { a() } { b(); }", "if { x } && y { b(); }", "if x == { y } { b(); }",
+                       "for a in if b { c } else { d } { e(); }", "if a { b(); } else if match c { _ => d } { e(); }", "if let S { a } = match b { _ => c } { d(); }"):
+            with self.assertRaises(Odd, msg=source):
+                stripped(f"{{ {GATE} {source} f(); }}")
+
+    def test_conditions_without_a_block(self):
+        for source in ("if a { b(); } else if c(match d { _ => e }) { f(); } else { g(); }", "for i in 0.. { a(); }", "while a[{ 1 }]? { b(); }",
+                       "'a: loop { b(); }", "if let S { a } = b && let T { c } = d { e(); }", "match a { _ => match b { _ => {} } }"):
+            self.left(f"{{ {GATE} {source} {{ h() }} }}", "{ { h() } }")
+
+    def test_a_const_block(self):
+        self.left(f"{{ {GATE} const {{ a() }} b(); }}", "{ b(); }")
+
+    def test_a_statement_that_begins_with_a_type(self):
+        self.left(f"{{ {GATE} <A as B<C, D>>::e(); g(); }}", "{ g(); }")
+
+    def test_a_gate_in_a_header_is_an_error(self):
+        for source in (f"fn f<A, {GATE} B>(x: u8) {{ a(); }} fn g() {{}}", f"pub struct S<{GATE} A, B>(A, B);", f"mod m {{ impl<A, {GATE} B> C<A, B> for D {{}} }}",
+                       f"fn f<A>(a: [A; 2]) where A: B, {GATE} A: C {{}}", f"type T<A, {GATE} B> = C;"):
+            with self.assertRaises(Odd, msg=source):
+                stripped(source)
+        self.left(f"struct S {{ a: fn(u8), {GATE} b: u8, c: impl D }}", "struct S { a: fn(u8), c: impl D }")
+        self.left(f"struct S(fn(u8), {GATE} B, C);", "struct S(fn(u8), C);")
+
     def test_closures_and_arms_with_no_comma(self):
         self.left(f"S {{ {GATE} a: |x, y| x + y, b: c || d, e }}", "S { b: c || d, e }")
         self.left(f"f({GATE} move |x: M<A, B>, y| x, || c, d)", "f(|| c, d)")

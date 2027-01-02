@@ -142,5 +142,5 @@ files and changes. The copy is not the core's `src/` byte for byte, so a fix mad
 that would take the features away.
 
 The script knows a gate on a module, an item, a field, a match arm, an element or a statement, as
-`cfg(feature = "..")`, `cfg(not(feature = ".."))` or `cfg_attr` of either. Another form (`any`, `all`, `cfg!`) ends it with
-an error: write the gate in one it knows, or teach it the form with a test in `ci/mirror_test.py`.
+`cfg(feature = "..")`, `cfg(not(feature = ".."))` or `cfg_attr` of either. Another form (`any`, `all`, `cfg!`), and a
+gate inside an item's header or on a statement with a block in its condition, ends it with an error: write the gate in one it knows, or teach it the form with a test in `ci/mirror_test.py`.

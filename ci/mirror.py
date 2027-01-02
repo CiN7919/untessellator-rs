@@ -31,7 +31,9 @@ TO_BLOCK = re.compile(
 )
 FIELD = re.compile(VISIBLE + r"\w+\s*:(?!:)")
 # a statement (or an arm's body) that its block ends
-BLOCKY = re.compile(r"(?:'\w+\s*:\s*)?(?:\{|(?:if|match|for|while|loop|unsafe|extern)\b|[\w:]+!\s*\{)")
+BLOCKY = re.compile(r"(?:'\w+\s*:\s*)?(?:\{|(?:if|match|for|while|loop|unsafe|extern)\b|const\s*\{|[\w:]+!\s*\{)")
+# one with a condition (or a list) before its block
+CONDITION = re.compile(r"(?:'\w+\s*:\s*)?(?:if|match|for|while)\b")
 MODULE = re.compile(VISIBLE + r"mod\s+(\w+)\s*;")
 NO_OPERAND = re.compile(r"\b(?:move|return|break|else|in|if|while|match|async|static)$")
 
@@ -94,10 +96,10 @@ def marks(c, i, types):
     """What can end an item, from i on and outside every bracket: (mark, its place, past it), the mark one of `;`, `,`, `=>`,
     `{` (a whole block) and `)` (the bracket around it all closes, or the text ends). In types each `<` is a bracket; elsewhere
     only a path's is, any other being a comparison or a shift. No comma of a closure's parameters is a mark."""
-    angles, closure = 0, False
+    start, angles, closure = i, 0, False
     while i < len(c):
         ch = c[i]
-        before = c[:i][-40:].rstrip()
+        before = c[max(start, i - 40) : i].rstrip()
         operand = bool(re.search(r"[\w)\]}?]$", before)) and not NO_OPERAND.search(before)
         if ch in ")]}":
             break
@@ -131,15 +133,31 @@ def marks(c, i, types):
     yield ")", i, i
 
 
-def block_end(c, i, types=False):
+def outer(c):
+    """Text with each closed group in it as one sign: `$` for a block, `_` for another."""
+    group = re.compile(r"[(\[{][^()\[\]{}]*[)\]}]")
+    while group.search(c):
+        c = group.sub(lambda m: "$" if m[0][0] == "{" else "_", c)
+    return c
+
+
+def block_end(c, i):
     """Past the statement or the arm's body at i, which a block ends: past that, with its else's, and what is called on it."""
-    called = False
-    for mark, at, past in marks(c, i, types):
+    called, condition = False, CONDITION.match(c, i)
+    head = condition.end() if condition else i
+    for mark, at, past in marks(c, i, False):
         if mark in ";,":
             return past
         if mark == ")":
             return at
         if mark == "{" and not called:
+            if condition:  # the block after it, not one in it
+                before = outer(c[head:at]).rstrip()
+                if before.strip() != "else":
+                    before = re.sub(r"^\s*else\s+if\b", "", before)
+                    if re.search(r"\b(?:if|match|for|while|loop|unsafe|const|async|move)\b", before) or not re.search(r"(?:[\w$?]|\.\.)$", before):
+                        raise Odd("a block inside a condition")
+                head = past
             after = re.compile(r"\s*").match(c, past).end()
             if re.compile(r"[.?]").match(c, after):
                 called = True
@@ -150,11 +168,16 @@ def block_end(c, i, types=False):
     raise Odd("an item without an end")
 
 
-def item_end(c, i):
-    """Past the item, field, arm, element or statement that begins at i (its other attributes first)."""
+def item_end(c, gate, i):
+    """Past the item, field, arm, element or statement that begins at i (its other attributes first), its first at `gate`."""
     opened = around(c, i)
     i = past_blank(c, i)
     in_braces = not opened or c[opened[-1]] == "{"
+    if in_braces:
+        header = re.split(r"[;$]", outer(c[opened[-1] + 1 if opened else 0 : gate]))[-1]
+        header = re.sub(r"^(?:\s|#!?_)+", "", header)
+        if TO_BLOCK.match(header) or re.match(VISIBLE + r"type\b", header):
+            raise Odd("a gate inside an item's header (a generic parameter, a bound)")
     if TO_SEMICOLON.match(c, i):
         while c[i : i + 1] != ";":
             if i >= len(c) or c[i] in ")]}":
@@ -266,7 +289,7 @@ def stripped(s):
                     rest = rest[1 : past - 1].strip() + rest[past:]
             s = s[: m.start()] + rest
         else:
-            last, item = item_end(c, end), past_blank(c, end)
+            last, item = item_end(c, at, end), past_blank(c, end)
             if module := MODULE.fullmatch(c, item, last):
                 if around(c, item):
                     raise Odd(f"the gated module {module[1]} is inside another item")
