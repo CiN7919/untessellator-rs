@@ -1,6 +1,6 @@
 # What `untessellator --solid` makes of the annotated set's parts (those whose original faces are all analytic).
 # Written by ci/status.sh --update; the columns are explained in tests/gallery/status.rs.
-# 630 parts: 531 clean, 54 warning, 20 invalid, 23 error, 2 skipped; 66486 of 70532 original faces whole; 1316 given up, in 60 parts
+# 630 parts: 531 clean, 54 warning, 20 invalid, 23 error, 2 skipped; 66486 of 70532 original faces whole; 1315 given up, in 60 parts
 part	step	faces	comment
 00000002_001	clean	37/44	2 given up (8.91%)
 00000005_000	clean	60/60	-
@@ -272,7 +272,7 @@ part	step	faces	comment
 00000510_002	clean	20/20	-
 00000512_000	clean	12/12	-
 00000513_001	clean	42/42	-
-00000514_000	warning	1378/1431	68 given up (0.04%), edges-overlap, loop-thin
+00000514_000	warning	1378/1431	67 given up (0.04%), edges-overlap, loop-thin
 00000522_000	clean	65/65	-
 00000523_000	clean	64/65	-
 00000525_000	clean	36/36	-
@@ -330,7 +330,7 @@ part	step	faces	comment
 00000639_004	clean	34/34	-
 00000642_002	clean	16/16	-
 00000643_000	clean	11/11	-
-00000648_000	invalid	627/871	corner-off-mesh, edge-off, edge-off-mesh, edge-turns-back, edges-overlap, faces-cross, gap-past-edge, loop-thin, vertices-coincide
+00000648_000	invalid	627/871	corner-off-mesh, edge-off, edge-off-mesh, edges-overlap, faces-cross, gap-past-edge, loop-thin, vertices-coincide
 00000651_001	error	-	refused
 00000652_000	warning	99/119	5 given up (0.30%), edges-overlap, loop-thin
 00000653_001	clean	42/45	-
