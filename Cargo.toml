@@ -58,3 +58,7 @@ neg_cmp_op_on_partial_ord = "allow"
 [profile.release]
 debug = false
 
+# The core as one unit of code: split into several, which small functions are inlined into the fitting loops hangs on
+# where the split falls, and an edit anywhere in the crate moves the painting's work by some 1.5 %.
+[profile.release.package.untessellator-core]
+codegen-units = 1
