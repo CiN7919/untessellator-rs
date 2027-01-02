@@ -17,12 +17,11 @@ A workspace (see README, Crates); keep each to its part:
   closed and what lies off its curve or face, `solid::judge` gives the verdict and the faces to blame. What following a curve or a surface needs is
   `solid::curves`, `solid::params` and `solid::surfaces`, which the export crate's measure uses as well.
   It never panics on purpose: see "No panics in the core" in `safety.md`.
-  It is mirrored as a module of another crate (SolidCraft's `mesh-fit`, its `src/` copied as is), so its modules
-  reach each other with `super::`, never `crate::`.
+  It is mirrored as a module of another crate (SolidCraft's `mesh-fit`), so its modules reach each other with `super::`,
+  never `crate::`, its tests' too: see "A copy in another crate" below.
   What `reconstruct` does not need is behind features, on by default: `classic` (`painting::classic`,
   `plane_detection`, `Flow::Classic`, `Settings::classic`), `seams` (`borders`, `merged`, `waves`; not the solid's own
-  `brep::seams`) and `validate`. Nothing else in the core may use them. In a mirror a feature is the
-  host crate's: one it does not declare is off, and warned of (`unexpected_cfgs`) unless it declares it.
+  `brep::seams`) and `validate`. Nothing else in the core may use them.
   Its hash maps and sets are `super::hashing`'s, on a fixed hasher made for its keys: std's default one (keys drawn
   per run) is barred by `crates/untessellator-core/clippy.toml`. No result may depend on a map's order.
 - `crates/untessellator-export`: the file formats, on top of the core: STL and OpenCTM in (`stl::load` reads both, a
@@ -115,3 +114,33 @@ nothing. For a change to the NG pipeline give it `EQUIV_FLAGS=--ng` (without it 
 to the solid `EQUIV_FLAGS=--solid` as well (a build that knows `--allow-invalid` is given it: both write every STEP
 file). A build with the B-rep check (step 8) checks the solid with `--solid` and a build from before does not: their
 refused parts' files differ by the faces the check gives up, the valid parts' do not.
+
+## A copy in another crate
+
+SolidCraft's `mesh-fit` holds the core as a module, for `reconstruct` alone. A feature there would be the host crate's, not
+the core's, so the copy is made without any: `ci/mirror.py` takes each as off, leaves out the code and the modules behind
+it, names `lib.rs` `mod.rs` and formats the result.
+
+```sh
+ci/mirror.py <new folder>     # written there, never over a folder that is there; says of which commit
+ci/mirror.py --check          # written into a crate made for it and linted, the tests too: the gate runs it
+```
+
+To bring a copy up to date, at the tag it is to be of:
+
+1. See what the host changed in its copy since it was made (`git log -- <the module>`): a fix made there and not here is
+   lost with the next copy. Bring it here first, by a pull request.
+2. `ci/mirror.py <new folder>`, then put its files in place of every `.rs` file of the module (those no longer there go);
+   the module's licences and its README are the host's.
+3. Make the host's own changes again. SolidCraft's lints bar the platform's maths (`f64::sin`, `atan2`, `powi`, ..: their
+   last bits differ by platform), and its copy calls `cad_geom::det`'s in their place (`.det_sin()`, ..): the script does
+   not do that.
+4. Name the tag and the commit in the module's README, and run the host's lints and tests.
+
+To check a copy, make one of the same commit and compare: `diff -r <new folder> <the module>` tells only the host's own
+files and changes. The copy is not the core's `src/` byte for byte, so a fix made in it comes back as a patch, never as a whole file:
+that would take the features away.
+
+The script knows a gate on a module, an item, a field, a match arm, an element or a statement, as
+`cfg(feature = "..")`, `cfg(not(feature = ".."))` or `cfg_attr` of either. Another form (`any`, `all`, `cfg!`) ends it with
+an error: write the gate in one it knows, or teach it the form with a test in `ci/mirror_test.py`.

@@ -165,6 +165,10 @@ if [[ -z $only ]]; then
     --test step_gate --
   tests "steps: the painting's decisions played back, exploring's order (the steps feature)" 120 --features steps --test steps --test explore --
 
+  step "the core as a module of another crate, no feature left (ci/mirror.py)"
+  python3 ci/mirror_test.py || fail "ci/mirror_test.py: what the copy leaves of each form of gate"
+  ci/mirror.py --check || fail "the core's copy for another crate does not pass (see above; its files are the core's, without its features)"
+
   step "web page: its crate (web/wasm) formatted, linted natively and for the browser, both builds; its scripts parse; the seam tracker's tests"
   # web/wasm is a workspace of its own (web/build.sh), so the steps above do not reach it; the page's module and its
   # debug module (the steps feature) each linted (clippy: a check, no codegen) natively with the tests and for
