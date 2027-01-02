@@ -177,7 +177,8 @@ const SEEDS: usize = 8;
 
 /// The parameter in [t0, t1], the curve's range, nearest p: the best of [`SEEDS`] samples of each span, narrowed by golden
 /// section between its neighbours, then polished by Newton's steps on (C − p)·C′. A span runs within the box round its
-/// control points: one whose box is farther from p than a point of the curve is not sampled.
+/// control points: one whose box is farther from p than a point of the curve is not sampled. At the start of a curve that
+/// comes back to it, the nearer point of the two sides is taken: the sample there is the same one on both.
 fn nearest(b: &BSplineCurve, p: V3, t0: f64, t1: f64, watch: &Watch) -> Option<f64> {
     let dist = |t: f64| bspline_point(b, t).map_or(f64::INFINITY, |q| norm(sub(q, p)));
     let (deg, n) = (b.degree, b.control.len());
@@ -224,8 +225,9 @@ fn nearest(b: &BSplineCurve, p: V3, t0: f64, t1: f64, watch: &Watch) -> Option<f
     }
     let of = |span: usize| knots.get(span..span + 2);
     let before = |span: usize| knots.get(..=span).and_then(|k| k.windows(2).rev().find(|w| w[0] != w[1]));
-    let (mut lo, mut hi) = match at_best {
-        _ if dist(t1) < best => (seed(before(n - deg)?, SEEDS - 1), t1),
+    let end = || Some((seed(before(n - deg)?, SEEDS - 1), t1));
+    let (lo, hi) = match at_best {
+        _ if dist(t1) < best => end()?,
         Some((span, i)) => {
             let w = of(span)?;
             let lo = if i > 0 { seed(w, i - 1) } else { before(span).map_or(w[0], |w| seed(w, SEEDS - 1)) };
@@ -236,6 +238,23 @@ fn nearest(b: &BSplineCurve, p: V3, t0: f64, t1: f64, watch: &Watch) -> Option<f
     if watch.stopped() {
         return None;
     }
+    let t = narrowed(b, p, [lo, hi], [t0, t1])?;
+    if lo > t0 && hi < t1 {
+        return Some(t);
+    }
+    let (from, to) = (bspline_point(b, t0)?, bspline_point(b, t1)?);
+    if norm(sub(from, to)) > 1e-9 * (1.0 + norm(from)) {
+        return Some(t);
+    }
+    let (lo, hi) = if hi < t1 { end()? } else { (t0, seed(knots.windows(2).find(|w| w[0] != w[1])?, 1)) };
+    let other = narrowed(b, p, [lo, hi], [t0, t1])?;
+    Some(if dist(other) < dist(t) { other } else { t })
+}
+
+/// The parameter between `lo` and `hi` nearest p, by golden section and then Newton's steps, which stay in the curve's
+/// range [t0, t1].
+fn narrowed(b: &BSplineCurve, p: V3, [mut lo, mut hi]: [f64; 2], [t0, t1]: [f64; 2]) -> Option<f64> {
+    let dist = |t: f64| bspline_point(b, t).map_or(f64::INFINITY, |q| norm(sub(q, p)));
     let g = 0.5 * (5f64.sqrt() - 1.0);
     for _ in 0..80 {
         let (x1, x2) = (hi - g * (hi - lo), lo + g * (hi - lo));
@@ -269,7 +288,8 @@ pub fn anchored(m: &Model, e: &Edge) -> Curve {
 }
 
 /// The edge's run along its curve: from its start vertex's parameter to its end's, the curve's way (or against it),
-/// in pieces where a closed curve is run across its own start. A closed edge (from a vertex round to it) runs the
+/// in pieces where a closed curve is run across its own start, none of them the hair between that start and a vertex
+/// beside it by a rounding. A closed edge (from a vertex round to it) runs the
 /// whole curve: in one piece from the curve's own start, where a corner is the edge's ends meeting, no bend on its way.
 pub fn run(m: &Model, e: &Edge, c: &Curve, watch: &Watch) -> Result<Vec<(f64, f64)>, String> {
     if let Curve::Unread(_) = c {
@@ -295,16 +315,26 @@ pub fn run(m: &Model, e: &Edge, c: &Curve, watch: &Watch) -> Result<Vec<(f64, f6
             let round = closed(c, watch);
             // the vertex's parameter may come out a hair off the curve's ends, and a hair of it would run on its own
             let from_start = || at(c, t0).is_some_and(|(q, _)| one(q, ps));
+            let point = |t: f64| at(c, t).map(|(p, _)| p);
+            // (as near as a curve's ends count as one: closed)
+            let hair = |(a, b): (f64, f64)| {
+                (a - b).abs() < 0.5 * (t1 - t0) && point(a).zip(point(b)).is_some_and(|(p, q)| norm(sub(p, q)) <= 1e-9 * (1.0 + norm(p)))
+            };
+            let two = |first: (f64, f64), then: (f64, f64)| match (hair(first), hair(then)) {
+                (true, false) => vec![then],
+                (false, true) => vec![first],
+                _ => vec![first, then],
+            };
             if same && round && !from_start() {
-                if fwd { vec![(ts, t1), (t0, ts)] } else { vec![(ts, t0), (t1, ts)] }
+                if fwd { two((ts, t1), (t0, ts)) } else { two((ts, t0), (t1, ts)) }
             } else if same {
                 if fwd { vec![(t0, t1)] } else { vec![(t1, t0)] }
             } else if (te >= ts) == fwd || !round {
                 vec![(ts, te)]
             } else if fwd {
-                vec![(ts, t1), (t0, te)]
+                two((ts, t1), (t0, te))
             } else {
-                vec![(ts, t0), (t1, te)]
+                two((ts, t0), (t1, te))
             }
         }
     };
@@ -550,6 +580,32 @@ mod tests {
         }
     }
 
+    /// An edge from or to a vertex beside its closed curve's start by a rounding runs in one piece, whichever side of the
+    /// start the vertex is on; from one farther before the start in two, and a short edge across it too.
+    #[test]
+    fn an_edge_to_a_vertex_beside_its_closed_curves_start_has_no_hair_of_a_piece() {
+        let round = |i: usize| {
+            let (sin, cos) = (std::f64::consts::TAU * (i % 24) as f64 / 24.0).sin_cos();
+            [5.0 * cos, 3.0 * sin, 0.0]
+        };
+        let knots: Vec<f64> = [0.0; 3].into_iter().chain((0..=22).map(|i| f64::from(i) / 22.0)).chain([1.0; 3]).collect();
+        let curve = BSplineCurve { degree: 3, control: (0..=24).map(round).collect(), weights: None, knots };
+        let on = |t: f64| bspline_at(&curve, t.rem_euclid(1.0)).expect("a point of the curve").0;
+        for (from, to, pieces) in
+            [(-1e-11, 0.3, 1), (0.3, 1.0 + 1e-11, 1), (1e-11, 0.3, 1), (0.3, 1.0 - 1e-11, 1), (-1e-4, 0.3, 2), (0.7, 1.3, 2), (-1e-11, 1e-11, 2)]
+        {
+            for same_sense in [true, false] {
+                let (start, end) = if same_sense { (0, 1) } else { (1, 0) };
+                let edge = Edge { start, end, curve: Curve::BSpline(curve.clone()), same_sense };
+                let model = Model { vertices: vec![on(from), on(to)], edges: vec![edge.clone()], ..Model::default() };
+                let spans = run(&model, &edge, &edge.curve, &Watch::none()).expect("a run");
+                let long: f64 = spans.iter().map(|(a, b)| (b - a).abs()).sum();
+                assert_eq!(spans.len(), pieces, "from {from} to {to}, {same_sense}: {spans:?}");
+                assert!((long - (to - from)).abs() < 1e-10, "from {from} to {to}, {same_sense}: {spans:?}");
+            }
+        }
+    }
+
     /// The spans passed over change nothing: on winding curves of each degree, with knots repeated and with weights, the
     /// nearest point of points on the curve, beside it and far off is the one that sampling every span finds, to the bit.
     #[test]
@@ -581,6 +637,25 @@ mod tests {
                     assert_eq!(t.map(f64::to_bits), by_all_spans(&c, p).map(f64::to_bits), "degree {degree}, {weighted}, {repeated}, {p:?}");
                 }
             }
+        }
+    }
+
+    /// A point of a closed spline a hair before its start, or after it, is found where it is: the sample nearest to it is the
+    /// start, which is the end as well.
+    #[test]
+    fn a_point_beside_the_start_of_a_closed_spline_is_on_it() {
+        let round = |i: usize| {
+            let (sin, cos) = (std::f64::consts::TAU * (i % 24) as f64 / 24.0).sin_cos();
+            [5.0 * cos, 3.0 * sin, 0.4 * (2.0 * cos * cos - 1.0)]
+        };
+        let control: Vec<V3> = (0..=24).map(round).collect();
+        let knots: Vec<f64> = [0.0; 3].into_iter().chain((0..=22).map(|i| f64::from(i) / 22.0)).chain([1.0; 3]).collect();
+        let c = BSplineCurve { degree: 3, control, weights: None, knots };
+        for t in [1e-9, 1e-7, 1e-5, 1e-3, 1.0 - 1e-3, 1.0 - 1e-5, 1.0 - 1e-7, 1.0 - 1e-9, 0.0, 1.0] {
+            let p = bspline_at(&c, t).expect("a point of the curve").0;
+            let found = param(&Curve::BSpline(c.clone()), p, &Watch::none()).expect("a point near it");
+            let off = norm(sub(bspline_at(&c, found).expect("a point of the curve").0, p));
+            assert!(off < 1e-12, "the point at {t} is found at {found}, {off} from it");
         }
     }
 }
