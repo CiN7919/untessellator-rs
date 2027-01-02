@@ -26,15 +26,18 @@ struct Side {
 const ONE_ANGLE: f64 = std::f64::consts::PI / 180.0;
 
 /// Each half-edge's twin (half-edge t * 3 + k runs from corner k to k + 1), for a closed mesh. Where more than two
-/// facets share an edge, those that bound one wedge of material pair ([`wedges`]), so touching bodies come apart;
-/// where the wedges do not tell, the shells do ([`Shells`]).
-pub(super) fn twins(verts: &[V3], tv: &[[u32; 3]], tol: f64, watch: &Watch) -> Result<Vec<usize>, String> {
+/// facets share an edge, those that bound one wedge of material pair ([`wedges`]), so touching bodies come apart; but
+/// shells of two bodies never do ([`by_shell`]; `outside` tells which are of one: for a void's facets, a facet of the
+/// shell just outside it, empty while that is not known). Where the wedges do not tell, the shells do ([`Shells`]).
+/// Refused is a mesh with a facet on another the same way round: a body given twice, or two with a wall in one place.
+pub(super) fn twins(verts: &[V3], tv: &[[u32; 3]], outside: &[usize], tol: f64, watch: &Watch) -> Result<Vec<usize>, String> {
     let mut held = watch.charge("the solid's edges");
     let by_edge = edge_map(tv, &mut held, watch);
     let edges = map_bytes(&by_edge) + 2 * by_edge.len() * size_of::<usize>() + tv.len() * 3 * size_of::<usize>();
     let mut twin = vec![NONE; tv.len() * 3];
-    let mut open = 0;
-    let (mut unclear, mut sides): (Vec<Vec<Side>>, usize) = (Vec::new(), 0);
+    let (mut open, mut stacked) = (0, false);
+    // the edges of more than two facets, as the wedges tell them and as they do not
+    let (mut clear, mut unclear, mut sides): (Vec<Vec<Side>>, Vec<Vec<Side>>, usize) = (Vec::new(), Vec::new(), 0);
     for (&(a, b), hs) in watch.watched(&by_edge) {
         if watch.ticks(hs.len()) {
             break;
@@ -47,16 +50,16 @@ pub(super) fn twins(verts: &[V3], tv: &[[u32; 3]], tol: f64, watch: &Watch) -> R
             }
             [h, g] => pair(&mut twin, h, g),
             _ => {
-                let (round, clear) = wedges(verts, tv, [a, b], hs, tol);
-                if clear {
-                    for w in round.as_chunks::<2>().0 {
-                        pair(&mut twin, w[0].half, w[1].half);
-                    }
+                let (round, told) = wedges(verts, tv, [a, b], hs, tol);
+                sides += round.capacity();
+                if told {
+                    clear.push(round);
                 } else {
-                    sides += round.capacity();
+                    stacked |= on_another(tv, &round);
                     unclear.push(round);
-                    held.at(unclear.len(), || edges + vec_bytes(&unclear) + sides * size_of::<Side>());
                 }
+                let n = clear.len() + unclear.len();
+                held.at(n, || edges + vec_bytes(&clear) + vec_bytes(&unclear) + sides * size_of::<Side>());
             }
         }
     }
@@ -64,6 +67,12 @@ pub(super) fn twins(verts: &[V3], tv: &[[u32; 3]], tol: f64, watch: &Watch) -> R
     if open > 0 {
         return Err(format!("the mesh is not closed: {open} edges have one facet (holes, or T-junctions where facets meet mid-edge)"));
     }
+    if stacked {
+        return Err("the mesh is not manifold (two bodies have facets in one place)".into());
+    }
+    // the facets' shells as well while the clear edges are paired
+    held.set(vec_bytes(&twin) + vec_bytes(&clear) + vec_bytes(&unclear) + sides * size_of::<Side>() + tv.len() * size_of::<u32>());
+    let doubted = by_shell(&mut twin, clear, watch);
     if !unclear.is_empty() {
         // in the facets' order, whichever the edges were told apart in
         unclear.sort_unstable_by_key(|e| e.iter().map(|s| s.half).min());
@@ -74,8 +83,13 @@ pub(super) fn twins(verts: &[V3], tv: &[[u32; 3]], tol: f64, watch: &Watch) -> R
         // at a time; the facets of one edge are held five times over while they are paired by their order
         let most = watch.watched(&unclear).map(Vec::len).max().unwrap_or(0);
         let kept = vec_bytes(&shells.up) + vec_bytes(&shells.rest) + map_bytes(&shells.own) + map_bytes(&shells.at) + 5 * most * size_of::<Side>();
+        let doubted = vec_bytes(&doubted) + watch.watched(&doubted).map(vec_bytes).sum::<usize>();
         held.set(
-            vec_bytes(&twin) + vec_bytes(&unclear) + sides * (size_of::<Side>() + 2 * size_of::<usize>() + size_of::<(usize, [usize; 2])>()) + kept,
+            doubted
+                + vec_bytes(&twin)
+                + vec_bytes(&unclear)
+                + sides * (size_of::<Side>() + 2 * size_of::<usize>() + size_of::<(usize, [usize; 2])>())
+                + kept,
         );
         shells.settle(&unclear, &mut twin, watch);
         let overlap = watch.watched(&shells.rest).filter(|rest| rest.many != [0, 0]).count();
@@ -83,7 +97,77 @@ pub(super) fn twins(verts: &[V3], tv: &[[u32; 3]], tol: f64, watch: &Watch) -> R
             return Err(format!("the mesh is not manifold ({overlap} edges where bodies overlap, and nothing tells which facets are whose)"));
         }
     }
+    by_body(&mut twin, &doubted, outside, watch);
     Ok(twin)
+}
+
+/// Whether one of the facets `round` an edge lies on another of them the same way round: the same third corner, and the
+/// material on the same side. ([`wedges`] never tells such two apart.)
+fn on_another(tv: &[[u32; 3]], round: &[Side]) -> bool {
+    let mut at: Vec<(u32, bool)> = round.iter().map(|s| (tv[s.half / 3][(s.half % 3 + 2) % 3], s.begins)).collect();
+    at.sort_unstable();
+    at.windows(2).any(|w| w[0] == w[1])
+}
+
+/// Each facet's shell ([`find`]), so far as `twin` joins them ([`NONE`]: not yet).
+fn joined(twin: &[usize], watch: &Watch) -> Vec<u32> {
+    let mut up: Vec<u32> = watch.indices(twin.len() / 3).map(|t| t as u32).collect();
+    for (h, &g) in watch.watched(twin.iter().enumerate()).filter(|(h, g)| **g != NONE && h < *g) {
+        join(&mut up, (h / 3) as u32, (g / 3) as u32);
+    }
+    up
+}
+
+/// Pairs the facets of the edges `clear` by their wedges; but where that would join two of the shells that the edges of
+/// two facets make, and each of these has facets of its own there to go on with, by the shells. For the wedges are the
+/// same whether a shell given inside out is a cavity of the one it shares the edge with or a body that reaches out
+/// through the far side of it, and where a body fills another's notch and more. Returns the pairs by the wedges of each
+/// edge the shells paired, for [`by_body`].
+fn by_shell(twin: &mut [usize], clear: Vec<Vec<Side>>, watch: &Watch) -> Vec<Vec<[usize; 2]>> {
+    if clear.is_empty() {
+        return Vec::new();
+    }
+    let mut up = joined(twin, watch);
+    let mut doubted = Vec::new();
+    for round in watch.watched(clear) {
+        if watch.ticks(round.len()) {
+            break;
+        }
+        let wedges: Vec<[usize; 2]> = round.as_chunks::<2>().0.iter().map(|w| w.map(|s| s.half)).collect();
+        let mut of: Vec<(u32, Side)> = round.iter().map(|s| (find(&mut up, (s.half / 3) as u32), *s)).collect();
+        let crossed = of.as_chunks::<2>().0.iter().any(|[p, q]| p.0 != q.0);
+        // (in the order round the edge still, each shell's)
+        of.sort_by_key(|s| s.0);
+        let own = |one: &[(u32, Side)]| by_order(&one.iter().map(|s| s.1).collect::<Vec<Side>>());
+        let pairs: Vec<[usize; 2]> = if crossed { of.chunk_by(|p, q| p.0 == q.0).flat_map(own).collect() } else { Vec::new() };
+        if pairs.len() == wedges.len() {
+            pairs.iter().for_each(|&[h, g]| pair(twin, h, g));
+            doubted.push(wedges);
+        } else {
+            wedges.iter().for_each(|&[h, g]| pair(twin, h, g));
+        }
+    }
+    doubted
+}
+
+/// The edges `doubted` ([`by_shell`]) paired by their wedges after all where these join facets of one body: a shell that
+/// other edges make one, or a void and the shell outside it, one skin then.
+fn by_body(twin: &mut [usize], doubted: &[Vec<[usize; 2]>], outside: &[usize], watch: &Watch) {
+    if doubted.is_empty() {
+        return;
+    }
+    let mut held = watch.charge("the solid's bodies told apart");
+    held.set(size_of_val(twin) + twin.len() / 3 * size_of::<u32>());
+    let mut up = joined(twin, watch);
+    let mut body = |h: usize| find(&mut up, outside.get(h / 3).copied().filter(|&o| o != NONE).unwrap_or(h / 3) as u32);
+    for wedges in watch.watched(doubted) {
+        if watch.ticks(wedges.len()) {
+            return;
+        }
+        if wedges.iter().all(|&[h, g]| body(h) == body(g)) {
+            wedges.iter().for_each(|&[h, g]| pair(twin, h, g));
+        }
+    }
 }
 
 fn pair(twin: &mut [usize], h: usize, g: usize) {
@@ -245,11 +329,8 @@ struct Shells {
 
 impl Shells {
     fn new(twin: &[usize], left: &[Vec<Side>], watch: &Watch) -> Shells {
-        let up = watch.indices(twin.len() / 3).map(|t| t as u32).collect();
+        let up = joined(twin, watch);
         let mut shells = Shells { up, rest: Vec::with_capacity(left.len()), own: HashMap::default(), at: HashMap::default(), told: VecDeque::new() };
-        for (h, &g) in watch.watched(twin.iter().enumerate()).filter(|(_, g)| **g != NONE) {
-            join(&mut shells.up, (h / 3) as u32, (g / 3) as u32);
-        }
         for (i, round) in watch.watched(left.iter().enumerate()) {
             if watch.ticks(round.len()) {
                 break;

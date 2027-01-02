@@ -2258,15 +2258,16 @@ struct Oriented {
 /// and every void inward. Which facets pair round an edge that shells share is told by where their material is, so the
 /// facets are paired as the mesh gives them, and only the closed shells this makes are turned outward, each
 /// remembering which way the mesh gave it (the facets between shared edges alone are open, and the volume of an open
-/// surface is nobody's); those that are cavities ([`voids`]) are turned to face into them; then they are paired and
-/// turned again until none turns. Bodies given inside out were paired through the empty space round them, not through
-/// their material: they are turned over whole, cavities and all, and told from the start.
+/// surface is nobody's); those that are cavities ([`voids`]) are turned to face into them; then they are paired, now
+/// that it is known whose each is, and turned again until none turns. Bodies given inside out were paired through the
+/// empty space round them, not through their material: they are turned over whole, cavities and all, and told from the
+/// start.
 /// Stopped by `watch`, it may fail for want of what it did not reach: the caller checks the watch first.
 fn orient(verts: &[V3], tv: &mut [[u32; 3]], tol: f64, watch: &Watch) -> Result<Oriented, String> {
     let mut held = watch.charge("the solid's edges");
     let mut again = true;
     let outside = loop {
-        let given = twins(verts, tv, tol, watch)?;
+        let given = twins(verts, tv, &[], tol, watch)?;
         held.set(vec_bytes(&given));
         let (parts, turned) = turn_outward(verts, tv, &given, &[], watch);
         if !watch.watched(&turned).any(|t| *t) && !watch.stopped() {
@@ -2297,7 +2298,7 @@ fn orient(verts: &[V3], tv: &mut [[u32; 3]], tol: f64, watch: &Watch) -> Result<
         tv[t].swap(1, 2);
     }
     for _ in 0..4 {
-        let twin = twins(verts, tv, tol, watch)?;
+        let twin = twins(verts, tv, &outside, tol, watch)?;
         let (shell, turned) = turn_outward(verts, tv, &twin, &void, watch);
         if watch.stopped() {
             return Err(String::from("stopped"));
