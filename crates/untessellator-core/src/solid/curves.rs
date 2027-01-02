@@ -270,7 +270,7 @@ pub fn anchored(m: &Model, e: &Edge) -> Curve {
 
 /// The edge's run along its curve: from its start vertex's parameter to its end's, the curve's way (or against it),
 /// in pieces where a closed curve is run across its own start. A closed edge (from a vertex round to it) runs the
-/// whole curve.
+/// whole curve: in one piece from the curve's own start, where a corner is the edge's ends meeting, no bend on its way.
 pub fn run(m: &Model, e: &Edge, c: &Curve, watch: &Watch) -> Result<Vec<(f64, f64)>, String> {
     if let Curve::Unread(_) = c {
         return Err(format!("an edge on a {} (not read)", c.type_name()));
@@ -278,7 +278,8 @@ pub fn run(m: &Model, e: &Edge, c: &Curve, watch: &Watch) -> Result<Vec<(f64, f6
     let (ps, pe) = (*m.vertices.get(e.start).ok_or("a vertex not read")?, *m.vertices.get(e.end).ok_or("a vertex not read")?);
     let bad = || format!("an edge whose vertices cannot be placed on its {}", c.type_name());
     let (ts, te) = (param(c, ps, watch).ok_or_else(bad)?, param(c, pe, watch).ok_or_else(bad)?);
-    let same = e.start == e.end || norm(sub(ps, pe)) <= 1e-12 * (1.0 + norm(ps).max(norm(pe)));
+    let one = |p: V3, q: V3| norm(sub(p, q)) <= 1e-12 * (1.0 + norm(p).max(norm(q)));
+    let same = e.start == e.end || one(ps, pe);
     let fwd = e.same_sense;
     let spans = match c {
         Curve::Line { .. } => vec![(ts, te)],
@@ -292,7 +293,9 @@ pub fn run(m: &Model, e: &Edge, c: &Curve, watch: &Watch) -> Result<Vec<(f64, f6
         _ => {
             let (t0, t1) = domain(c).ok_or_else(bad)?;
             let round = closed(c, watch);
-            if same && round {
+            // the vertex's parameter may come out a hair off the curve's ends, and a hair of it would run on its own
+            let from_start = || at(c, t0).is_some_and(|(q, _)| one(q, ps));
+            if same && round && !from_start() {
                 if fwd { vec![(ts, t1), (t0, ts)] } else { vec![(ts, t0), (t1, ts)] }
             } else if same {
                 if fwd { vec![(t0, t1)] } else { vec![(t1, t0)] }
@@ -525,6 +528,26 @@ mod tests {
             }
         }
         Some(t)
+    }
+
+    /// A closed edge whose vertex is its curve's own start, or a hair beside it, runs the curve in one piece either way, so
+    /// that the corner there is on no way from one point of it to the next. From a vertex elsewhere it runs across the start.
+    #[test]
+    fn a_closed_edge_from_its_curves_start_runs_in_one_piece() {
+        // a drop, its tip at the start
+        let control = vec![[0.0; 3], [2.0, 1.0, 0.0], [4.0, 1.0, 0.0], [4.0, -1.0, 0.0], [2.0, -1.0, 0.0], [0.0; 3]];
+        let curve = BSplineCurve { degree: 3, control, weights: None, knots: vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0] };
+        let on = |t: f64| bspline_at(&curve, t).expect("a point of the curve").0;
+        for (t, whole) in [(0.0, true), (1e-14, true), (1.0 - 1e-14, true), (1e-6, false), (0.4, false)] {
+            for same_sense in [true, false] {
+                let edge = Edge { start: 0, end: 0, curve: Curve::BSpline(curve.clone()), same_sense };
+                let model = Model { vertices: vec![on(t)], edges: vec![edge.clone()], ..Model::default() };
+                let spans = run(&model, &edge, &edge.curve, &Watch::none()).expect("a run");
+                let ends = if same_sense { (0.0, 1.0) } else { (1.0, 0.0) };
+                assert_eq!(spans.len(), if whole { 1 } else { 2 }, "{t}, {same_sense}: {spans:?}");
+                assert!(!whole || spans == [ends], "{t}, {same_sense}: {spans:?}");
+            }
+        }
     }
 
     /// The spans passed over change nothing: on winding curves of each degree, with knots repeated and with weights, the
