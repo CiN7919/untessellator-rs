@@ -15,8 +15,13 @@ use super::steps::{Event, Refused};
 use super::surface::{Kind, Surface};
 use super::watch::{Error, Holder, Stage, Watch};
 
+#[cfg(feature = "classic")]
 mod classic;
-pub use classic::{Classic, Fill, PLANE_TOL_TIMES, PLANES_MIN_COVER, calibrate, surfaces, surfaces_set, surfaces_within};
+#[cfg(feature = "classic")]
+pub use classic::{
+    Classic, ClassicSettings, Exploring, Fill, PASSES, PLANE_TOL_TIMES, PLANES_MIN_COVER, TRIAL_ROUNDS, calibrate, surfaces, surfaces_set,
+    surfaces_within,
+};
 mod barrier_ng;
 mod bend_ng;
 mod claim_ng;
@@ -66,7 +71,7 @@ const KINDS: [Kind; 5] = [Kind::Plane, Kind::Cylinder, Kind::Cone, Kind::Sphere,
 
 /// Exploring: from facet `seed`, a region grown onto facets no region has (`owner[f]` usize::MAX) and the surface it
 /// is read as, each facet's corners within SHORT_REACH x its kind's tolerance (a plane's `plane_tol`, any other's the
-/// mesh's) and its edges' midpoints as `face_tol` allows. Picking the seed is the game's ([`Settings::explorer`]
+/// mesh's) and its edges' midpoints as `face_tol` allows. Picking the seed is the game's (`ClassicSettings::explorer`
 /// picks the walk); an explorer only grows from the one given. Once `watch` has stopped, the result is to be
 /// discarded. A seed the mesh has none of: no facets ([`Explored::none`]).
 pub trait Explorer: Sync {
@@ -88,29 +93,9 @@ impl Explored {
     }
 }
 
-/// Which [`Explorer`] the game seeds its regions with ([`Settings::explorer`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Exploring {
-    /// The classic walk ([`Classic`]): one result kept at a time.
-    #[default]
-    Classic,
-}
-
-impl Exploring {
-    /// Its explorer.
-    pub fn explorer(self) -> &'static dyn Explorer {
-        match self {
-            Exploring::Classic => &Classic,
-        }
-    }
-}
-
-/// How the regions are read ([`surfaces_set`]).
-#[derive(Clone, Copy, Debug)]
+/// How the regions are read.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Settings {
-    /// The most regions passes ([`PASSES`]): the first fill, then reclaiming passes while one makes the outlines
-    /// shorter or the deviation lower (1: the fill alone).
-    pub passes: usize,
     /// The face tolerance (mm): how far a facet's edges' midpoints may lie from the surface that holds it, in the
     /// regions and every pass after them, its corners within the region's own tolerance (measurements::lies_along);
     /// a chord of a curved surface sags off it at its midpoints, by how coarsely the surface was faceted, not by how
@@ -119,15 +104,11 @@ pub struct Settings {
     /// With no face_tol: the least a facet's edges' midpoints may stray, each chord otherwise by its own sag
     /// (FaceTol::ChordAtLeast; bends::auto_tolerances reads it from the mesh). None: by each chord's sag alone.
     pub face_floor: Option<f64>,
-    /// The most rounds the tolerance game plays ([`TRIAL_ROUNDS`], [`calibrate`]; 0: none, the tolerances as given).
-    pub tol_rounds: usize,
-    /// Whether the regions start from the planes among the facets (by default so; [`take_planes`]: plane detection),
-    /// each a plane region, before the first pass explores and fills the rest. Off: every region explored and filled.
-    pub planes: bool,
-    /// The explorer every region is seeded with, in the tolerance game's trials and the passes ([`Exploring`]).
-    pub explorer: Exploring,
     /// Whether the NG flow's regions may overlap ([`ExplorerNg::overlap`]; by default not). The classic flow's never do.
     pub overlap: bool,
+    /// What only the classic flow reads.
+    #[cfg(feature = "classic")]
+    pub classic: ClassicSettings,
 }
 
 impl Settings {
@@ -139,23 +120,6 @@ impl Settings {
             (Some(f), _) => FaceTol::Within(f),
             (None, Some(f)) => FaceTol::ChordAtLeast(f),
             (None, None) => FaceTol::Chord,
-        }
-    }
-}
-
-/// The most regions passes, by default (Settings::passes).
-pub const PASSES: usize = 8;
-
-impl Default for Settings {
-    fn default() -> Self {
-        Settings {
-            passes: PASSES,
-            face_tol: None,
-            face_floor: None,
-            tol_rounds: TRIAL_ROUNDS,
-            planes: true,
-            explorer: Exploring::Classic,
-            overlap: false,
         }
     }
 }
@@ -215,8 +179,6 @@ fn seeds_curved_first(mesh: &Mesh, watch: &Watch) -> Result<Vec<usize>, Error> {
     watch.worked("the seeds ordered, the most curved facet first", order.len(), t0);
     Ok(order)
 }
-/// The most rounds the tolerance game plays by default (Settings::tol_rounds, calibrate).
-pub const TRIAL_ROUNDS: usize = 20;
 
 /// The most facets first; ties by the first facet.
 fn by_size(a: &Region, b: &Region) -> std::cmp::Ordering {

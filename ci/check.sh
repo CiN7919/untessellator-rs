@@ -153,7 +153,7 @@ if [[ -z $only ]]; then
   cargo clippy --release --workspace --all-targets -- -D warnings
   # the core as an embedder takes it, without its default features, and with each alone: nothing outside a feature's
   # modules may need them, or be there only for them
-  for features in "" seams validate; do
+  for features in "" classic seams validate; do
     cargo clippy --release -p untessellator-core --all-targets --no-default-features --features "$features" -- -D warnings \
       || fail "untessellator-core without its default features (features: ${features:-none})"
   done

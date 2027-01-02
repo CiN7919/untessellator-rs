@@ -179,7 +179,7 @@ fn main() -> ExitCode {
                 extrusions = true;
                 ng_only = Some(args[i].clone());
             }
-            "--no-planes" => settings.planes = false,
+            "--no-planes" => settings.classic.planes = false,
             "--ng" => flow = pipeline::Flow::Ng,
             "--classic" => flow = pipeline::Flow::Classic,
             "--overlap" => {
@@ -189,7 +189,7 @@ fn main() -> ExitCode {
             "--passes" => {
                 i += 1;
                 match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
-                    Some(n) if n > 0 => settings.passes = n,
+                    Some(n) if n > 0 => settings.classic.passes = n,
                     _ => {
                         eprint!("--passes needs a positive whole number\n\n{USAGE}");
                         return ExitCode::from(2);
@@ -199,7 +199,7 @@ fn main() -> ExitCode {
             "--tol-rounds" => {
                 i += 1;
                 match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
-                    Some(n) => settings.tol_rounds = n,
+                    Some(n) => settings.classic.tol_rounds = n,
                     None => {
                         eprint!("--tol-rounds needs a whole number (0: no tolerance game)\n\n{USAGE}");
                         return ExitCode::from(2);

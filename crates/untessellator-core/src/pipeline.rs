@@ -36,10 +36,11 @@ use super::watch::{Error, Holder, Watch};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Flow {
     /// The tolerance game, plane detection, then the game's passes (painting::surfaces_set).
-    #[default]
+    #[cfg(feature = "classic")]
     Classic,
     /// The NG walk from each facet no region has, the best group of facets alike first (painting::surfaces_ng). Experimental. Of the
     /// settings only the face tolerance and `overlap` count.
+    #[default]
     Ng,
 }
 
@@ -848,6 +849,9 @@ fn whole(mut mesh: Mesh, options: &Options, solid: bool, watch: &Watch) -> Resul
     // 2. The tolerance game: both tolerances widened while that lets trial regions hold more (none when the point
     //    tolerance was given)
     let step = watch.begin("2", "tolerance game");
+    #[cfg(not(feature = "classic"))]
+    let widened: Option<usize> = None;
+    #[cfg(feature = "classic")]
     let widened =
         if options.tol.is_none() && options.flow == Flow::Classic { Some(painting::calibrate(&mut mesh, true, &mut settings, watch)?) } else { None };
     step.done(|| match widened {
@@ -877,6 +881,7 @@ fn whole(mut mesh: Mesh, options: &Options, solid: bool, watch: &Watch) -> Resul
     let mut kept = watch.charge("the faces read");
     let mut read: Vec<painting::Patched> = Vec::new();
     let regions = match options.flow {
+        #[cfg(feature = "classic")]
         Flow::Classic => painting::surfaces_set(&mesh, watch, &settings)?,
         Flow::Ng => {
             let explorer = painting::ExplorerNg { overlap: settings.overlap, barriers: options.barriers };
@@ -943,6 +948,14 @@ fn whole(mut mesh: Mesh, options: &Options, solid: bool, watch: &Watch) -> Resul
 
     Ok(Untessellated { mesh, settings, bends, no_chords, regions, painted, deviation, bodies: Vec::new() })
 }
+
+/// The flows the tests run: those built, the classic one first.
+#[cfg(test)]
+pub(super) const FLOWS: &[Flow] = &[
+    #[cfg(feature = "classic")]
+    Flow::Classic,
+    Flow::Ng,
+];
 
 #[cfg(test)]
 mod tests {
@@ -1017,7 +1030,7 @@ mod tests {
     fn a_solid_of_several_bodies_is_painted_body_by_body() {
         let mut p = cube_at([0.0; 3], 100.0, false);
         p.extend(cube_at([200.0, 0.0, 0.0], 1.0, false));
-        for flow in [Flow::Classic, Flow::Ng] {
+        for &flow in FLOWS {
             let told = Mutex::new(Vec::new());
             let progress = |p: super::super::watch::Progress<'_>| match p {
                 super::super::watch::Progress::Begun { number, .. } => told.lock().unwrap().push(format!("+{number}")),
@@ -1135,7 +1148,7 @@ mod tests {
         p.extend(cube_at([200.0, 0.0, 0.0], 1.0, false));
         p.extend(cube_at([300.0, 0.0, 0.0], 10.0, false));
         let none = Watch::none();
-        for flow in [Flow::Classic, Flow::Ng] {
+        for &flow in FLOWS {
             let options = Options { bodies: true, flow, ..Options::default() };
             let first = untessellate(Mesh::new(p.clone()).unwrap(), &options, &none).unwrap();
             sound(&first);
@@ -1184,8 +1197,8 @@ mod tests {
             assert_eq!(told(&back), was, "{flow:?}");
             assert!(matches!(repaint(back, 3, &options, &none), Err(Error::Refused(why)) if why == "no body 4 to paint: the painting is of 3"));
         }
-        let whole = untessellate(cube(), &Options::default(), &none).unwrap();
-        assert!(matches!(repaint(whole, 0, &Options::default(), &none), Err(Error::Refused(_))));
+        let whole = untessellate(cube(), &Options { flow: FLOWS[0], ..Options::default() }, &none).unwrap();
+        assert!(matches!(repaint(whole, 0, &Options { flow: FLOWS[0], ..Options::default() }, &none), Err(Error::Refused(_))));
     }
 
     /// A body's painting with a patch, put in its place, keeps the patch: a group on it, its facets the whole mesh's,
@@ -1197,7 +1210,7 @@ mod tests {
         p.extend(cube_at([200.0, 0.0, 0.0], 1.0, false));
         p.extend(cube_at([300.0, 0.0, 0.0], 10.0, false));
         let none = Watch::none();
-        let options = Options { bodies: true, ..Options::default() };
+        let options = Options { bodies: true, flow: FLOWS[0], ..Options::default() };
         let first = untessellate(Mesh::new(p).unwrap(), &options, &none).unwrap();
         let b = &first.bodies[1];
         let own: Vec<Region> = first.regions[b.regions.clone()]
@@ -1250,8 +1263,9 @@ mod tests {
         open.truncate(9 * 11);
         open.extend(cube_at([5.0, 0.0, 0.0], 1.0, false));
         for (name, p) in [("a cube", cube_at([0.0; 3], 1.0, false)), ("a cavity", hollow), ("an open cube and a whole one", open)] {
-            let paint =
-                |bodies: bool| untessellate(Mesh::new(p.clone()).unwrap(), &Options { bodies, ..Options::default() }, &Watch::none()).unwrap();
+            let paint = |bodies: bool| {
+                untessellate(Mesh::new(p.clone()).unwrap(), &Options { bodies, flow: FLOWS[0], ..Options::default() }, &Watch::none()).unwrap()
+            };
             let (asked, plain) = (paint(true), paint(false));
             assert!(asked.bodies.is_empty() && plain.bodies.is_empty(), "{name}");
             assert_eq!(asked.painted.owner, plain.painted.owner, "{name}");
@@ -1260,7 +1274,7 @@ mod tests {
             assert_eq!(tris(&asked), tris(&plain), "{name}");
         }
         // a solid asked for too: the cavity's mesh is one (told with its bodies, not checked again), the open one none
-        let solid = Options { bodies: true, solid: true, ..Options::default() };
+        let solid = Options { bodies: true, solid: true, flow: FLOWS[0], ..Options::default() };
         let mut hollow = cube_at([0.0; 3], 3.0, false);
         hollow.extend(cube_at([1.0; 3], 1.0, true));
         assert!(untessellate(Mesh::new(hollow).unwrap(), &solid, &Watch::none()).is_ok());
@@ -1287,7 +1301,7 @@ mod tests {
             (told.refused.is_none() && told.count == 2).then_some(p)
         });
         let p = cracked.expect("the corner moved either way is paired with the others in the whole mesh");
-        let done = untessellate(Mesh::new(p).unwrap(), &Options { bodies: true, ..Options::default() }, &Watch::none()).unwrap();
+        let done = untessellate(Mesh::new(p).unwrap(), &Options { bodies: true, flow: FLOWS[0], ..Options::default() }, &Watch::none()).unwrap();
         assert_eq!(done.bodies.len(), 2);
         let (solid, whole) = super::solid(&done.mesh, &done.painted, &done.bodies, &Watch::none()).unwrap();
         assert!(whole.as_deref().is_some_and(|why| why.starts_with("body 2: ")), "{whole:?}");
@@ -1301,7 +1315,7 @@ mod tests {
     fn a_tolerance_given_is_each_bodys_up_to_what_it_can_take() {
         let mut p = cube_at([0.0; 3], 100.0, false);
         p.extend(cube_at([200.0, 0.0, 0.0], 1.0, false));
-        let options = Options { bodies: true, tol: Some(0.5), ..Options::default() };
+        let options = Options { bodies: true, tol: Some(0.5), flow: FLOWS[0], ..Options::default() };
         let done = untessellate(Mesh::new(p).unwrap(), &options, &Watch::none()).unwrap();
         let [big, small] = &done.bodies[..] else { panic!("{} bodies", done.bodies.len()) };
         assert!((big.tol - 0.5).abs() < 1e-12, "{}", big.tol);
@@ -1314,7 +1328,7 @@ mod tests {
     fn painting_body_by_body_stops_when_told() {
         let mut p = cube_at([0.0; 3], 100.0, false);
         p.extend(cube_at([200.0, 0.0, 0.0], 1.0, false));
-        for flow in [Flow::Classic, Flow::Ng] {
+        for &flow in FLOWS {
             let options = Options { bodies: true, flow, ..Options::default() };
             let asks = AtomicUsize::new(0);
             let count = || {
@@ -1353,7 +1367,7 @@ mod tests {
         let clock = || ticks.fetch_add(1, Ordering::Relaxed) as f64;
         let never = || false;
         let watch = Watch::new(&never, &progress).with_clock(&clock);
-        let done = untessellate(cube(), &Options::default(), &watch).unwrap();
+        let done = untessellate(cube(), &Options { flow: FLOWS[0], ..Options::default() }, &watch).unwrap();
         assert_eq!(done.painted.groups.len(), 6);
         let steps = steps.into_inner().unwrap();
         let top: Vec<&str> = steps.iter().map(|(n, _)| n.as_str()).filter(|n| !n.contains('.')).collect();
@@ -1393,7 +1407,7 @@ mod tests {
         };
         let never = || false;
         let watch = Watch::new(&never, &progress);
-        untessellate(cube(), &Options::default(), &watch).unwrap();
+        untessellate(cube(), &Options { flow: FLOWS[0], ..Options::default() }, &watch).unwrap();
         let told = told.into_inner().unwrap();
         // each step begins once, before it ends, and ends once; the flow's first step begins first and its last ends last
         for (i, t) in told.iter().enumerate().filter(|(_, t)| t.starts_with('-')) {
@@ -1415,7 +1429,7 @@ mod tests {
         };
         let never = || false;
         let watch = Watch::new(&never, &progress);
-        untessellate(cube(), &Options::default(), &watch).unwrap();
+        untessellate(cube(), &Options { flow: FLOWS[0], ..Options::default() }, &watch).unwrap();
         let seconds = seconds.into_inner().unwrap();
         assert!(!seconds.is_empty() && seconds.iter().all(Option::is_none));
     }

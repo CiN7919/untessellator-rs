@@ -10,9 +10,11 @@ keywords = ["mesh", "cad", "brep", "surface-fitting", "reverse-engineering"]
 categories = ["graphics", "science", "mathematics"]
 
 [features]
-# `reconstruct` needs neither of the default ones: a program that only rebuilds solids turns them off
+# `reconstruct` needs none of the default ones: a program that only rebuilds solids turns them off
 # (default-features = false)
-default = ["seams", "validate"]
+default = ["classic", "seams", "validate"]
+# the classic flow (pipeline::Flow::Classic: painting/classic.rs, plane_detection.rs); the NG one is always there
+classic = []
 # the borders and seams a mesh shows, read before any painting (borders.rs, merged.rs, waves.rs; not the solid's own
 # seams, brep/seams.rs, which are always there)
 seams = []

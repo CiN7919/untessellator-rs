@@ -17,6 +17,50 @@ use super::*;
 mod explore;
 pub use explore::Classic;
 
+/// Which [`Explorer`] the game seeds its regions with ([`ClassicSettings::explorer`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Exploring {
+    /// The classic walk ([`Classic`]): one result kept at a time.
+    #[default]
+    Classic,
+}
+
+impl Exploring {
+    /// Its explorer.
+    pub fn explorer(self) -> &'static dyn Explorer {
+        match self {
+            Exploring::Classic => &Classic,
+        }
+    }
+}
+
+/// How the classic flow reads the regions, besides the face tolerance ([`Settings::classic`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ClassicSettings {
+    /// The most regions passes ([`PASSES`]): the first fill, then reclaiming passes while one makes the outlines
+    /// shorter or the deviation lower (1: the fill alone).
+    pub passes: usize,
+    /// The most rounds the tolerance game plays ([`TRIAL_ROUNDS`], [`calibrate`]; 0: none, the tolerances as given).
+    pub tol_rounds: usize,
+    /// Whether the regions start from the planes among the facets (by default so; [`take_planes`]: plane detection),
+    /// each a plane region, before the first pass explores and fills the rest. Off: every region explored and filled.
+    pub planes: bool,
+    /// The explorer every region is seeded with, in the tolerance game's trials and the passes ([`Exploring`]).
+    pub explorer: Exploring,
+}
+
+/// The most regions passes, by default (ClassicSettings::passes).
+pub const PASSES: usize = 8;
+
+/// The most rounds the tolerance game plays by default (ClassicSettings::tol_rounds, calibrate).
+pub const TRIAL_ROUNDS: usize = 20;
+
+impl Default for ClassicSettings {
+    fn default() -> Self {
+        ClassicSettings { passes: PASSES, tol_rounds: TRIAL_ROUNDS, planes: true, explorer: Exploring::Classic }
+    }
+}
+
 /// Facets between two progress reports.
 const WATCH_EVERY: usize = 4096;
 /// A facet both regions' surfaces hold moves to the one it lies closer to by its face distance by more than this
@@ -55,7 +99,7 @@ pub fn surfaces_set(mesh: &Mesh, watch: &Watch, settings: &Settings) -> Result<V
 /// # Errors
 /// Error::Cancelled once `watch` says so.
 pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings: &Settings) -> Result<(Vec<Region>, f64), Error> {
-    let (passes, face_tol) = (settings.passes, settings.face_tol());
+    let (passes, face_tol) = (settings.classic.passes, settings.face_tol());
     watch.hold(Holder::Mesh, mesh.bytes())?;
     let budget = work_per_facet * mesh.count as f64;
     let order = seeds_curved_first(mesh, watch)?;
@@ -69,7 +113,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     let Taken { regions, seeds, held, mut work, plane_tol, .. } = taken;
     drop(held);
     let t0 = watch.step_clock();
-    let mut game = Game::playing(mesh, face_tol, settings.explorer.explorer());
+    let mut game = Game::playing(mesh, face_tol, settings.classic.explorer.explorer());
     watch.worked("the game set up", mesh.count, t0);
     game.fill.plane_tol = plane_tol.unwrap_or_else(|| mesh.exact());
     watch.record_coarse(|| Event::FillBegun);
@@ -232,11 +276,11 @@ impl Taken<'_> {
 /// 4.1 The planes among the facets (plane detection: plane_detection::planes), each a plane
 /// region on its facets, found by the diagonal's tolerance (PREFLIGHT_DEV x the diagonal, whatever the tolerance game
 /// set), its tolerance a little over their farthest corner, within it and SHORT_REACH x it; dropped when they cover less than
-/// PLANES_MIN_COVER of those facets (too little of the mesh to start from). Off (Settings::planes): none.
+/// PLANES_MIN_COVER of those facets (too little of the mesh to start from). Off (ClassicSettings::planes): none.
 fn take_planes(taken: &mut Taken, settings: &Settings, watch: &Watch) -> Result<(), Error> {
     use super::super::plane_detection::{Settings as Detection, planes};
     let step = watch.begin("4.1", "planes (PD)");
-    if !settings.planes {
+    if !settings.classic.planes {
         step.done(|| "off".to_string());
         return Ok(());
     }
@@ -303,7 +347,7 @@ const TRIAL_REACH: usize = 96;
 /// THE TOLERANCE GAME, before the painting: TRIAL_SEEDS regions (kept, and as many again added, each round after the first) seeded (explored from facets spread evenly over the
 /// mesh, each outside those before, and grown over every facet beside them their surface holds) at the tolerances, and again from the
 /// same facets at TRIAL_STEP x both; where more than half of them hold TRIAL_GAIN x their area or more, the wider
-/// tolerances help: they are kept and the game plays again, at most Settings::tol_rounds times (and up to MAX_TOL x the
+/// tolerances help: they are kept and the game plays again, at most ClassicSettings::tol_rounds times (and up to MAX_TOL x the
 /// diagonal). The point tolerance (the mesh's) widens when `point`, the face tolerance's floor (Settings::face_floor)
 /// when it has one; a face tolerance the caller set stays. Returns how many times they widened.
 ///
@@ -350,7 +394,7 @@ fn play(mesh: &mut Mesh, point: bool, settings: &mut Settings, watch: &Watch) ->
             }
         }
         watch.worked("a trial region: the facets nearest its seed gathered", ring.len(), t0);
-        let Explored { surface, facets: seed, .. } = settings.explorer.explorer().explore(t, mesh, &free, face, mesh.exact(), watch);
+        let Explored { surface, facets: seed, .. } = settings.classic.explorer.explorer().explore(t, mesh, &free, face, mesh.exact(), watch);
         let t0 = watch.step_clock();
         for &f in &ring {
             free[f] = 0;
@@ -370,7 +414,7 @@ fn play(mesh: &mut Mesh, point: bool, settings: &mut Settings, watch: &Watch) ->
     let mut seeds: Vec<(usize, f64)> = Vec::new();
     let mut taken = vec![false; n];
     watch.worked("the tolerance game set up", n, t0);
-    for round in 1..=settings.tol_rounds {
+    for round in 1..=settings.classic.tol_rounds {
         // as many new trial regions as there are (TRIAL_SEEDS at first), at the tolerances now, each seeded outside
         // those before, from starting places spread evenly over the facets
         let count = seeds.len().max(TRIAL_SEEDS).min(n);
@@ -2545,7 +2589,8 @@ mod tests {
             let square = |i: usize, j: usize| [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i, j + 1)];
             let mut m = Mesh::new((0..3600).flat_map(|k| square(k / 60, k % 60)).flatten().collect()).unwrap();
             m.on_rel = 2e-5 / m.diagonal;
-            let mut settings = Settings { face_floor: Some(m.exact()), tol_rounds: 2, ..Default::default() };
+            let mut settings =
+                Settings { face_floor: Some(m.exact()), classic: ClassicSettings { tol_rounds: 2, ..Default::default() }, ..Default::default() };
             calibrate(&mut m, true, &mut settings, &Watch::none()).unwrap()
         };
         // freeform: no plain surface holds it, each a little more the wider the tolerance

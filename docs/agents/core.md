@@ -19,8 +19,9 @@ A workspace (see README, Crates); keep each to its part:
   It never panics on purpose: see "No panics in the core" in `safety.md`.
   It is mirrored as a module of another crate (SolidCraft's `mesh-fit`, its `src/` copied as is), so its modules
   reach each other with `super::`, never `crate::`.
-  What `reconstruct` does not need is behind features, on by default: `seams` (`borders`, `merged`, `waves`; not the
-  solid's own `brep::seams`) and `validate`. Nothing else in the core may use them. In a mirror a feature is the
+  What `reconstruct` does not need is behind features, on by default: `classic` (`painting::classic`,
+  `plane_detection`, `Flow::Classic`, `Settings::classic`), `seams` (`borders`, `merged`, `waves`; not the solid's own
+  `brep::seams`) and `validate`. Nothing else in the core may use them. In a mirror a feature is the
   host crate's: one it does not declare is off, and warned of (`unexpected_cfgs`) unless it declares it.
   Its hash maps and sets are `super::hashing`'s, on a fixed hasher made for its keys: std's default one (keys drawn
   per run) is barred by `crates/untessellator-core/clippy.toml`. No result may depend on a map's order.

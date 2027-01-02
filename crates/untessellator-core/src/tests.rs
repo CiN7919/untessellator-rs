@@ -203,6 +203,33 @@ fn cylinder_mesh() -> (mesh::Mesh, usize) {
     (mesh, past)
 }
 
+#[cfg(feature = "classic")]
+#[test]
+fn a_facet_the_mesh_has_none_of_gets_an_empty_answer_of_the_classic_flow() {
+    use painting::Explorer;
+    let (mesh, past) = cylinder_mesh();
+    let w = watch::Watch::none();
+    for t in [past, usize::MAX] {
+        // a plane's checks read it as a facet with no neighbour
+        let (facets, plane_of, set) = ([0, t, 1], vec![0; mesh.count], plane_detection::Settings::default());
+        for check in [
+            plane_detection::alike_beside,
+            plane_detection::gentle_outline,
+            plane_detection::open_strip,
+            plane_detection::creased_round,
+            plane_detection::stands_apart,
+        ] {
+            check(&mesh, &facets, &plane_of, 0, &set);
+        }
+        plane_detection::flat_inside(&mesh, &facets, &plane_of, 0, &set, &w);
+        assert!(!plane_detection::chord_across_walls(&mesh, &[t], &plane_of, 0, &set, 1.0, &w));
+        assert!(!plane_detection::chord_of_curve(&mesh, &facets, &plane_of, 1, &set, 1.0, &w));
+        // a walk from it explores nothing
+        let free = vec![usize::MAX; mesh.count];
+        assert!(painting::Classic.explore(t, &mesh, &free, measurements::FaceTol::Chord, mesh.exact(), &w).facets.is_empty());
+    }
+}
+
 #[test]
 fn a_facet_the_mesh_has_none_of_gets_an_empty_answer() {
     use measurements::{face_distance, face_distances, grown_outline, shared_edge, shrunk_outline};
@@ -226,23 +253,8 @@ fn a_facet_the_mesh_has_none_of_gets_an_empty_answer() {
             assert!(fit_ng::fit_region_as(kind, &[0, t, 1], &mesh, mesh.exact(), &w).is_none());
         }
         assert_eq!((fit::gather(&[0, t], &mesh, &w).n, fit_ng::gather(&[0, t], &mesh, &w).n), (0, 0));
-        // a plane's checks read it as a facet with no neighbour
-        let (facets, plane_of, set) = ([0, t, 1], vec![0; mesh.count], plane_detection::Settings::default());
-        for check in [
-            plane_detection::alike_beside,
-            plane_detection::gentle_outline,
-            plane_detection::open_strip,
-            plane_detection::creased_round,
-            plane_detection::stands_apart,
-        ] {
-            check(&mesh, &facets, &plane_of, 0, &set);
-        }
-        plane_detection::flat_inside(&mesh, &facets, &plane_of, 0, &set, &w);
-        assert!(!plane_detection::chord_across_walls(&mesh, &[t], &plane_of, 0, &set, 1.0, &w));
-        assert!(!plane_detection::chord_of_curve(&mesh, &facets, &plane_of, 1, &set, 1.0, &w));
         // a walk from it explores nothing
         let free = vec![usize::MAX; mesh.count];
-        assert!(painting::Classic.explore(t, &mesh, &free, measurements::FaceTol::Chord, mesh.exact(), &w).facets.is_empty());
         assert!(painting::ExplorerNg::default().explore(t, &mesh, &free, measurements::FaceTol::Chord, mesh.exact(), &w).facets.is_empty());
     }
     assert!(mesh.corner(0, 3).iter().all(|c| c.is_nan()));
@@ -321,12 +333,12 @@ fn numbers_that_do_not_fit_get_no_answer() {
 /// the flows still end, with an answer or a refusal.
 #[test]
 fn a_tolerance_that_is_no_length_ends_the_flows() {
-    use pipeline::{Flow, Options, untessellate};
+    use pipeline::{FLOWS, Options, untessellate};
     use std::sync::atomic::{AtomicUsize, Ordering};
     type Change = fn(&mut mesh::Mesh);
     let changes: [Change; 5] = [|m| m.on_rel = -1.0, |m| m.on_rel = 0.0, |m| m.on_rel = f64::NAN, |m| m.diagonal = f64::NAN, |m| m.diagonal = -1.0];
     for change in changes {
-        for flow in [Flow::Classic, Flow::Ng] {
+        for &flow in FLOWS {
             for tol in [None, Some(1e-3)] {
                 let (mut mesh, _) = cylinder_mesh();
                 change(&mut mesh);

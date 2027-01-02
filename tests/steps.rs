@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use untessellator_core::mesh::Mesh;
-use untessellator_core::pipeline::{Options, untessellate};
+use untessellator_core::pipeline::{Flow, Options, untessellate};
 use untessellator_core::steps::{Event, Steps, Window, owners};
 use untessellator_core::surface::Surface;
 use untessellator_core::watch::{Progress, Watch};
@@ -18,7 +18,7 @@ fn played_back(part: &str) -> std::collections::BTreeMap<&'static str, usize> {
     let steps = Steps::new(Window::ALL, 256, usize::MAX);
     let (never, told, clock) = (|| false, |_: Progress<'_>| {}, || 0.0);
     let watch = Watch::new(&never, &told).with_clock(&clock).with_steps(&steps);
-    let done = untessellate(mesh, &Options::default(), &watch).expect("painted");
+    let done = untessellate(mesh, &Options { flow: Flow::Classic, ..Options::default() }, &watch).expect("painted");
     drop(watch);
     let recorded = steps.into_recorded();
     assert!(!recorded.truncated);
@@ -166,7 +166,7 @@ fn an_index_keeps_only_the_coarse_events_and_numbers_them_as_a_full_recording() 
         let steps = Steps::new(window, 256, usize::MAX);
         let (never, told) = (|| false, |_: Progress<'_>| {});
         let watch = Watch::new(&never, &told).with_steps(&steps);
-        untessellate(Mesh::new(positions.clone()).expect("mesh"), &Options::default(), &watch).expect("painted");
+        untessellate(Mesh::new(positions.clone()).expect("mesh"), &Options { flow: Flow::Classic, ..Options::default() }, &watch).expect("painted");
         drop(watch);
         steps.into_recorded()
     };

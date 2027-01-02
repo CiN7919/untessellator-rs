@@ -23,14 +23,14 @@ A program that only paints and fits depends on `untessellator-core` alone:
 ```rust
 let mesh = untessellator_core::mesh::Mesh::new(positions)?; // 9 numbers per triangle
 let watch = untessellator_core::watch::Watch::none();       // or Watch::new(cancelled, progress)
-let regions = untessellator_core::painting::surfaces(&mesh, &watch)?;
-let painted = untessellator_core::painting::painted(&mesh, &regions, &watch)?;
-let solid = untessellator_core::brep::build(&mesh, &painted)?; // and untessellator_export::step::write(&solid, name)
+let options = untessellator_core::pipeline::Options { solid: true, ..Default::default() };
+let done = untessellator_core::pipeline::untessellate(mesh, &options, &watch)?; // done.painted: the face groups
+let solid = untessellator_core::brep::build(&done.mesh, &done.painted)?; // and untessellator_export::step::write(&solid, name)
 ```
 
 A program that only rebuilds solids (`untessellator_core::reconstruct`) can leave out what that does not use, with
-`default-features = false`: the features `seams` (`borders.rs`, `merged.rs`, `waves.rs`) and `validate` (`validate.rs`) are
-on by default.
+`default-features = false`: the features `classic` (the classic pipeline: `painting/classic.rs`, `plane_detection.rs`),
+`seams` (`borders.rs`, `merged.rs`, `waves.rs`) and `validate` (`validate.rs`) are on by default.
 
 A facet given twice (the same corners, the same way round) is left out of the mesh: `mesh.repeated` counts them, the watch
 is told a note, and `mesh.given(t)` is facet `t`'s number in `positions`.
@@ -144,7 +144,7 @@ numbered as the CLI's log numbers them:
 1. **The planes** (4.1; `plane_detection.rs`, PD): the planes among the facets, each a region.
 2. **The game** (4.2). In its first pass the planes fill, then each facet no region holds yet, the most curved first,
    seeds a patch round it, explored along the curve its facets show. Exploring is behind a trait
-   (`painting::Explorer`), picked by `Settings::explorer`, so a walk can be swapped or called alone; the classic walk is
+   (`painting::Explorer`), picked by `ClassicSettings::explorer`, so a walk can be swapped or called alone; the classic walk is
    `painting/classic/explore.rs` (`painting::Classic`). Each kind is fitted to the patch and grown as it doubles, and
    the simplest kind that still holds all of it at the last size any did becomes a region, its tolerance a little past
    the farthest corner of that patch, up to 2.5 times the mesh's. The passes after it reclaim, the largest region
@@ -425,7 +425,7 @@ Not in the studio, in the core:
 | `bends.rs` | the mesh's bends, and the tolerances read from them |
 | `plane_detection.rs` (**PD**) | the planes among a region's facets, found by the facets alone; `plane_examples.rs` its test patches |
 | `similarity.rs` | how alike two facets side by side are (`score`), how far they bend apart and how near parallel their sides are |
-| `painting.rs` | the painter: what its two flows share, and the painting made of any regions (`Group`, `Painted`); `painting/classic.rs` the classic regions, `painting/classic/explore.rs` their walk, `painting/*_ng.rs` the NG pipeline |
+| `painting.rs` | the painter: what its two flows share, and the painting made of any regions (`Group`, `Painted`); `painting/classic.rs` the classic regions (the `classic` feature), `painting/classic/explore.rs` their walk, `painting/*_ng.rs` the NG pipeline |
 | `cloud.rs` | a region's sparse cloud: a few facets spread evenly over it, for fitting it cheaply |
 | `certainty.rs` | how likely a surface is what its facets are of, a level by kind (RFC 0003) |
 | `nurbs.rs` | a B-spline surface (`Nurbs`: clamped, non-rational): its points and derivatives, the nearest point, its lines and grid to draw; the B-spline basis |

@@ -40,8 +40,10 @@ pub mod nurbs;
 pub mod painting;
 pub mod patch;
 pub mod pipeline;
+#[cfg(feature = "classic")]
 pub mod plane_detection;
 #[cfg(test)]
+#[cfg_attr(not(feature = "classic"), allow(dead_code, reason = "most are the plane detection's"))]
 mod plane_examples;
 pub mod similarity;
 pub mod solid;
