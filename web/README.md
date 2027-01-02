@@ -222,7 +222,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   - **Colour by** (the bar): Plain, Group, Type, Deviation, Face distance: one choice, kept across repaints and shared by
     the painting, Manual and the debugger; greyed in the experiments that have colours of their own.
   - **View** (the bar): Edges, the mesh's edges over the part, a button of three states, one press to the next: off,
-    dark lines (for a light painting), light lines (for a dark one), its icon the lines as drawn; Points, each region's sparse cloud (`cloud.rs`, from `clouds_ptr`/`clouds_len`),
+    dark lines (for a light painting), light lines (for a dark one), its icon the lines as drawn; Regions, each region's border as a thick line (in the
+    painting and the Edit state, where the selection's outline is drawn over it); Points, each region's sparse cloud (`cloud.rs`, from `clouds_ptr`/`clouds_len`),
     coloured by region.
   - **Navigation** (the preview): a right drag orbits always, and a left drag wherever no tool takes it (the Edit
     state's Brush and erasers on the part; with Space held, the pointer over the view, no tool does), freely about the point of the part under the cursor (only what is

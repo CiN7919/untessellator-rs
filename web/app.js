@@ -1378,9 +1378,31 @@ function addOverlaps() {
 }
 $('clouds').addEventListener('change', (e) => { for (const o of [...root.children, ...labRoot.children]) if (o.userData.clouds) o.visible = e.target.checked; lab.cloudsShown?.(); });
 
+// the regions' borders as thick lines, dark edged light so they read on any colouring, shown as the Regions toggle says:
+// under the perimeters of addOverlaps and, in the Edit state, under the selection's outline (edit.js), which is wider
+const borderLines = (seg) => [wideSegments(seg, new THREE.Color(0xffffff), 5, 0.5), wideSegments(seg, new THREE.Color(0x111827), 3.5, 0.6)];
+// the painting's, made when first shown, and again for a new painting (`meshes`) or another body chosen (`body`): the
+// borders of the body chosen alone
+const regionLines = { meshes: null, body: null, lines: [] };
+function showRegionLines() {
+  const on = $('borders').checked && S.meshes.length > 0;
+  if (on && (regionLines.meshes !== S.meshes || regionLines.body !== S.body)) {
+    for (const l of regionLines.lines) { root.remove(l); wideLines.delete(l.userData.wide); l.geometry.dispose(); l.material.dispose(); }
+    const shown = S.meshes.filter((m) => S.body === null || bodyOfMesh(m) === S.body), at = shown.map((m) => m.userData.base.getAttribute('position').array);
+    const pos = new Float32Array(at.reduce((n, p) => n + p.length, 0)), owner = new Int32Array(pos.length / 9);
+    let w = 0;
+    shown.forEach((m, i) => { pos.set(at[i], w); owner.fill(m.userData.group ?? -1, w / 9, (w + at[i].length) / 9); w += at[i].length; });
+    const seg = seam.regionBorders(seam.readMesh(pos), owner, -1);
+    Object.assign(regionLines, { meshes: S.meshes, body: S.body, lines: seg.length ? borderLines(seg) : [] });
+    for (const l of regionLines.lines) root.add(l);
+  }
+  for (const l of regionLines.lines) l.visible = on;
+}
+$('borders').addEventListener('change', () => { showRegionLines(); edit?.borders(); });
+
 // ── the views ───────────────────────────────────────────────────────────────
 // The bar over the preview: how the mesh is coloured (one choice, S.mode, shared by the painting, Manual and the
-// debugger), the view toggles (Edges, Points), the Surfaces and B-rep states, the side panel's button; at its left end the name of
+// debugger), the view toggles (Edges, Regions, Points), the Surfaces and B-rep states, the side panel's button; at its left end the name of
 // an experiment's view and the way back from it
 const modeButtons = [...document.querySelectorAll('#modes button[data-mode]')];
 const COLOUR_NAMES = { mesh: 'Plain', group: 'Group', type: 'Type', deviation: 'Deviation', face: 'Face distance' };
@@ -1395,6 +1417,7 @@ function barState() {
   $('colour').title = own ? 'This view has colours of its own: the colouring returns with the painting' : '';
   // the colour shown: plain before any painting, else the one chosen
   pressMode(own ? null : regions ? S.mode : 'mesh');
+  $('borders').disabled = !!lab.view || (!S.meshes.length && !edit?.on);
   $('surfaces').disabled = !!lab.view || (!S.report && !edit?.on);
   $('surfaces').title = lab.view ? 'Surfaces: in the painting only (← Back to it)' : !S.report ? 'Surfaces: once painted' : 'Surfaces: click groups to choose them; their whole fitted surfaces are drawn, and the curves each two meet in';
   // an experiment's view: its name and the way back; the Edit state (its button pressed names it): the way back
@@ -1447,6 +1470,7 @@ function setMode(mode) {
     if (u.lines) { u.lines.userData.off = other; edgeLook(u.lines); }
     m.material.needsUpdate = true;
   }
+  showRegionLines();
   showSharing();
   showSurface();
   legend();
@@ -3058,7 +3082,7 @@ brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegmen
 
 // ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
 edit = editState({ $, S, scene, root, camera, renderer, pixelAt, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
-  facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, seamsShown: () => barriers?.shown() ?? null, edgeLook,
+  facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, seamsShown: () => barriers?.shown() ?? null, edgeLook, borderLines,
   seam, curve, lines, wideSegments, wideLines, DISC, navKey: () => spaceNav, partSize: () => partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS, seamsNow, edited: () => { keep.touched('painting'); paintButton(); } });
 // ── the Barriers state (barriers.js): seam lines drawn by hand over the part, the mesh's creases shown ──
 barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, curve, lines, track, fronts: () => labRun('fronts', {}), meetLeave, brep, editOf: () => edit, partSize: () => partSize, paintTol: () => S.info?.tol || fieldNum('tol') || 0, touched: () => { keep.touched('barriers'); paintButton(); }, cornersHash: store.cornersHash });

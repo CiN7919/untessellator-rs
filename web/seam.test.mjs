@@ -2,7 +2,7 @@
 // Synthetic curves and meshes only, built here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { once, readMesh, solve, choose, harmonicCount, spectrum, wiggle, edgeBetween, HARM_TOL } from './seam.js';
+import { once, readMesh, regionBorders, solve, choose, harmonicCount, spectrum, wiggle, edgeBetween, HARM_TOL } from './seam.js';
 
 // a reproducible stream of numbers in [0, 1)
 const random = (seed) => () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -264,4 +264,21 @@ test('a wave is told by its number and its height, and a quick one costs more th
   a.forEach((x, k) => k === 2 || assert.ok(x < 5e-4, JSON.stringify(a)));
   assert.ok(wiggle(wave(1, 0.1)) < wiggle(wave(6, 0.01)));
   assert.equal(wiggle([[0, 0, 0], [1, 0, 0]]), 0);
+});
+
+test('the regions\' borders: edges between unlike regions and a region\'s rim, each once', () => {
+  // a strip of three unit squares, two facets each
+  const pos = [0, 1, 2].flatMap((x) => [x, 0, 0, x + 1, 0, 0, x + 1, 1, 0, x, 0, 0, x + 1, 1, 0, x, 1, 0]);
+  const M = readMesh(new Float32Array(pos)), NONE = 99;
+  const at = (owner) => { const s = regionBorders(M, owner, NONE); return Array.from({ length: s.length / 6 }, (_, i) => [[...s.subarray(6 * i, 6 * i + 3)].join(), [...s.subarray(6 * i + 3, 6 * i + 6)].join()].sort().join(' ')).sort(); };
+  // nothing painted: no border
+  assert.deepEqual(at([NONE, NONE, NONE, NONE, NONE, NONE]), []);
+  // one region: the strip's rim alone
+  assert.equal(at([0, 0, 0, 0, 0, 0]).length, 8);
+  // two regions: the edge between them too, once
+  const two = at([0, 0, 1, 1, 1, 1]);
+  assert.equal(two.length, 9);
+  assert.equal(two.filter((x) => x === '1,0,0 1,1,0').length, 1);
+  // the middle square alone painted: its four sides, not the unpainted facets' rim
+  assert.deepEqual(at([NONE, NONE, 5, 5, NONE, NONE]), ['1,0,0 1,1,0', '1,0,0 2,0,0', '1,1,0 2,1,0', '2,0,0 2,1,0']);
 });

@@ -1283,3 +1283,21 @@ export function edgeFacets(M, e) {
   for (const [f, s] of M.extra.get(e) ?? []) { facets.push(f); sides.push(s); }
   return { edge: e, facets, sides };
 }
+
+// the regions' borders on mesh `M` (readMesh's): its edges between facets of unlike `owner` (a number a facet; `none`: in
+// no region), and a region's edges of one facet, as segments (six numbers each), each edge once
+export function regionBorders(M, owner, none) {
+  const first = new Int32Array(M.E).fill(-1), on = new Uint8Array(M.E);
+  for (let c = 0; c < 3 * M.n; c++) {
+    const e = M.fedge[c], f = Math.floor(c / 3);
+    if (e < 0) continue;
+    if (first[e] < 0) first[e] = f;
+    else if (owner[f] !== owner[first[e]]) on[e] = 1;
+  }
+  const seg = [];
+  for (let e = 0; e < M.E; e++) {
+    if (!on[e] && !(M.ecount[e] === 1 && owner[first[e]] !== none)) continue;
+    for (const v of [M.ea[e], M.eb[e]]) seg.push(M.vx[3 * v], M.vx[3 * v + 1], M.vx[3 * v + 2]);
+  }
+  return new Float32Array(seg);
+}

@@ -153,7 +153,7 @@ export function splitGeometry(pos) {
 
 export function editState(d) {
   const { $, S, scene, root, camera, renderer, pixelAt, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
-    facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, seamsShown, edgeLook,
+    facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, seamsShown, edgeLook, borderLines,
     seam, curve, lines, wideSegments, wideLines, DISC, navKey, partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS, edited = () => {} } = d;
   // the left button given to the view (Alt, or Space held: app.js): no tool takes its press or its click
   const navOn = (e) => e.altKey || navKey();
@@ -170,7 +170,7 @@ export function editState(d) {
   // tool's; none with another tool), `selMesh` what shows them (selDraw); `seams`: the seams drawn in Barriers shown
   // (the dashboard's box), `make` what the tool Add patch adds (MAKES), `makeMenu` its list open, `seamCount` how many there are, `seamMesh` their lines (seamDraw)
   const E = { on: false, k: null, from: null, n: 0, owner: null, regions: new Map(), tool: 'bucket', make: 'patch', makeMenu: false, kind: 0, slide: Math.round(SLIDE.steps * (Math.log10(15) - SLIDE.from) / (SLIDE.to - SLIDE.from)),
-    said: '', error: false, building: false, painting: null, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, gen: 0, whole: null, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [], dist: null, space: null, hover: { at: null, want: null, asking: false }, sel: new Set(), selMesh: null, seams: true, seamCount: 0, seamMesh: null };
+    said: '', error: false, building: false, painting: null, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, gen: 0, whole: null, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [], dist: null, space: null, hover: { at: null, want: null, asking: false }, sel: new Set(), selMesh: null, seams: true, seamCount: 0, seamMesh: null, borderMesh: null, sides: null };
   // the state, for the page's walk-throughs
   window.untessellatorEdit = E;
   const panel = $('editPanel'), menu = $('editMenu'), icon = lines.icon;
@@ -217,6 +217,7 @@ export function editState(d) {
     recolour(touched);
     // the space lit ends at the regions' borders as they were: asked again as the pointer moves
     if (touched.size) unlight();
+    if (touched.size) borderAsk();
     // the selection: the regions of it still there, their facets as they are now
     if (E.sel.size) selDraw();
     // the Patch mode's patch: its curves and its drawing as the module has them now (after an undo, say)
@@ -269,13 +270,39 @@ export function editState(d) {
     for (const c of E.seamMesh.children) c.material.transparent = true;
     group.add(E.seamMesh);
   }
+  // the regions' borders as the Regions toggle says (app.js, borderLines), under the selection's outline (selDraw)
+  // (`borderMesh`; `sides`: the mesh's edges, read once an editing, when first shown)
+  function borderDraw() {
+    borderDrop();
+    if (!E.geo || !$('borders').checked) return;
+    E.sides ??= seam.readMesh(E.geo.getAttribute('position').array);
+    const seg = seam.regionBorders(E.sides, E.owner, NONE);
+    if (!seg.length) return;
+    E.borderMesh = new THREE.Group();
+    E.borderMesh.add(...borderLines(seg));
+    group.add(E.borderMesh);
+  }
+  function borderDrop() {
+    if (!E.borderMesh) return;
+    for (const c of E.borderMesh.children) { wideLines.delete(c.userData.wide); c.geometry.dispose(); c.material.dispose(); }
+    group.remove(E.borderMesh);
+    E.borderMesh = null;
+  }
+  // drawn again with the next frame: a stroke's answers may come several a frame
+  let borderDue = false;
+  function borderAsk() {
+    if (borderDue || !$('borders').checked) return;
+    borderDue = true;
+    requestAnimationFrame(() => { borderDue = false; borderDraw(); });
+  }
   function unbuild() {
     selDrop();
+    borderDrop();
     for (const c of E.seamMesh?.children ?? []) wideLines.delete(c.userData.wide);
     group.traverse((o) => { o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
     group.clear();
     E.faceGeo?.dispose();
-    Object.assign(E, { geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, owner: null, whole: null, dist: null, space: null, hover: { at: null, want: null, asking: false }, selMesh: null, seamMesh: null, seamCount: 0, vid: null });
+    Object.assign(E, { geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, owner: null, whole: null, dist: null, space: null, hover: { at: null, want: null, asking: false }, selMesh: null, seamMesh: null, seamCount: 0, vid: null, sides: null });
     E.regions = new Map();
     E.sel = new Set();
   }
@@ -1352,5 +1379,5 @@ export function editState(d) {
     }, true);
   }
   $('edit').addEventListener('click', () => (E.on ? leave() : enter()));
-  return { press, ringSize, button, recolour: () => recolour(), mayPaint, drop, leave, enter, fix, escape, get kept() { return E.from === 'input' && !E.changed ? null : E.k; }, get changed() { return E.changed; }, get seamKey() { return E.on ? E.seamKey : null; }, get on() { return E.on; } };
+  return { press, ringSize, button, recolour: () => recolour(), borders: borderDraw, mayPaint, drop, leave, enter, fix, escape, get kept() { return E.from === 'input' && !E.changed ? null : E.k; }, get changed() { return E.changed; }, get seamKey() { return E.on ? E.seamKey : null; }, get on() { return E.on; } };
 }
