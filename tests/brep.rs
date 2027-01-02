@@ -1977,6 +1977,7 @@ fn sealed_as_filed(b: brep::Brep) -> brep::Brep {
     let (w, added) = (Watch::none(), step::write_with_seams(&b, "sealed").1.added);
     let (kinds, failed) = (|b: &brep::Brep| b.faces.iter().map(|f| std::mem::discriminant(&f.surface)).collect::<Vec<_>>(), failing(&b));
     let (faces, volume) = (kinds(&b), measured(&step::write(&b, "sealed"), "sealed", b.faces.len()));
+    let before = b.vertices.clone();
     let b = b.sealed(&w).unwrap();
     assert_eq!(kinds(&b), faces);
     let ends = |&(e, fw): &(usize, bool)| if fw { (b.edges[e].start, b.edges[e].end) } else { (b.edges[e].end, b.edges[e].start) };
@@ -1988,14 +1989,25 @@ fn sealed_as_filed(b: brep::Brep) -> brep::Brep {
             let edge = &b.edges[e];
             let path = edge.curve.drawn(b.vertices[edge.end], &w);
             let off = |p: V3, v: usize| norm(sub(p, b.vertices[v]));
-            assert!(off(path[0], edge.start) <= b.tolerance && off(path[path.len() - 1], edge.end) <= b.tolerance, "edge {e} off its vertices");
+            if let brep::EdgeCurve::Circle { radius, .. } = edge.curve
+                && edge.start == edge.end
+            {
+                let long: f64 = path.windows(2).map(|w| norm(sub(w[1], w[0]))).sum();
+                assert!(long > 0.99 * std::f64::consts::TAU * radius, "edge {e}: {long} of a whole circle of radius {radius}");
+            }
+            // a line or a spline goes with its vertex where that one moved; a circle stays, as near to it as the solid has them
+            let moved = [edge.start, edge.end].iter().any(|&v| before.get(v).is_some_and(|&p| p != b.vertices[v]));
+            let near = if moved && !matches!(edge.curve, brep::EdgeCurve::Circle { .. }) { 1e-9 } else { b.tolerance };
+            assert!(off(path[0], edge.start) <= near && off(path[path.len() - 1], edge.end) <= near, "edge {e} off its vertices");
             let s = b.faces[i].fit.as_ref().unwrap();
             assert!(path.iter().all(|&p| s.distance(p) <= 2.0 * b.tolerance), "edge {e} off face {i}");
         }
     }
     assert_eq!(seams, added);
     let again = measured(&step::write_without_seams(&b, "sealed"), "sealed", b.faces.len());
-    assert!((again - volume).abs() <= 1e-9 * volume, "volume {again}, the solid's {volume}");
+    // in the solid's own file the edges at a vertex that moved end as far from it as it did, and its volume is off by that
+    let near = if before[..] == b.vertices[..before.len()] { 1e-9 } else { 2e-6 };
+    assert!((again - volume).abs() <= near * volume, "volume {again}, the solid's {volume}");
     assert_eq!(failing(&b), failed);
     b
 }
@@ -2032,6 +2044,75 @@ fn a_solid_with_its_seams_says_which_side_of_a_rim_a_ball_is() {
     for name in EXACT {
         let (mesh, painted) = painted(name);
         sealed_as_filed(brep::build(&mesh, &painted).unwrap());
+    }
+}
+
+/// A round bar with a top that is flat, on a slant, or flat on one half and on a slant on the other. Its upper rim is one
+/// circle, one spline, or an arc and a spline that meet at the ends of a line.
+fn bar(top: &str) -> brep::Brep {
+    const N: usize = 24;
+    let height = |p: V3| match top {
+        "flat" => 20.0,
+        "slant" => 20.0 + 0.3 * p[0],
+        _ => 20.0 - 0.3 * p[1].max(0.0),
+    };
+    let foot = |i: usize| -> V3 {
+        let (sin, cos) = (std::f64::consts::TAU * (i % N) as f64 / N as f64).sin_cos();
+        [10.0 * cos, if i.is_multiple_of(N / 2) { 0.0 } else { 10.0 * sin }, 0.0]
+    };
+    let head = |i: usize| [foot(i)[0], foot(i)[1], height(foot(i))];
+    let mut soup = Soup::default();
+    for i in 0..N {
+        soup.tri([foot(i), foot(i + 1), head(i + 1)], 0);
+        soup.tri([foot(i), head(i + 1), head(i)], 0);
+    }
+    (1..N - 1).for_each(|i| soup.tri([foot(0), foot(i + 1), foot(i)], 1));
+    let plane = |origin: V3, normal: V3| Some(Surface::Plane { origin, normal: normalize(normal) });
+    let mut of = vec![Some(Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: 10.0 }), plane([0.0; 3], [0.0, 0.0, -1.0])];
+    let (peak, up) = ([0.0, 0.0, 20.0], [0.0, 0.0, 1.0]);
+    if top == "halves" {
+        (1..N / 2).for_each(|i| soup.tri([head(0), head(i), head(i + 1)], 2));
+        (1..N / 2).for_each(|i| soup.tri([head(N / 2), head(N / 2 + i), head(N / 2 + i + 1)], 3));
+        of.extend([plane(peak, [0.0, 0.3, 1.0]), plane(peak, up)]);
+    } else {
+        (1..N - 1).for_each(|i| soup.tri([head(0), head(i), head(i + 1)], 2));
+        of.push(plane(peak, if top == "flat" { up } else { [-0.3, 0.0, 1.0] }));
+    }
+    built(&soup, &of).unwrap()
+}
+
+/// A vertex a little beside the line its seam runs on, to either side, is moved onto it, and what ends there follows: a rim
+/// that is one circle stays a whole one, and an arc, a spline and a line end where the vertex is.
+#[test]
+fn edges_end_at_a_vertex_moved_onto_its_seam() {
+    for top in ["flat", "slant", "halves"] {
+        for way in [-1.0, 1.0] {
+            let mut b = bar(top);
+            let wall = b.faces.iter().position(|f| matches!(f.surface, brep::FaceSurface::Cylinder { .. })).unwrap();
+            let low = |lp: &Vec<(usize, bool)>| loop_vertices(&b, lp).iter().all(|&v| b.vertices[v][2] == 0.0);
+            let (foot, rim) = (b.faces[wall].loops.iter().find(|lp| low(lp)).unwrap()[0].0, b.faces[wall].loops.iter().find(|lp| !low(lp)).unwrap());
+            // the foot's vertex put beside the line down from one of the rim's, half the tolerance from it
+            let (v, to) = (b.edges[foot].start, loop_vertices(&b, rim)[0]);
+            let p = b.vertices[to];
+            let (sin, cos) = (way * 0.05 * b.tolerance).sin_cos();
+            let beside = [cos * p[0] - sin * p[1], sin * p[0] + cos * p[1], 0.0];
+            assert_eq!(b.edges[foot].end, v, "the foot is one circle");
+            b.vertices[v] = beside;
+            let brep::EdgeCurve::Circle { frame, .. } = &mut b.edges[foot].curve else { panic!("the foot is a circle") };
+            frame.ref_dir = normalize(beside);
+            let tolerance = b.tolerance;
+            let b = sealed_as_filed(b);
+            let volume = 2000.0 * std::f64::consts::PI - if top == "halves" { 200.0 } else { 0.0 };
+            let of = measured(&step::write(&b, top), top, b.faces.len());
+            assert!((of - volume).abs() < 1e-8 * volume, "{top}: volume {of}, not {volume}");
+            let moved = norm(sub(b.vertices[to], p));
+            assert!((moved - 0.5 * tolerance).abs() < 1e-3 * tolerance, "{top}: the rim's vertex moved by {moved}, the tolerance {tolerance}");
+            for e in b.edges.iter().filter(|e| e.start == to || e.end == to) {
+                let path = e.curve.drawn(b.vertices[e.end], &Watch::none());
+                let off = norm(sub(path[0], b.vertices[e.start])).max(norm(sub(path[path.len() - 1], b.vertices[e.end])));
+                assert!(off <= 1e-9, "{top}: a {} ends {off} from its vertex", kind_name(&e.curve));
+            }
+        }
     }
 }
 

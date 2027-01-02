@@ -158,7 +158,8 @@ impl Brep {
     /// without a file, and asks of a face what a file's reader does: that its loops close in its surface's own parameters.
     /// A circle about no axis of a sphere's frame bounds two caps, and without its seam nothing in the face tells which.
     ///
-    /// The faces are the solid's, in their order; its vertices and edges keep their numbers, and those added come after.
+    /// The faces are the solid's, in their order; its vertices and edges keep their numbers, and those added come after. A
+    /// vertex beside a seam's line is moved onto it, by no more than the tolerance, and the edges that end at it with it.
     ///
     /// # Errors
     /// The watch said to stop, or what the solid holds passed its quota.
@@ -168,11 +169,14 @@ impl Brep {
         let mut held = watch.charge("the solid with its seams");
         held.set(s.bytes());
         watch.check()?;
-        // the edges added, and those cut short or started elsewhere on their curve; the others are the solid's as they are
+        // the edges added, and those cut short, started elsewhere on their curve or with an end that moved; the others are the
+        // solid's as they are
+        let moved = |v: usize| self.vertices.get(v) != s.vertices.get(v);
         let mut edges: Vec<(usize, super::Edge)> = Vec::new();
         for (i, e) in watch.watched(s.edges.iter().enumerate()) {
             let Some(c) = s.curves.get(e.curve) else { continue };
-            if matches!(c, Src::Own(_)) || self.edges.get(i).is_none_or(|o| (o.start, o.end) != (e.start, e.end)) {
+            let other = self.edges.get(i).is_none_or(|o| (o.start, o.end) != (e.start, e.end));
+            if matches!(c, Src::Own(_)) || other || moved(e.start) || moved(e.end) {
                 edges.push((i, super::Edge { start: e.start, end: e.end, curve: s.stretch(e, c.curve()) }));
             }
         }
@@ -209,17 +213,24 @@ impl Sealed<'_> {
         loops + vec_bytes(&self.vertices) + vec_bytes(&self.edges) + vec_bytes(&self.curves) + vec_bytes(&self.frames)
     }
 
-    /// The curve of an edge added or cut short, run from the edge's start to its end as every edge's is: `c` or the stretch
-    /// of it between them.
+    /// The curve of an edge added, cut short or with an end that moved, run from the edge's start to its end as every edge's
+    /// is: `c` or the stretch of it between them. Where an end moved, a line and a spline go to where it is now, and no point
+    /// of them moves farther than it did; a circle stays, and starts on it where the vertex now is.
     fn stretch(&self, e: &Edge, c: &EdgeCurve) -> EdgeCurve {
         let [a, b] = [e.start, e.end].map(|v| self.vertices.get(v).copied().unwrap_or_default());
         match c {
-            EdgeCurve::Line { dir, .. } => EdgeCurve::Line { origin: a, dir: *dir, length: norm(sub(b, a)) },
+            EdgeCurve::Line { dir, .. } => {
+                let (along, length) = (sub(b, a), norm(sub(b, a)));
+                EdgeCurve::Line { origin: a, dir: if length > 0.0 { scale(along, 1.0 / length) } else { *dir }, length }
+            }
             EdgeCurve::Circle { frame, radius } => {
                 EdgeCurve::Circle { frame: Frame::new(frame.origin, frame.axis, sub(a, frame.origin)), radius: *radius }
             }
             EdgeCurve::BSpline { degree, control, knots } => {
-                let (control, knots) = cut_spline(knots, *degree, control, e.span).unwrap_or_else(|| (control.clone(), knots.clone()));
+                let (mut control, knots) = cut_spline(knots, *degree, control, e.span).unwrap_or_else(|| (control.clone(), knots.clone()));
+                if let [first, .., last] = &mut control[..] {
+                    (*first, *last) = (a, b);
+                }
                 EdgeCurve::BSpline { degree: *degree, control, knots }
             }
         }
@@ -1027,7 +1038,7 @@ impl Sealed<'_> {
 
     /// Makes `end` a vertex: seats a vertex on the closing line, moves the vertex of a closed circle, or splits the
     /// crossed edge. Returns it. A seated vertex moves by no more than the tolerance; the edges ending at it keep
-    /// their curves, their ends that far from it at most.
+    /// their curves here, their ends that far from it at most, as a file may have them ([`Brep::sealed`] moves them too).
     fn settle(&mut self, end: End, w: &mut Work) -> Option<usize> {
         match end {
             End::Vertex(v) => Some(v),
